@@ -36,6 +36,15 @@ RustyWallpaper picks the `Progman` **with** a `SHELLDLL_DefView` child, so it wo
 shell-mode host (which builds exactly that tree when Settings → Desktop → "Live wallpaper apps" is
 on) even though Windows' own bare `ShellAppRuntime.exe` `Progman` is also present.
 
+## One fitted copy per monitor
+
+The host window spans the whole virtual screen (5040×1920 here: a 1920×1200 on the left, a
+1920×1080 in the middle, a 1200×1920 portrait on the right). Fitting the video to that whole
+canvas cropped it on every monitor of different shape. `render.rs` enumerates the monitors
+(`EnumDisplayMonitors`) and draws the frame once per monitor inside its own rect: `fill`
+covers each monitor, `fit` letterboxes each, `stretch` and `center` work per monitor too.
+Any other window (the `--selftest` window) keeps the single-picture path.
+
 ## Why a flip-model swap chain
 
 A shell that keeps its `Progman` without a redirection bitmap — rustyfiles' shell-mode wallhost

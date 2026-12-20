@@ -10,7 +10,8 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HMODULE, HWND, RECT};
+use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, RECT};
+use windows::core::BOOL;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -32,7 +33,11 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISurface,
     IDXGISwapChain1,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
+};
 use windows::core::Interface;
 
 use crate::fit::Fit;
@@ -48,6 +53,9 @@ pub struct Renderer {
     hwnd: HWND,
     video: (u32, u32),
     client: (u32, u32),
+    /// The monitors' rects inside the client area, when the window spans the whole virtual
+    /// screen; empty means one picture across the whole client (any other window).
+    monitors: Vec<D2D_RECT_F>,
 }
 
 fn e(err: windows::core::Error, what: &str) -> String {
@@ -147,7 +155,17 @@ impl Renderer {
                 )
                 .map_err(|x| e(x, "CreateBitmap(frame)"))?;
 
+            let (screen_w, screen_h) = (
+                GetSystemMetrics(SM_CXVIRTUALSCREEN) as u32,
+                GetSystemMetrics(SM_CYVIRTUALSCREEN) as u32,
+            );
+            let monitors = if width == screen_w && height == screen_h {
+                monitor_rects()
+            } else {
+                Vec::new()
+            };
             let mut renderer = Renderer {
+                monitors,
                 _device: device,
                 _d3d_ctx: d3d_ctx,
                 _d2d_device: d2d_device,
@@ -225,15 +243,15 @@ impl Renderer {
                 a: 1.0,
             };
             self.ctx.Clear(Some(&black));
-            let (dest, src) = fit_rects(
-                fit,
-                self.client.0 as f32,
-                self.client.1 as f32,
-                vw as f32,
-                vh as f32,
-            );
-            self.ctx
-                .DrawBitmap(
+            if self.monitors.is_empty() {
+                let (dest, src) = fit_rects(
+                    fit,
+                    self.client.0 as f32,
+                    self.client.1 as f32,
+                    vw as f32,
+                    vh as f32,
+                );
+                self.ctx.DrawBitmap(
                     &self.frame_bmp,
                     Some(&dest),
                     1.0,
@@ -241,6 +259,26 @@ impl Renderer {
                     Some(&src),
                     None,
                 );
+            } else {
+                // one fitted copy per monitor: the desktop as one 5040x1920 canvas cropped a
+                // 16:9 clip on every monitor of different shape
+                for mon in &self.monitors {
+                    let (mw, mh) = (mon.right - mon.left, mon.bottom - mon.top);
+                    let (mut dest, src) = fit_rects(fit, mw, mh, vw as f32, vh as f32);
+                    dest.left += mon.left;
+                    dest.right += mon.left;
+                    dest.top += mon.top;
+                    dest.bottom += mon.top;
+                    self.ctx.DrawBitmap(
+                        &self.frame_bmp,
+                        Some(&dest),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        Some(&src),
+                        None,
+                    );
+                }
+            }
             self.ctx
                 .EndDraw(None, None)
                 .map_err(|x| e(x, "EndDraw"))?;
@@ -250,6 +288,43 @@ impl Renderer {
                 .map_err(|x| e(x, "Present"))?;
             Ok(())
         }
+    }
+}
+
+/// Each monitor's rect in the client area of a window that starts at the virtual screen's
+/// top-left (which is where the host window sits: it is created at 0,0 inside the shell's
+/// WorkerW, whose client origin is the virtual screen's top-left corner).
+fn monitor_rects() -> Vec<D2D_RECT_F> {
+    unsafe extern "system" fn collect(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let data = &mut *(lparam.0 as *mut (Vec<D2D_RECT_F>, i32, i32));
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let m = mi.rcMonitor;
+            data.0.push(rect(
+                (m.left - data.1) as f32,
+                (m.top - data.2) as f32,
+                (m.right - data.1) as f32,
+                (m.bottom - data.2) as f32,
+            ));
+        }
+        BOOL(1)
+    }
+    unsafe {
+        let mut data = (
+            Vec::new(),
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        );
+        let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut data as *mut _ as isize));
+        data.0
     }
 }
 
