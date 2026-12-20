@@ -12,9 +12,11 @@ use gpui_kit::component::slider::{Slider, SliderValue};
 use gpui_kit::component::{h_flex, v_flex, Theme, ThemeMode};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::time::{Duration, Instant as StdInstant};
 
 use crate::fit::Fit;
 use crate::layout;
+use crate::motion;
 use crate::palette::Palette;
 use crate::social_links;
 use crate::state::{save_settings, Settings};
@@ -24,6 +26,9 @@ use crate::glyph;
 struct DrawerView {
     options: Rc<Vec<String>>,
     value: String,
+    /// flyout reopen-guard stamp, shared with the studio it closes from
+    stamp: Arc<std::sync::Mutex<Option<(usize, StdInstant)>>>,
+    which: usize,
     cell: Arc<std::sync::Mutex<Option<String>>>,
     focus: FocusHandle,
     main: AnyWindowHandle,
@@ -33,7 +38,7 @@ struct DrawerView {
 }
 
 impl DrawerView {
-    fn new(options: Vec<String>, value: String, cell: Arc<std::sync::Mutex<Option<String>>>, main: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(options: Vec<String>, value: String, cell: Arc<std::sync::Mutex<Option<String>>>, stamp: Arc<std::sync::Mutex<Option<(usize, StdInstant)>>>, which: usize, main: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let lost_view = cx.weak_entity();
@@ -45,6 +50,8 @@ impl DrawerView {
         Self {
             options: Rc::new(options),
             value,
+            stamp,
+            which,
             cell,
             focus,
             main,
@@ -59,6 +66,11 @@ impl DrawerView {
             return;
         }
         self.done = true;
+        // focus-loss/Esc close: stamp the guard so the click that caused
+        // it does not immediately reopen the drawer
+        if let Ok(mut slot) = self.stamp.lock() {
+            *slot = Some((self.which, StdInstant::now()));
+        }
         let main = self.main;
         cx.defer(move |cx| {
             let _ = main.update(cx, |_, window, _| window.remove_window());
@@ -70,14 +82,21 @@ impl Render for DrawerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = current_palette(cx);
         let cell = self.cell.clone();
-        v_flex()
+        // Glass-aware fill (rustyfiles flyout): over the studio window's
+        // HyperGlass the panel washes translucent; over plain Mica it
+        // stays the opaque card. A popup window has no HyperGlass of its
+        // own, so the studio's `glass_shown` is the signal — passed via
+        // the stamp cell's sibling below is overkill; the popup paints
+        // over the studio's glass backdrop, so translucency follows it.
+        let fill = p.card_bg;
+        let body = v_flex()
             .size_full()
             .p(px(6.))
             .gap_0p5()
             .rounded(px(8.))
             .border_1()
             .border_color(p.border)
-            .bg(p.card_bg)
+            .bg(fill)
             .shadow_lg()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -113,7 +132,21 @@ impl Render for DrawerView {
                             let _ = main.update(cx, |_, window, _| window.remove_window());
                         });
                     }))
-            }))
+            }));
+        // Gate on GPUI's resolved reduce-motion flag (set from the
+        // studio's AnimPref): with animations off the entrance renders
+        // its end state; the flag is the single source of truth.
+        if !cx.reduce_motion() {
+            body.with_animation(
+                "drawer-in",
+                Animation::new(Duration::from_millis(motion::ENTRANCE_MS))
+                    .with_easing(motion::ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(6.0 * (1.0 - t))),
+            )
+            .into_any_element()
+        } else {
+            body.into_any_element()
+        }
     }
 }
 
@@ -525,6 +558,17 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
 /// field rect a canvas recorded at paint), sized to the option count.
 /// Clicking the control again, or focus loss, closes it.
 fn open_drawer(&mut self, which: usize, window: &mut Window, cx: &mut Context<Self>) {
+    // Reopen-guard: the drawer closed itself on focus loss; the click
+    // that stole focus lands here right after — swallow it instead of
+    // reopening (rustyfiles flyout).
+    if let Some((closed_which, at)) = self.drawer_closed {
+        if closed_which == which && at.elapsed() < Duration::from_millis(350) {
+            self.drawer_closed = None;
+            cx.notify();
+            return;
+        }
+        self.drawer_closed = None;
+    }
     if self.drawer_for == Some(which) {
         if let Some(old) = self.drawer.take() {
             cx.defer(move |cx| {
@@ -582,6 +626,7 @@ fn open_drawer(&mut self, which: usize, window: &mut Window, cx: &mut Context<Se
     };
     let main = window.window_handle();
     let cell = self.drawer_cell.clone();
+    let stamp = self.drawer_stamp.clone();
     if let Ok(mut slot) = cell.lock() {
         *slot = None;
     }
@@ -632,7 +677,7 @@ fn open_drawer(&mut self, which: usize, window: &mut Window, cx: &mut Context<Se
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| DrawerView::new(opts, val, cell, main, window, cx)),
+        move |window, cx| cx.new(|cx| DrawerView::new(opts, val, cell, stamp, which, main, window, cx)),
     ) {
         self.drawer = Some(handle.into());
     }

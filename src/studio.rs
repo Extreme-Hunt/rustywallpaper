@@ -7,6 +7,7 @@
 //! `%LOCALAPPDATA%\RustyWallpaper\library`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![recursion_limit = "1024"]
 
 mod brand;
 mod engine;
@@ -15,6 +16,7 @@ mod fit;
 mod glass;
 mod hotkey;
 mod layout;
+mod motion;
 #[allow(dead_code)]
 mod social_links;
 mod media_jobs;
@@ -32,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant as StdInstant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Theme, ThemeMode, TitleBar, h_flex, v_flex};
@@ -115,6 +117,9 @@ pub(crate) struct Studio {
     quitting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// focus for the wallpaper selector's key handling
     focus: FocusHandle,
+    /// Window-activation observer: a blur (or the tray-hide) closes the
+    /// selector and palette overlays, like Windows' own pop-ups/Esc.
+    _activation_sub: Subscription,
     /// the selector overlay is up (hotkey or picker)
     selector: bool,
     /// highlighted tile in the selector
@@ -255,6 +260,42 @@ pub(crate) struct Studio {
     pub(crate) preferences_tab: i32,
     /// Startup-task state as last answered by the engine (`None` = unknown).
     pub(crate) startup_known: Option<bool>,
+    /// Page transition: the page shown before the last switch and when it
+    /// switched; the entering page animates in over this window.
+    pub(crate) page_anim_from: i32,
+    pub(crate) page_anim_at: std::time::Instant,
+    /// Toasts (bottom-right): (text, shown-at) notifications for actions
+    /// that used to only set the footer note.
+    pub(crate) toasts: Vec<(String, std::time::Instant)>,
+    /// Apply shimmer/pending feedback: the id of the command in flight.
+    pub(crate) busy: Option<&'static str>,
+    /// Command palette (Ctrl+Shift+P / F1): overlay up + query + highlight.
+    pub(crate) palette_open: bool,
+    pub(crate) palette_query: String,
+    pub(crate) palette_cursor: usize,
+    /// Palette query input (rustyfiles owns an `InputState`): the text
+    /// field is the source of truth; `palette_query` mirrors it for the
+    /// pure filter. Kept in sync on every `InputEvent::Change`.
+    pub(crate) palette_input: Entity<InputState>,
+    pub(crate) _palette_input_sub: Subscription,
+    /// Selector cursor glide: the accent ring glides between tiles
+    /// (same `Glide` as the library list).
+    pub(crate) sel_glide: Option<motion::Glide>,
+    pub(crate) sel_glide_idx: Option<usize>,
+    pub(crate) sel_glide_col: Option<usize>,
+    /// Flyout reopen-guard: (key, closed-at) of the last drawer that
+    /// closed itself; a click on its button right after is that close,
+    /// not a reopen (rustyfiles flyout).
+    pub(crate) drawer_closed: Option<(usize, std::time::Instant)>,
+    /// Shared with the open DrawerView: it stamps here when it closes
+    /// itself (focus loss/Esc), the guard above reads it on next toggle.
+    pub(crate) drawer_stamp: Arc<std::sync::Mutex<Option<(usize, StdInstant)>>>,
+    /// Gliding selection capsule for the library list: index it sits on,
+    /// its glide state, and the scroll offset it was last drawn against
+    /// (a scroll changes the list's coordinates under it).
+    pub(crate) lib_glide: Option<motion::Glide>,
+    pub(crate) lib_glide_idx: Option<usize>,
+    pub(crate) lib_glide_scroll: f32,
     /// The user picked a layout by hand this session (the editor no
     /// longer auto-follows the playing wallpaper's layout).
     pub(crate) widget_edit_manual: bool,
@@ -599,6 +640,19 @@ impl Studio {
                 .step(1.0)
                 .default_value(SliderValue::Single(85.0))
         });
+        let palette_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Type a command…"));
+        let palette_input_sub = cx.subscribe_in(
+            &palette_input,
+            window,
+            |this, input, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    this.palette_query = input.read(cx).value().trim().to_string();
+                    this.palette_cursor = 0;
+                    cx.notify();
+                }
+            },
+        );
         let widget_param_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("Widget option"));
         let widget_x_state =
@@ -663,6 +717,16 @@ impl Studio {
                 let alive = this.update(cx, |this, cx| {
                     // a drawer pick lands here: the popup window only writes its label
                     this.apply_drawer_pick(cx);
+                    if let Ok(mut slot) = this.drawer_stamp.lock() {
+                        if let Some(v) = slot.take() {
+                            this.drawer_closed = Some(v);
+                        }
+                    }
+                    let pruned = this.prune_toasts();
+                    this.apply_motion_gate(cx);
+                    if pruned {
+                        cx.notify();
+                    }
                     if this.playing != now {
                         this.playing = now;
                         cx.notify();
@@ -702,6 +766,24 @@ impl Studio {
             });
         }
         tray::start();
+
+        // Blur closes transient overlays: the selector and command
+        // palette are only up while this window is the active one
+        // (rustyfiles' popup `observe_lost` pattern, minus the
+        // capture-overlay hold: ours are full-window views, and a
+        // screenshot tool taking the foreground is the user's intent
+        // to leave, not a hold case). Tray-hide removes activation
+        // too, so hiding via close behaves the same.
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                let was_up = this.selector || this.palette_open;
+                this.selector = false;
+                this.palette_open = false;
+                if was_up {
+                    cx.notify();
+                }
+            }
+        });
 
         // the selector's global hotkey (Ctrl+Alt+W) and the tray icon: a small poll on the
         // background timer
@@ -893,6 +975,7 @@ impl Studio {
             settings: settings0,
             quitting,
             focus: cx.focus_handle(),
+            _activation_sub: activation_sub,
             selector: false,
             cursor: 0,
             p: look.palette,
@@ -985,6 +1068,23 @@ impl Studio {
             widgets_tab: 0,
             preferences_tab: 0,
             startup_known: None,
+            page_anim_from: layout::PAGE_WALLPAPER,
+            page_anim_at: std::time::Instant::now() - Duration::from_secs(10),
+            toasts: Vec::new(),
+            busy: None,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_cursor: 0,
+            palette_input,
+            _palette_input_sub: palette_input_sub,
+            sel_glide: None,
+            sel_glide_idx: None,
+            sel_glide_col: None,
+            drawer_closed: None,
+            drawer_stamp: Arc::new(std::sync::Mutex::new(None)),
+            lib_glide: None,
+            lib_glide_idx: None,
+            lib_glide_scroll: 0.0,
             widget_edit_manual: false,
             widget_prev_playing_path: String::new(),
             widget_scale_slider,
@@ -994,6 +1094,7 @@ impl Studio {
             _widget_param_sub: widget_param_sub,
         }
     }
+
 
     /// Sends the current in-memory desktop-tool cfg for `verb` to the engine
     /// (background pipe call; status refreshed after). Payload-less verbs
@@ -1489,6 +1590,154 @@ impl Studio {
         }
     }
 
+    /// The WP-wide animation gate (rustyfiles `settings::animations()`):
+    /// the AnimPref setting resolved against Windows' Animation effects.
+    pub(crate) fn animations(&self) -> bool {
+        motion::AnimPref::parse(&self.settings.animations).allows()
+    }
+
+    /// Pushes the gate into GPUI so every `with_animation` renders its end
+    /// state instantly when animations are off (rustyfiles:
+    /// `cx.set_reduce_motion(!animate)`).
+    pub(crate) fn apply_motion_gate(&self, cx: &mut App) {
+        cx.set_reduce_motion(!self.animations());
+    }
+
+    /// Changes the AnimPref setting, persists it, and re-gates GPUI at once.
+    pub(crate) fn set_anim_pref(&mut self, pref: motion::AnimPref, cx: &mut Context<Self>) {
+        self.settings.animations = pref.code().to_string();
+        save_settings(&self.settings);
+        // Gate on the resolved preference, not the raw enum: System
+        // follows Windows' Animation effects.
+        cx.set_reduce_motion(!pref.allows());
+        cx.notify();
+    }
+
+    /// Shows a toast (bottom-right, auto-dismissing). The footer note
+    /// stays for status text; toasts are for completed actions.
+    pub(crate) fn toast(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.toasts.push((text.into(), StdInstant::now()));
+        cx.notify();
+    }
+
+    /// Marks a footer command in flight (the Apply shimmer). Cleared by
+    /// the command's own completion update.
+    pub(crate) fn set_busy(&mut self, id: Option<&'static str>, cx: &mut Context<Self>) {
+        self.busy = id;
+        cx.notify();
+    }
+
+    /// Prunes expired toasts (and reports whether anything was pruned so
+    /// the poll can repaint once).
+    pub(crate) fn prune_toasts(&mut self) -> bool {
+        let now = StdInstant::now();
+        let before = self.toasts.len();
+        self.toasts
+            .retain(|(_, at)| now.saturating_duration_since(*at) < Duration::from_millis(3600));
+        self.toasts.len() != before
+    }
+
+    /// Switches page; stamps the transition so the entering page animates.
+    pub(crate) fn goto_page(&mut self, page: i32, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.page_anim_from = self.page;
+            self.page_anim_at = StdInstant::now();
+            self.page = page;
+        }
+        cx.notify();
+    }
+
+    /// The page-transition frame for the page being entered: `Some` while
+    /// its 220 ms slide/fade runs (and animations are on).
+    pub(crate) fn page_frame(&self) -> Option<motion::PageFrame> {
+        if !self.animations() {
+            return None;
+        }
+        let t = self
+            .page_anim_at
+            .elapsed()
+            .as_secs_f32()
+            / (motion::PAGE_TRANSITION_MS as f32 / 1000.0);
+        if t >= 1.0 {
+            None
+        } else {
+            Some(motion::page_frame(t))
+        }
+    }
+
+    /// Wraps an entering page body in its 220 ms slide/fade (WinUI
+    /// navigation, rustyfiles `nav_anim::frame`): while the transition
+    /// runs the body paints offset + faded; at rest it is untouched.
+    pub(crate) fn page_transition(&self, body: AnyElement) -> AnyElement {
+        match self.page_frame() {
+            Some(f) => div()
+                .relative()
+                .size_full()
+                .top(px(f.dy))
+                .opacity(f.opacity)
+                .child(body)
+                .into_any_element(),
+            None => body,
+        }
+    }
+
+    /// The toast stack (bottom-right): each toast fades/slides in on
+    /// arrival and expires after ~3.6 s (pruned by the poll).
+    pub(crate) fn toast_layer(&self) -> AnyElement {
+        if self.toasts.is_empty() {
+            return div().into_any_element();
+        }
+        let p = self.p;
+        let mut col = v_flex().absolute().right(px(16.)).bottom(px(64.)).gap_2().items_end();
+        let animate = self.animations();
+        for (i, (text, at)) in self.toasts.iter().enumerate() {
+            // Entrance runs on GPUI's animation clock (rustyfiles' update
+            // toast: 260 ms ease_out_quint fade+rise); expiry fade-out
+            // stays Instant math. Gate off -> shown instantly (the
+            // reduce-motion flag makes with_animation render its end).
+            let age = at.elapsed().as_secs_f32();
+            let fade_out = ((3.6 - age) / 0.4).clamp(0.0, 1.0);
+            let card = div()
+                .id(("toast", i))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.card_bg)
+                .shadow_lg()
+                .px_3()
+                .py_2()
+                .text_sm()
+                .text_color(p.text)
+                .opacity(fade_out)
+                .child(text.clone());
+            let card = if animate {
+                let fo = fade_out;
+                card.with_animation(
+                    ("toast-in", i),
+                    Animation::new(Duration::from_millis(260))
+                        .with_easing(motion::ease_out_quint()),
+                    move |el, t| el.opacity(t * fo).mb(px(-10.0 * (1.0 - t))),
+                )
+                .into_any_element()
+            } else {
+                card.into_any_element()
+            };
+            col = col.child(card);
+        }
+        col.into_any_element()
+    }
+
+    /// Opens (or closes) the command palette, clearing its query input
+    /// so an open always starts blank (rustyfiles palette behavior).
+    pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = !self.palette_open;
+        self.palette_query.clear();
+        self.palette_cursor = 0;
+        self.palette_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        cx.notify();
+    }
+
     /// The wallpaper selector: the picker overlay comes up over the studio, the window is
     /// brought to the front and owns the keyboard. Arrow keys/tab-less grid navigation,
     /// Enter applies the highlighted tile, Esc dismisses.
@@ -1566,13 +1815,14 @@ impl Studio {
         cx.notify();
     }
 
-    fn apply(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn apply(&mut self, cx: &mut Context<Self>) {
         // On the Preferences page Apply sends the settings document itself (no video
         // change); on the Wallpaper page it plays the selected video with them.
         if self.page == layout::PAGE_PREFERENCES {
             save_settings(&self.settings);
             let settings = engine_settings(&self.settings);
             self.note = None;
+            self.busy = Some("apply");
             cx.notify();
             cx.spawn(async move |this, cx| {
                 let (result, now) = cx
@@ -1583,7 +1833,11 @@ impl Studio {
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
+                    this.busy = None;
                     this.note = result.err();
+                    if this.note.is_none() {
+                        this.toast("Settings applied", cx);
+                    }
                     this.playing = now;
                     cx.notify();
                 });
@@ -1628,6 +1882,7 @@ impl Studio {
             }
         };
         self.note = None;
+        self.busy = Some("apply");
         cx.notify();
         // Poster decode and the engine call block for seconds: keep them off the UI thread.
         cx.spawn(async move |this, cx| {
@@ -1641,7 +1896,11 @@ impl Studio {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.busy = None;
                 this.note = result.err();
+                if this.note.is_none() {
+                    this.toast("Wallpaper applied", cx);
+                }
                 this.playing = now;
                 cx.notify();
             });
@@ -1649,8 +1908,9 @@ impl Studio {
         .detach();
     }
 
-    fn stop(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         self.note = None;
+        self.busy = Some("restore");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let now = cx
@@ -1661,6 +1921,8 @@ impl Studio {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                this.toast("Wallpaper restored", cx);
                 this.playing = now;
                 cx.notify();
             });
@@ -1668,8 +1930,10 @@ impl Studio {
         .detach();
     }
 
-    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_pause(&mut self, cx: &mut Context<Self>) {
         let paused = self.playing.as_ref().map(|p| p.paused).unwrap_or(false);
+        self.busy = Some("pause");
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let now = cx
                 .background_executor()
@@ -1683,6 +1947,8 @@ impl Studio {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                this.toast(if paused { "Wallpaper resumed" } else { "Wallpaper paused" }, cx);
                 this.playing = now;
                 cx.notify();
             });
@@ -1690,7 +1956,7 @@ impl Studio {
         .detach();
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.videos = scan_library();
         if self.selected.map(|i| i >= self.videos.len()).unwrap_or(false) {
             self.selected = None;
@@ -1784,6 +2050,34 @@ impl Studio {
         let hover = p.hover;
 
         let n = self.videos.len();
+        // Cursor ring glide (same `Glide` as the library list): the accent
+        // ring aims at the cursor tile every frame (x within its row, y
+        // across rows); off-screen/scrolled targets jump via `at`.
+        let (cur_row, cur_col) = (self.cursor / 3, self.cursor % 3);
+        let tile_step_x = 228.0 + 12.0;
+        let tile_step_y = 128.0 + 24.0 + 12.0; // image + label line + row gap
+        let ring_running = self.sel_glide.is_some() && self.sel_glide_col == Some(self.cursor)
+            && self.sel_glide.as_ref().unwrap().running(StdInstant::now(), self.animations());
+        let _ = ring_running;
+        let (ring_x, ring_y) = {
+            let animate = self.animations();
+            let want = (
+                cur_col as f32 * tile_step_x,
+                cur_row as f32 * tile_step_y,
+            );
+            match self.sel_glide.as_mut() {
+                Some(g) if self.sel_glide_idx == Some(self.cursor) => {
+                    let x = g.aim(want.0, StdInstant::now(), animate);
+                    (x, want.1)
+                }
+                _ => {
+                    self.sel_glide_idx = Some(self.cursor);
+                    self.sel_glide_col = Some(self.cursor);
+                    self.sel_glide = Some(motion::Glide::at(want.0));
+                    want
+                }
+            }
+        };
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut i = 0;
         while i < n {
@@ -1809,7 +2103,7 @@ impl Studio {
                                 .rounded(px(8.))
                                 .overflow_hidden()
                                 .border_2()
-                                .border_color(if picked { accent } else { border })
+                                .border_color(border)
                                 .when(has_poster, |d| {
                                     d.child(
                                         img(poster.clone())
@@ -1848,7 +2142,7 @@ impl Studio {
             i += 3;
         }
 
-        v_flex()
+        let selector_body = v_flex()
             .size_full()
             .bg(p.window_bg)
             .text_color(fg)
@@ -1871,7 +2165,43 @@ impl Studio {
                     .py_3()
                     .items_center()
                     .justify_between()
-                    .child(div().text_base().child("Wallpapers"))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child({
+                                let tile = div()
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .flex_none()
+                                    .rounded(px(6.))
+                                    .overflow_hidden();
+                                match brand::mark_small() {
+                                    Some(mark) => tile.child(
+                                        img(mark).w_full().h_full().object_fit(ObjectFit::Contain),
+                                    ),
+                                    None => tile
+                                        .bg(accent)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .text_color(p.accent_text)
+                                        .child("R"),
+                                }
+                            })
+                            .child(div().text_base().child("Wallpapers"))
+                            .when_some(brand::lockup(p.dark), |d, lockup_img| {
+                                d.child(
+                                    div()
+                                        .h(px(24.))
+                                        .flex_none()
+                                        .child(
+                                            img(lockup_img).h_full().object_fit(ObjectFit::Contain),
+                                        ),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -1886,13 +2216,39 @@ impl Studio {
                     .child(
                         v_flex()
                             .id("selector-grid")
+                            .relative()
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.selector_scroll)
                             .px_4()
                             .pb_4()
                             .gap_3()
-                            .children(rows),
+                            .children(rows)
+                            .when_some(if n > 0 { Some((ring_x, ring_y)) } else { None }, |d, (rx, ry)| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(rx + 16.0))
+                                        .top(px(ry))
+                                        .w(px(228.))
+                                        .h(px(128.))
+                                        .rounded(px(8.))
+                                        .border_2()
+                                        .border_color(accent)
+                                        .into_any_element(),
+                                )
+                            })
+                            .when(self.sel_glide.as_ref().is_some_and(|g| g.running(StdInstant::now(), self.animations())), |d| {
+                                d.child(
+                                    canvas(|_, window, _| {
+                                        window.request_animation_frame();
+                                    }, |_, _, _, _| {})
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
+                            }),
                     )
                     .child(
                         Scrollbar::vertical(&self.selector_scroll)
@@ -1900,7 +2256,21 @@ impl Studio {
                             .mode(ScrollbarMode::Scrolling),
                     ),
             )
-            .into_any_element()
+            .into_any_element();
+        if self.animations() {
+            div()
+                .size_full()
+                .child(selector_body)
+                .with_animation(
+                    "selector-in",
+                    Animation::new(Duration::from_millis(motion::ENTRANCE_MS))
+                        .with_easing(motion::ease_out_quint()),
+                    |el, t| el.opacity(t).mt(px(10.0 * (1.0 - t))),
+                )
+                .into_any_element()
+        } else {
+            selector_body
+        }
     }
 }
 
@@ -1918,6 +2288,7 @@ impl Render for Studio {
                     .update(cx, |st, cx| st.set_value(&ny.to_string(), window, cx));
             }
         }
+        self.apply_motion_gate(cx);
         if self.look.glass && !self.glass_started {
             self.glass_started = true;
             self.start_glass(window, cx);
@@ -2036,7 +2407,9 @@ impl Render for Studio {
                         .flex_none()
                         .rounded(px(8.))
                         .overflow_hidden();
-                    match brand::mark() {
+                    // the 64 px master at tile size (brand.rs: the 512 reads
+                    // heavier than needed and the fast downscale softens it)
+                    match brand::mark_tile() {
                         Some(mark) => tile.child(
                             img(mark).w_full().h_full().object_fit(ObjectFit::Contain),
                         ),
@@ -2090,8 +2463,7 @@ impl Render for Studio {
                 row.text_color(muted)
                     .hover(|s| s.bg(hover))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.page = page_id;
-                        cx.notify();
+                        this.goto_page(page_id, cx);
                     }))
             } else {
                 row.text_color(faint)
@@ -2234,9 +2606,42 @@ impl Render for Studio {
             }),
             _ => {}
         }
+        // Gliding selection capsule (rustyfiles liquid `Glide`): one
+        // capsule behind the selected row, aimed at it every frame; a
+        // scroll or a sort/filter change jumps it instead of gliding
+        // across the list.
+        let scroll_y = f32::from(self.library_scroll.offset().y);
+        let sel_pos = self.selected.and_then(|sel| visible.iter().position(|&v| v == sel));
+        let capsule_top: Option<f32> = match sel_pos {
+            Some(pos) => {
+                let want = pos as f32 * (layout::LIBRARY_ROW_HEIGHT + 4.0);
+                let animate = self.animations();
+                let g = match self.lib_glide.as_mut() {
+                    Some(g) if self.lib_glide_idx == Some(pos) && (scroll_y - self.lib_glide_scroll).abs() < 0.5 => g,
+                    _ => {
+                        self.lib_glide_idx = Some(pos);
+                        self.lib_glide = Some(motion::Glide::at(want));
+                        self.lib_glide.as_mut().unwrap()
+                    }
+                };
+                let top = g.aim(want, StdInstant::now(), animate);
+                self.lib_glide_scroll = scroll_y;
+                Some(top)
+            }
+            None => {
+                self.lib_glide_idx = None;
+                None
+            }
+        };
+        let capsule_running = self
+            .lib_glide
+            .as_ref()
+            .is_some_and(|g| g.running(StdInstant::now(), self.animations()));
+
         let rows: Vec<AnyElement> = visible
             .iter()
-            .map(|&i| {
+            .enumerate()
+            .map(|(pos, &i)| {
                 let video = &self.videos[i];
                 let name = video
                     .file_name()
@@ -2259,8 +2664,12 @@ impl Render for Studio {
                     .items_center()
                     .px_2()
                     .rounded(px(6.))
-                    .when(chosen, |d| d.bg(sel).child(selection_pill(accent)))
+                    .when(chosen, |d| d.child(selection_pill(accent)))
                     .when(!chosen, |d| d.hover(|s| s.bg(hover)))
+                    .when(chosen, |d| {
+                        let _ = pos;
+                        d
+                    })
                     .child(
                         div()
                             .w(px(48.))
@@ -2314,11 +2723,36 @@ impl Render for Studio {
                 .child(
                     v_flex()
                         .id("library-list")
+                        .relative()
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.library_scroll)
                         .gap_1()
-                        .children(rows),
+                        .children(rows)
+                        .when(capsule_running, |d| {
+                            d.child(
+                                canvas(|_, window, _| {
+                                    window.request_animation_frame();
+                                }, |_, _, _, _| {})
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            )
+                        })
+                        .when_some(capsule_top, |d, top| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(px(2.))
+                                    .right(px(2.))
+                                    .top(px(top))
+                                    .h(px(layout::LIBRARY_ROW_HEIGHT))
+                                    .rounded(px(6.))
+                                    .bg(sel)
+                                    .into_any_element(),
+                            )
+                        }),
                 )
                 .child(
                     Scrollbar::vertical(&self.library_scroll)
@@ -2403,7 +2837,10 @@ impl Render for Studio {
                     .top(px(sc.center.y + TB))
                     .w(px(sc.center.w + sc.right.w + 12.0))
                     .h(px(sc.center.h))
-                    .child(self.render_preferences(cx))
+                    .child({
+                        let body = self.render_preferences(cx);
+                        self.page_transition(body)
+                    })
                     .into_any_element(),
             );
         } else if self.page == layout::PAGE_PLAYLISTS {
@@ -2414,7 +2851,7 @@ impl Render for Studio {
                     .top(px(sc.center.y + TB))
                     .w(px(sc.center.w + sc.right.w + 12.0))
                     .h(px(sc.center.h))
-                    .child(self.render_playlists(&sc, cx))
+                    .child(self.page_transition(self.render_playlists(&sc, cx)))
                     .into_any_element(),
             );
         } else if self.page == layout::PAGE_DESKTOP {
@@ -2425,7 +2862,7 @@ impl Render for Studio {
                     .top(px(sc.center.y + TB))
                     .w(px(sc.center.w + sc.right.w + 12.0))
                     .h(px(sc.center.h))
-                    .child(self.render_desktop(&sc, cx))
+                    .child(self.page_transition(self.render_desktop(&sc, cx)))
                     .into_any_element(),
             );
         } else if self.page == layout::PAGE_WIDGETS {
@@ -2436,10 +2873,14 @@ impl Render for Studio {
                     .top(px(sc.center.y + TB))
                     .w(px(sc.center.w + sc.right.w + 12.0))
                     .h(px(sc.center.h))
-                    .child(self.render_widgets(&sc, cx))
+                    .child({
+                        let body = self.render_widgets(&sc, cx);
+                        self.page_transition(body)
+                    })
                     .into_any_element(),
             );
         } else {
+        let mut wall_kids: Vec<AnyElement> = Vec::new();
         let preview_r = layout::Rect::new(
             sc.center.x + sc.preview.x,
             sc.center.y + sc.preview.y + TB,
@@ -2469,14 +2910,14 @@ impl Render for Studio {
                     .child(div().text_sm().text_color(muted).child("No wallpaper selected"))
             }
         }
-        kids.push(preview.into_any_element());
+        wall_kids.push(preview.into_any_element());
         let info_r = layout::Rect::new(
             sc.center.x + sc.information.x,
             sc.center.y + sc.information.y + TB,
             sc.information.w,
             sc.information.h,
         );
-        kids.push(
+        wall_kids.push(
             at(info_r)
                 .rounded(px(10.))
                 .border_1()
@@ -2507,7 +2948,7 @@ impl Render for Studio {
         // its own hover-tinted card with a title, a one-line description and
         // the control at its right edge — the form Windows uses for exactly
         // this (Settings › Display), and rustyfiles' settings page copied.
-        kids.push(
+        wall_kids.push(
             at(layout::Rect::new(sc.right.x, sc.right.y + TB, sc.right.w, sc.right.h))
                 .rounded(px(10.))
                 .border_1()
@@ -2544,7 +2985,7 @@ impl Render for Studio {
             } else {
                 tab.text_color(muted).hover(|s| s.bg(hover))
             };
-            kids.push(tab.into_any_element());
+            wall_kids.push(tab.into_any_element());
         }
         // The scroll body sits under the fixed tabs, which cut it off.
         // ctl() already returns absolute coords (it adds sc.right.y), so the
@@ -2591,8 +3032,9 @@ impl Render for Studio {
                     ),
             )
             .child(Scrollbar::vertical(&self.inspector_scroll).id("inspector-scrollbar").mode(ScrollbarMode::Always));
-        kids.push(body.into_any_element());
+        wall_kids.push(body.into_any_element());
 
+        kids.push(self.page_transition(div().absolute().inset_0().children(wall_kids).into_any_element()));
         } // wallpaper page body
 
         // ---------- footer ----------
@@ -2653,18 +3095,36 @@ impl Render for Studio {
                 .child(detail)
                 .into_any_element(),
         );
+        let applying = self.busy == Some("apply");
         kids.push(
             at(ctl(101))
                 .flex()
                 .items_center()
                 .child(
-                    Button::new("apply")
-                        .primary()
-                        .label("Apply")
-                        .w_full()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.apply(cx);
-                        })),
+                    {
+                        let b = Button::new("apply")
+                            .primary()
+                            .label(if applying { "Applying…" } else { "Apply" })
+                            .w_full()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.apply(cx);
+                            }));
+                        let b = if applying {
+                            div()
+                                .child(b)
+                                .with_animation(
+                                    "apply-shimmer",
+                                    Animation::new(Duration::from_millis(900))
+                                        .repeat()
+                                        .with_easing(motion::ease_out_quint()),
+                                    |el, t| el.opacity(0.72 + 0.28 * t),
+                                )
+                                .into_any_element()
+                        } else {
+                            b.into_any_element()
+                        };
+                        b
+                    },
                 )
                 .into_any_element(),
         );
@@ -2719,6 +3179,40 @@ impl Render for Studio {
             .bg(p.window_bg)
             .text_color(fg)
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let k = &ev.keystroke;
+                let mods = &k.modifiers;
+                let key = k.key.as_str();
+                if (mods.control && mods.shift && key == "p") || key == "f1" {
+                    this.toggle_palette(window, cx);
+                } else if this.palette_open {
+                    match key {
+                        "escape" => {
+                            this.palette_open = false;
+                            cx.notify();
+                        }
+                        "down" => {
+                            this.palette_cursor = this.palette_cursor.saturating_add(1);
+                            cx.notify();
+                        }
+                        "up" => {
+                            this.palette_cursor = this.palette_cursor.saturating_sub(1);
+                            cx.notify();
+                        }
+                        "enter" => {
+                            let row = crate::ui::palette::palette_filtered(&this.palette_query)
+                                .get(this.palette_cursor)
+                                .copied();
+                            this.palette_open = false;
+                            if let Some(r) = row {
+                                crate::ui::palette::run_palette_row(this, r, cx);
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                }
+            }))
             // drag files onto the window to import them into the library
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.import_paths(paths.0.iter(), cx);
@@ -2746,7 +3240,11 @@ impl Render for Studio {
                     .flex_1()
                     .w_full()
                     .overflow_hidden()
-                    .children(kids),
+                    .children(kids)
+                    .child(self.toast_layer())
+                    .when(self.palette_open, |d| {
+                        d.child(crate::ui::palette::render_palette(self, cx))
+                    }),
             )
             .into_any_element()
     }

@@ -301,6 +301,12 @@ pub struct Settings {
     /// Behavior: start with Windows (engine startup task, queried live)
     #[serde(default)]
     pub start_with_windows: bool,
+    /// Appearance: UI animations (`system` | `on` | `off`) — studio-side
+    /// only, resolved by `motion::AnimPref` and pushed via
+    /// `App::set_reduce_motion`; never sent to the engine (its strict
+    /// parser would reject the key).
+    #[serde(default = "anim_system")]
+    pub animations: String,
     /// Behavior: desktop chrome master switches — each defaults on; off
     /// hides that whole surface from the desktop (see Desktop page).
     #[serde(default = "yes")]
@@ -320,6 +326,9 @@ pub struct Settings {
     pub audio_volume: i32,
 }
 
+pub fn anim_system() -> String {
+    "system".into()
+}
 pub fn one() -> f64 {
     1.0
 }
@@ -395,6 +404,7 @@ impl Default for Settings {
             day_hour: 6,
             night_hour: 18,
             start_with_windows: false,
+            animations: "system".into(),
             show_taskbar: true,
             show_widgets: true,
             show_start_menu: true,
@@ -555,6 +565,11 @@ mod settings_tests {
         let mut keys: Vec<&str> = obj.keys().map(|k| k.as_str()).collect();
         keys.sort();
         assert_eq!(keys, vec!["audio", "behavior", "fps_cap", "speed", "visual"]);
+    }
+
+    #[test]
+    fn animations_default_to_system() {
+        assert_eq!(Settings::default().animations, "system");
     }
 
     #[test]

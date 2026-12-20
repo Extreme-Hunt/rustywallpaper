@@ -512,6 +512,24 @@ impl Studio {
                                     .into_any_element(),
                             )
                             .child(heading("Behavior"))
+                            .child(Self::pref_row(
+                                &p,
+                                "ANIMATIONS",
+                                {
+                                    let cur = crate::motion::AnimPref::parse(&self.settings.animations);
+                                    h_flex().w_full().gap_1().children([
+                                        Self::pref_button(&p, "pref-anim-system", "System".into(), cur == crate::motion::AnimPref::System, cx, |this, cx| {
+                                            this.set_anim_pref(crate::motion::AnimPref::System, cx);
+                                        }).into_any_element(),
+                                        Self::pref_button(&p, "pref-anim-on", "On".into(), cur == crate::motion::AnimPref::On, cx, |this, cx| {
+                                            this.set_anim_pref(crate::motion::AnimPref::On, cx);
+                                        }).into_any_element(),
+                                        Self::pref_button(&p, "pref-anim-off", "Off".into(), cur == crate::motion::AnimPref::Off, cx, |this, cx| {
+                                            this.set_anim_pref(crate::motion::AnimPref::Off, cx);
+                                        }).into_any_element(),
+                                    ]).into_any_element()
+                                },
+                            ))
                             .child(Self::pref_row(&p, "TRANSITION TYPE", transition_row))
                             .child(Self::pref_row(&p, "FULLSCREEN", fullscreen_row))
                             .child(Self::pref_row(&p, "FOCUS LOSS", focus_row))

@@ -21,6 +21,8 @@ static MARK_TILE: &[u8] = include_bytes!("../assets-logo/png/mark-64.png");
 static MARK_SMALL: &[u8] = include_bytes!("../assets-logo/png/mark-small-32.png");
 /// The for-dark lockup, 2x (transparent ground, white "Wallpaper" — dark surfaces only).
 static LOCKUP_DARK: &[u8] = include_bytes!("../assets-logo/png/lockup-for-dark@2x.png");
+/// The for-light lockup, 2x (transparent ground, dark wordmark — light surfaces only).
+static LOCKUP_LIGHT: &[u8] = include_bytes!("../assets-logo/png/lockup-for-light@2x.png");
 
 fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
@@ -55,6 +57,21 @@ pub fn lockup_dark() -> Option<Arc<RenderImage>> {
     cached(&CELL, LOCKUP_DARK)
 }
 
+/// The light lockup (mark + two-tone wordmark) for light headers.
+pub fn lockup_light() -> Option<Arc<RenderImage>> {
+    static CELL: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
+    cached(&CELL, LOCKUP_LIGHT)
+}
+
+/// The lockup for a surface: dark asset on dark, light asset on light.
+pub fn lockup(dark: bool) -> Option<Arc<RenderImage>> {
+    if dark {
+        lockup_dark()
+    } else {
+        lockup_light()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -63,6 +80,7 @@ mod tests {
             ("mark", super::mark()),
             ("mark_small", super::mark_small()),
             ("lockup_dark", super::lockup_dark()),
+            ("lockup_light", super::lockup_light()),
         ] {
             let img = img.unwrap_or_else(|| panic!("{name} must decode"));
             let s = img.size(0);
