@@ -256,6 +256,53 @@ pub struct Settings {
     /// Audio: mute the wallpaper while a fullscreen app runs
     #[serde(default = "yes")]
     pub audio_mute_fullscreen: bool,
+    /// Behavior: what happens on focus loss (`keep` | `pause`)
+    #[serde(default = "keep_str")]
+    pub focus_mode: String,
+    /// Behavior: what happens when covered by other windows (`keep` | `pause`)
+    #[serde(default = "pause_str")]
+    pub covered_mode: String,
+    /// Behavior: fullscreen mode is 3-way in the engine (`pause` | `keep` | `release`);
+    /// the bool above is the on/off face. Fullscreen selects the mode itself.
+    #[serde(default = "pause_str")]
+    pub fullscreen_mode: String,
+    /// Behavior: power policy (`normal` | `reduce` | `pause`)
+    #[serde(default = "reduce_str")]
+    pub power_mode: String,
+    /// Behavior: adaptive governor (`auto` | `quality` | `eco`)
+    #[serde(default = "auto_str")]
+    pub adaptive_mode: String,
+    /// Behavior: global hotkeys master switch (the four bindings below)
+    #[serde(default)]
+    pub hotkeys: bool,
+    #[serde(default)]
+    pub hotkey_pause: String,
+    #[serde(default)]
+    pub hotkey_mute: String,
+    #[serde(default)]
+    pub hotkey_next: String,
+    #[serde(default)]
+    pub hotkey_prev: String,
+    /// Behavior: day/night auto-switch (`off` | `theme` | `schedule`) + bounds
+    #[serde(default = "off_str")]
+    pub auto_switch_mode: String,
+    #[serde(default)]
+    pub day_path: String,
+    #[serde(default)]
+    pub day_poster: String,
+    #[serde(default)]
+    pub night_path: String,
+    #[serde(default)]
+    pub night_poster: String,
+    #[serde(default = "day_hour_default")]
+    pub day_hour: u32,
+    #[serde(default = "night_hour_default")]
+    pub night_hour: u32,
+    /// Audio: master mute + volume (0..=100)
+    #[serde(default = "yes")]
+    pub audio_muted: bool,
+    #[serde(default = "volume_default")]
+    pub audio_volume: i32,
 }
 
 pub fn one() -> f64 {
@@ -276,6 +323,30 @@ pub fn all_displays() -> String {
 pub fn per_monitor() -> String {
     "per-monitor".into()
 }
+pub fn keep_str() -> String {
+    "keep".into()
+}
+pub fn pause_str() -> String {
+    "pause".into()
+}
+pub fn reduce_str() -> String {
+    "reduce".into()
+}
+pub fn auto_str() -> String {
+    "auto".into()
+}
+pub fn off_str() -> String {
+    "off".into()
+}
+pub fn day_hour_default() -> u32 {
+    6
+}
+pub fn night_hour_default() -> u32 {
+    18
+}
+pub fn volume_default() -> i32 {
+    50
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -291,6 +362,25 @@ impl Default for Settings {
             monitor_mode: "per-monitor".into(),
             audio_mute_other: true,
             audio_mute_fullscreen: true,
+            focus_mode: "keep".into(),
+            covered_mode: "pause".into(),
+            fullscreen_mode: "pause".into(),
+            power_mode: "reduce".into(),
+            adaptive_mode: "auto".into(),
+            hotkeys: false,
+            hotkey_pause: String::new(),
+            hotkey_mute: String::new(),
+            hotkey_next: String::new(),
+            hotkey_prev: String::new(),
+            auto_switch_mode: "off".into(),
+            day_path: String::new(),
+            day_poster: String::new(),
+            night_path: String::new(),
+            night_poster: String::new(),
+            day_hour: 6,
+            night_hour: 18,
+            audio_muted: true,
+            audio_volume: 50,
         }
     }
 }
@@ -313,6 +403,51 @@ pub fn save_settings(s: &Settings) {
 /// The runtime's `PlaybackSettings` document, built from the studio's settings: the runtime
 /// replaces all of its settings with this document on every Apply.
 pub fn engine_settings(s: &Settings) -> serde_json::Value {
+    // The fullscreen bool is the on/off face; the 3-way mode rides underneath
+    // so Release stays selectable. Off always means engine-keep.
+    let fullscreen = if s.pause_fullscreen {
+        if s.fullscreen_mode == "release" { "release" } else { "pause" }
+    } else {
+        "keep"
+    };
+    let mut behavior = serde_json::json!({
+        "fullscreen": fullscreen,
+        "focus": s.focus_mode,
+        "covered": s.covered_mode,
+        "power": s.power_mode,
+        "hotkeys": s.hotkeys,
+        "transition_ms": s.transition_ms,
+        "transition": s.transition,
+        "pause_apps": s.pause_apps,
+        "adaptive_mode": s.adaptive_mode,
+    });
+    let obj = behavior.as_object_mut().expect("behavior object");
+    if !s.hotkey_pause.is_empty() {
+        obj.insert("hotkey_pause".into(), serde_json::json!(s.hotkey_pause));
+    }
+    if !s.hotkey_mute.is_empty() {
+        obj.insert("hotkey_mute".into(), serde_json::json!(s.hotkey_mute));
+    }
+    if !s.hotkey_next.is_empty() {
+        obj.insert("hotkey_next".into(), serde_json::json!(s.hotkey_next));
+    }
+    if !s.hotkey_prev.is_empty() {
+        obj.insert("hotkey_prev".into(), serde_json::json!(s.hotkey_prev));
+    }
+    if s.auto_switch_mode != "off"
+        || !s.day_path.is_empty()
+        || !s.night_path.is_empty()
+        || s.day_hour != 6
+        || s.night_hour != 18
+    {
+        obj.insert("auto_switch_mode".into(), serde_json::json!(s.auto_switch_mode));
+        obj.insert("day_path".into(), serde_json::json!(s.day_path));
+        obj.insert("day_poster".into(), serde_json::json!(s.day_poster));
+        obj.insert("night_path".into(), serde_json::json!(s.night_path));
+        obj.insert("night_poster".into(), serde_json::json!(s.night_poster));
+        obj.insert("day_hour".into(), serde_json::json!(s.day_hour));
+        obj.insert("night_hour".into(), serde_json::json!(s.night_hour));
+    }
     serde_json::json!({
         "speed": s.speed,
         "fps_cap": s.max_fps.unwrap_or(0),
@@ -323,18 +458,8 @@ pub fn engine_settings(s: &Settings) -> serde_json::Value {
             "hue": s.visual[3],
             "sharpness": s.visual[4],
         },
-        "behavior": {
-            "fullscreen": if s.pause_fullscreen { "pause" } else { "keep" },
-            "focus": "keep",
-            "covered": "keep",
-            "power": "reduce",
-            "hotkeys": false,
-            "transition_ms": s.transition_ms,
-            "transition": s.transition,
-            "pause_apps": s.pause_apps,
-            "adaptive_mode": "auto",
-        },
-        "audio": {"muted": true, "volume": 50, "auto_mute_other_audio": s.audio_mute_other, "auto_mute_fullscreen": s.audio_mute_fullscreen},
+        "behavior": behavior,
+        "audio": {"muted": s.audio_muted, "volume": s.audio_volume.clamp(0, 100), "auto_mute_other_audio": s.audio_mute_other, "auto_mute_fullscreen": s.audio_mute_fullscreen},
     })
 }
 

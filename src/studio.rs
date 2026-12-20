@@ -167,6 +167,11 @@ pub(crate) struct Studio {
     pub(crate) rotation_scroll: ScrollHandle,
     pub(crate) performance_scroll: ScrollHandle,
     pub(crate) engine_scroll: ScrollHandle,
+    /// Desktop/Widgets page scroll panes (same contract).
+    pub(crate) desktop_scroll: ScrollHandle,
+    pub(crate) widgets_scroll: ScrollHandle,
+    /// Desktop page tab: 0 Taskbar, 1 Live Stats (HUD), 2 Start Menu.
+    pub(crate) desktop_tab: i32,
     /// Inspector drawer: the open Target / Monitor-mode selector popup (its window)
     pub(crate) drawer: Option<AnyWindowHandle>,
     pub(crate) drawer_for: Option<usize>,
@@ -180,6 +185,67 @@ pub(crate) struct Studio {
     speed_slider: Entity<SliderState>,
     /// Visual sliders, index-aligned with Settings::visual (brightness..sharpness).
     visual_sliders: Vec<Entity<SliderState>>,
+    /// Preferences: audio volume slider (0..100, persisted to Settings::audio_volume).
+    pub(crate) volume_slider: Entity<SliderState>,
+    /// Preferences: the four hotkey binding fields (Enter commits, empty clears),
+    /// indexed pause/mute/next/prev.
+    pub(crate) hotkey_states: Vec<Entity<InputState>>,
+    _hotkey_subs: Vec<Subscription>,
+    /// Preferences: auto-switch day/night path fields (Enter commits).
+    pub(crate) day_path_state: Entity<InputState>,
+    pub(crate) night_path_state: Entity<InputState>,
+    _auto_path_subs: Vec<Subscription>,
+    /// Desktop page (Taskbar/Start Menu/Radial): the engine's own settings
+    /// structs, loaded from the engine's JSON files on first open; every
+    /// control edits these in memory and sends the whole document.
+    pub(crate) taskbar_cfg: Option<litewall_core::taskbar::TaskbarSettings>,
+    pub(crate) start_menu_cfg: Option<litewall_core::start_menu::StartMenuSettings>,
+    pub(crate) radial_cfg: Option<litewall_core::radial::RadialSettings>,
+    /// Live Stats (HUD) tab config, same load/send shape as the others.
+    pub(crate) hud_cfg: Option<litewall_core::taskbar_hud::TaskbarHudSettings>,
+    /// Desktop page sliders: taskbar opacity (0..100) + corner radius (0..24),
+    /// start-menu opacity (0..100) + corner radius (0..28), radial dwell /
+    /// radius dip / glass opacity. Rebuilt value-wise on load.
+    pub(crate) tb_opacity_slider: Entity<SliderState>,
+    pub(crate) tb_radius_slider: Entity<SliderState>,
+    pub(crate) sm_opacity_slider: Entity<SliderState>,
+    pub(crate) sm_radius_slider: Entity<SliderState>,
+    pub(crate) radial_dwell_slider: Entity<SliderState>,
+    pub(crate) radial_radius_slider: Entity<SliderState>,
+    pub(crate) radial_glass_slider: Entity<SliderState>,
+    /// Desktop page: radial items editor fields (label/target/args for the
+    /// selected item) + the selected item index.
+    pub(crate) radial_label_state: Entity<InputState>,
+    pub(crate) radial_target_state: Entity<InputState>,
+    pub(crate) radial_args_state: Entity<InputState>,
+    pub(crate) radial_sel: Option<usize>,
+    _radial_field_subs: Vec<Subscription>,
+    /// Widgets page: the engine's WidgetsSettings (edited in memory, sent whole).
+    pub(crate) widgets_cfg: Option<litewall_core::widgets::WidgetsSettings>,
+    /// Widgets sliders: selected instance scale (70..180) + opacity (0..100).
+    pub(crate) widget_scale_slider: Entity<SliderState>,
+    pub(crate) widget_opacity_slider: Entity<SliderState>,
+    /// Widgets: selected instance uid + its param text field.
+    pub(crate) widget_sel: Option<String>,
+    pub(crate) widget_param_state: Entity<InputState>,
+    _widget_param_sub: Subscription,
+}
+
+/// Loads a desktop-tool settings struct from the engine's JSON file in the
+/// shared data dir (the same file the runtime reads at startup). Missing or
+/// unparsable → the engine's own default.
+pub(crate) fn load_tool_json<T: Default>(
+    file: &str,
+    parse: impl Fn(&litewall_core::Json) -> Result<T, litewall_core::Error>,
+) -> T {
+    let path = state::dir().join(file);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return T::default();
+    };
+    let Ok(json) = litewall_core::Json::parse(&text) else {
+        return T::default();
+    };
+    parse(&json).unwrap_or_default()
 }
 
 /// Inspector drawer popup: a borderless little window on the studio window's monitor
@@ -208,6 +274,223 @@ impl Studio {
                 })
             })
             .collect::<Vec<_>>();
+        // Preferences: audio volume slider.
+        let volume_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(SliderValue::Single(settings0.audio_volume as f32))
+        });
+        // Preferences: hotkey binding fields (pause/mute/next/prev).
+        let hotkey_values = [
+            settings0.hotkey_pause.clone(),
+            settings0.hotkey_mute.clone(),
+            settings0.hotkey_next.clone(),
+            settings0.hotkey_prev.clone(),
+        ];
+        let hotkey_states: Vec<Entity<InputState>> = hotkey_values
+            .iter()
+            .map(|v| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("e.g. Ctrl+Alt+M")
+                        .default_value(v.clone())
+                })
+            })
+            .collect();
+        let mut hotkey_subs: Vec<Subscription> = Vec::new();
+        for (i, st) in hotkey_states.iter().enumerate() {
+            hotkey_subs.push(
+                cx.subscribe_in(st, window, move |this, input, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        let typed = input.read(cx).value().trim().to_string();
+                        match i {
+                            0 => this.settings.hotkey_pause = typed,
+                            1 => this.settings.hotkey_mute = typed,
+                            2 => this.settings.hotkey_next = typed,
+                            _ => this.settings.hotkey_prev = typed,
+                        }
+                        save_settings(&this.settings);
+                        cx.notify();
+                    }
+                }),
+            );
+        }
+        // Preferences: auto-switch day/night paths.
+        let day_path_state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Day wallpaper path")
+                .default_value(settings0.day_path.clone())
+        });
+        let night_path_state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Night wallpaper path")
+                .default_value(settings0.night_path.clone())
+        });
+        let mut auto_path_subs: Vec<Subscription> = Vec::new();
+        for (state_ent, is_day) in [(&day_path_state, true), (&night_path_state, false)] {
+            auto_path_subs.push(
+                cx.subscribe_in(state_ent, window, move |this, input, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        let typed = input.read(cx).value().trim().to_string();
+                        if is_day {
+                            this.settings.day_path = typed;
+                        } else {
+                            this.settings.night_path = typed;
+                        }
+                        save_settings(&this.settings);
+                        cx.notify();
+                    }
+                }),
+            );
+        }
+        // Desktop tools: load the engine's own JSON docs (same files the
+        // runtime reads at startup) so the page opens on what's live.
+        let taskbar_cfg: litewall_core::taskbar::TaskbarSettings =
+            load_tool_json("taskbar.json", litewall_core::taskbar::TaskbarSettings::parse);
+        let start_menu_cfg: litewall_core::start_menu::StartMenuSettings =
+            load_tool_json("start-menu.json", litewall_core::start_menu::StartMenuSettings::parse);
+        let radial_cfg: litewall_core::radial::RadialSettings = load_tool_json(
+            "radial-wheel.json",
+            litewall_core::radial::RadialSettings::parse,
+        );
+        let widgets_cfg: litewall_core::widgets::WidgetsSettings =
+            load_tool_json("widgets.json", litewall_core::widgets::WidgetsSettings::parse);
+        let hud_cfg: litewall_core::taskbar_hud::TaskbarHudSettings =
+            load_tool_json("taskbar-hud.json", litewall_core::taskbar_hud::TaskbarHudSettings::parse);
+        let tb_opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(SliderValue::Single(taskbar_cfg.opacity as f32))
+        });
+        let tb_radius_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(24.0)
+                .step(1.0)
+                .default_value(SliderValue::Single(taskbar_cfg.corner_radius as f32))
+        });
+        let sm_opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(SliderValue::Single(start_menu_cfg.opacity as f32))
+        });
+        let sm_radius_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(28.0)
+                .step(1.0)
+                .default_value(SliderValue::Single(start_menu_cfg.corner_radius as f32))
+        });
+        let radial_dwell_slider = cx.new(|_| {
+            SliderState::new()
+                .min(80.0)
+                .max(600.0)
+                .step(10.0)
+                .default_value(SliderValue::Single(radial_cfg.dwell_ms as f32))
+        });
+        let radial_radius_slider = cx.new(|_| {
+            SliderState::new()
+                .min(105.0)
+                .max(190.0)
+                .step(1.0)
+                .default_value(SliderValue::Single(radial_cfg.radius_dip as f32))
+        });
+        let radial_glass_slider = cx.new(|_| {
+            SliderState::new()
+                .min(55.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(SliderValue::Single(radial_cfg.glass_opacity as f32))
+        });
+        let radial_label_state = cx.new(|cx| InputState::new(window, cx).placeholder("Label"));
+        let radial_target_state = cx.new(|cx| InputState::new(window, cx).placeholder("Target"));
+        let radial_args_state = cx.new(|cx| InputState::new(window, cx).placeholder("Args (optional)"));
+        let first_item = radial_cfg.items.first().cloned();
+        if let Some(it) = &first_item {
+            radial_label_state.update(cx, |st, cx| st.set_value(&it.label, window, cx));
+            radial_target_state.update(cx, |st, cx| st.set_value(&it.target, window, cx));
+            radial_args_state.update(cx, |st, cx| st.set_value(&it.args, window, cx));
+        }
+        let mut radial_field_subs: Vec<Subscription> = Vec::new();
+        for (state_ent, kind) in [
+            (&radial_label_state, 0usize),
+            (&radial_target_state, 1usize),
+            (&radial_args_state, 2usize),
+        ] {
+            radial_field_subs.push(
+                cx.subscribe_in(state_ent, window, move |this, input, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        let typed = input.read(cx).value().trim().to_string();
+                        if let (Some(sel), Some(cfg)) = (this.radial_sel, this.radial_cfg.clone()) {
+                            let mut next = cfg;
+                            if let Some(item) = next.items.get_mut(sel) {
+                                match kind {
+                                    0 => item.label = typed,
+                                    1 => item.target = typed,
+                                    _ => item.args = typed,
+                                }
+                            }
+                            this.radial_cfg = Some(next.clone());
+                            let payload =
+                                serde_json::from_str::<serde_json::Value>(&next.json().dump()).ok();
+                            if let Some(p) = payload {
+                                cx.spawn(async move |this, cx| {
+                                    let _ = cx
+                                        .background_executor()
+                                        .spawn(async move { engine::send_config("radial-config", Some(&p)) })
+                                        .await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.playing = engine::status();
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }
+                        }
+                        cx.notify();
+                    }
+                }),
+            );
+        }
+        let widget_scale_slider = cx.new(|_| {
+            SliderState::new()
+                .min(70.0)
+                .max(180.0)
+                .step(5.0)
+                .default_value(SliderValue::Single(100.0))
+        });
+        let widget_opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(SliderValue::Single(85.0))
+        });
+        let widget_param_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Widget option"));
+        let radial_has_items = !radial_cfg.items.is_empty();
+        let widget_param_sub = cx.subscribe_in(
+            &widget_param_state,
+            window,
+            |this, input, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let typed = input.read(cx).value().trim().to_string();
+                    let sel = this.widget_sel.clone();
+                    if let (Some(uid), Some(cfg)) = (sel, this.widgets_cfg.as_mut()) {
+                        if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
+                            w.param = typed;
+                        }
+                    }
+                    cx.notify();
+                }
+            },
+        );
         // the status poll: state.json is written by the engine, not by this process
         cx.spawn(async move |this, cx| {
             let mut lib_stamp: Option<std::time::SystemTime> = None;
@@ -361,6 +644,94 @@ impl Studio {
             })
             .detach();
         }
+        // Preferences: volume drag writes settings.json on release.
+        cx.subscribe(&volume_slider, |this, _, ev: &SliderEvent, cx| match ev {
+            &SliderEvent::Change(SliderValue::Single(v)) => {
+                this.settings.audio_volume = v.round() as i32;
+                cx.notify();
+            }
+            &SliderEvent::Release(SliderValue::Single(v)) => {
+                this.settings.audio_volume = v.round() as i32;
+                save_settings(&this.settings);
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+        // Desktop tools sliders: live-update the in-memory cfg while dragging;
+        // the Release sends the whole document to the engine.
+        macro_rules! tool_slider {
+            ($st:expr, $verb:literal, $apply:expr) => {{
+                let apply: fn(&mut Self, &mut Context<Self>, f32) = $apply;
+                cx.subscribe(&$st, move |this, _, ev: &SliderEvent, cx| match ev {
+                    &SliderEvent::Change(SliderValue::Single(v)) => {
+                        apply(this, cx, v);
+                        cx.notify();
+                    }
+                    &SliderEvent::Release(SliderValue::Single(v)) => {
+                        apply(this, cx, v);
+                        this.send_tool_config($verb, cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                })
+                .detach();
+            }};
+        }
+        tool_slider!(tb_opacity_slider, "taskbar-config", |this: &mut Self, _: &mut Context<Self>, v: f32| {
+            if let Some(c) = this.taskbar_cfg.as_mut() { c.opacity = v.round().clamp(0.0, 100.0) as u8; }
+        });
+        tool_slider!(tb_radius_slider, "taskbar-config", |this: &mut Self, _: &mut Context<Self>, v: f32| {
+            if let Some(c) = this.taskbar_cfg.as_mut() { c.corner_radius = v.round().clamp(0.0, 24.0) as u16; }
+        });
+        tool_slider!(sm_opacity_slider, "start-menu-config", |this: &mut Self, _: &mut Context<Self>, v: f32| {
+            if let Some(c) = this.start_menu_cfg.as_mut() { c.opacity = v.round().clamp(0.0, 100.0) as u8; }
+        });
+        tool_slider!(sm_radius_slider, "start-menu-config", |this: &mut Self, _: &mut Context<Self>, v: f32| {
+            if let Some(c) = this.start_menu_cfg.as_mut() { c.corner_radius = v.round().clamp(0.0, 28.0) as u16; }
+        });
+        tool_slider!(radial_dwell_slider, "radial-config", |this: &mut Self, _: &mut Context<Self>, v: f32| {
+            if let Some(c) = this.radial_cfg.as_mut() { c.dwell_ms = v.round().clamp(80.0, 600.0) as u16; }
+        });
+        tool_slider!(radial_radius_slider, "radial-config", |this: &mut Self, _: &mut Context<Self>, v: f32| {
+            if let Some(c) = this.radial_cfg.as_mut() { c.radius_dip = v.round().clamp(105.0, 190.0) as u16; }
+        });
+        tool_slider!(radial_glass_slider, "radial-config", |this: &mut Self, _: &mut Context<Self>, v: f32| {
+            if let Some(c) = this.radial_cfg.as_mut() { c.glass_opacity = v.round().clamp(55.0, 100.0) as u8; }
+        });
+        // Widgets sliders edit the selected instance; Release sends widgets-config.
+        macro_rules! widget_slider {
+            ($st:expr, $apply:expr) => {{
+                let apply: fn(&mut Self, f32) = $apply;
+                cx.subscribe(&$st, move |this, _, ev: &SliderEvent, cx| match ev {
+                    &SliderEvent::Change(SliderValue::Single(v)) => {
+                        apply(this, v);
+                        cx.notify();
+                    }
+                    &SliderEvent::Release(SliderValue::Single(v)) => {
+                        apply(this, v);
+                        this.send_tool_config("widgets-config", cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                })
+                .detach();
+            }};
+        }
+        widget_slider!(widget_scale_slider, |this: &mut Self, v: f32| {
+            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widgets_cfg.as_mut()) {
+                if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
+                    w.scale_pct = v.round().clamp(70.0, 180.0) as u16;
+                }
+            }
+        });
+        widget_slider!(widget_opacity_slider, |this: &mut Self, v: f32| {
+            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widgets_cfg.as_mut()) {
+                if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
+                    w.opacity_pct = v.round().clamp(0.0, 100.0) as u8;
+                }
+            }
+        });
         Studio {
             look,
             settings: settings0,
@@ -410,6 +781,9 @@ impl Studio {
             rotation_scroll: ScrollHandle::new(),
             performance_scroll: ScrollHandle::new(),
             engine_scroll: ScrollHandle::new(),
+            desktop_scroll: ScrollHandle::new(),
+            widgets_scroll: ScrollHandle::new(),
+            desktop_tab: 0,
             drawer: None,
             drawer_for: None,
             drawer_cell: Arc::new(std::sync::Mutex::new(None)),
@@ -419,7 +793,76 @@ impl Studio {
             ],
             speed_slider,
             visual_sliders,
+            volume_slider,
+            hotkey_states,
+            _hotkey_subs: hotkey_subs,
+            day_path_state,
+            night_path_state,
+            _auto_path_subs: auto_path_subs,
+            taskbar_cfg: Some(taskbar_cfg),
+            start_menu_cfg: Some(start_menu_cfg),
+            radial_cfg: Some(radial_cfg),
+            hud_cfg: Some(hud_cfg),
+            tb_opacity_slider,
+            tb_radius_slider,
+            sm_opacity_slider,
+            sm_radius_slider,
+            radial_dwell_slider,
+            radial_radius_slider,
+            radial_glass_slider,
+            radial_label_state,
+            radial_target_state,
+            radial_args_state,
+            radial_sel: radial_has_items.then_some(0),
+            _radial_field_subs: radial_field_subs,
+            widgets_cfg: Some(widgets_cfg),
+            widget_scale_slider,
+            widget_opacity_slider,
+            widget_sel: None,
+            widget_param_state,
+            _widget_param_sub: widget_param_sub,
         }
+    }
+
+    /// Sends the current in-memory desktop-tool cfg for `verb` to the engine
+    /// (background pipe call; status refreshed after). Payload-less verbs
+    /// (restore/open/toggle) call `engine::send_config` directly instead.
+    pub(crate) fn send_tool_config(&self, verb: &str, cx: &mut Context<Self>) {
+        let payload: Option<serde_json::Value> = match verb {
+            "taskbar-config" => self
+                .taskbar_cfg
+                .as_ref()
+                .and_then(|c| serde_json::from_str(&c.json().dump()).ok()),
+            "taskbar-hud-config" => self
+                .hud_cfg
+                .as_ref()
+                .and_then(|c| serde_json::from_str(&c.json().dump()).ok()),
+            "start-menu-config" => self
+                .start_menu_cfg
+                .as_ref()
+                .and_then(|c| serde_json::from_str(&c.json().dump()).ok()),
+            "radial-config" => self
+                .radial_cfg
+                .as_ref()
+                .and_then(|c| serde_json::from_str(&c.json().dump()).ok()),
+            "widgets-config" => self
+                .widgets_cfg
+                .as_ref()
+                .and_then(|c| serde_json::from_str(&c.json().dump()).ok()),
+            _ => None,
+        };
+        let verb = verb.to_string();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { engine::send_config(&verb, payload.as_ref()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.playing = engine::status();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Consume the drawer popup's picked value (written there while it was open).
@@ -1114,8 +1557,8 @@ impl Render for Studio {
                 .child(div().text_sm().child("RustyWallpaper"))
                 .into_any_element(),
         );
-        // the five page entries of LiteWallpaper's sidebar: Wallpaper, Playlists,
-        // Preferences and Desktop (Performance) are live; Widgets stays drawn disabled.
+        // the five page entries of LiteWallpaper's sidebar: all live now
+        // (Widgets included — PAGE_WIDGETS is a real page).
         for (i, name) in ["Wallpaper", "Playlists", "Preferences", "Performance", "Widgets"]
             .into_iter()
             .enumerate()
@@ -1126,7 +1569,7 @@ impl Render for Studio {
                 layout::PAGE_PLAYLISTS,
                 layout::PAGE_PREFERENCES,
                 layout::PAGE_DESKTOP,
-                -1,
+                layout::PAGE_WIDGETS,
             ][i];
             let on = self.page == page_id && page_id >= 0;
             let mut row = div()
@@ -1486,7 +1929,18 @@ impl Render for Studio {
                     .top(px(sc.center.y + TB))
                     .w(px(sc.center.w + sc.right.w + 12.0))
                     .h(px(sc.center.h))
-                    .child(self.render_performance(&sc, cx))
+                    .child(self.render_desktop(&sc, cx))
+                    .into_any_element(),
+            );
+        } else if self.page == layout::PAGE_WIDGETS {
+            kids.push(
+                div()
+                    .absolute()
+                    .left(px(sc.center.x))
+                    .top(px(sc.center.y + TB))
+                    .w(px(sc.center.w + sc.right.w + 12.0))
+                    .h(px(sc.center.h))
+                    .child(self.render_widgets(&sc, cx))
                     .into_any_element(),
             );
         } else {

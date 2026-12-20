@@ -4,7 +4,9 @@
 //! when nothing is running does it start the exe (the CLI becomes the resident runtime).
 //!
 //! Verbs used here: `--set-video <path> --poster <png> --fit <fit> --settings-file <json>`,
-//! `--settings --settings-file <json>`, `--status`, `--pause`, `--resume`, `--stop`.
+//! `--settings --settings-file <json>`, `--status`, `--pause`, `--resume`, `--stop`,
+//! and the desktop-tool payload verbs (`--taskbar-config` etc., file-backed like
+//! `--settings-file` — the engine CLI has no payload flags of its own).
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -61,6 +63,18 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
         "--register-startup" => cmd.verb = "register-startup".into(),
         "--unregister-startup" => cmd.verb = "unregister-startup".into(),
         "--query-startup" => cmd.verb = "query-startup".into(),
+        // Desktop-tool payload verbs (taskbar / HUD / start menu / radial / widgets):
+        // the payload document rides a file, exactly like `--settings-file`.
+        "--taskbar-config" | "--taskbar-restore" | "--taskbar-hud-config"
+        | "--taskbar-hud-restore" | "--start-menu-config" | "--start-menu-restore"
+        | "--radial-config" | "--radial-open" | "--radial-close" | "--radial-toggle"
+        | "--widgets-config" | "--widgets-restore" => {
+            cmd.verb = args[0].trim_start_matches('-').to_string();
+            if let Some(pos) = args.iter().position(|a| *a == "--payload-file") {
+                let text = std::fs::read_to_string(args.get(pos + 1)?).ok()?;
+                cmd.payload = litewall_core::Json::parse(&text).ok()?;
+            }
+        }
         "--settings" | "--set-video" => {
             cmd.verb = if args[0] == "--settings" {
                 "settings".into()
@@ -141,7 +155,25 @@ pub fn call(args: &[&str]) -> Result<Value, String> {
     // Verbs that only mutate an already-running runtime (playlist/next/previous/settings)
     // refuse to self-start ("No active runtime"). Boot one with `--start` (restores the
     // saved assignment), wait for its pipe, then send the real command over it.
-    let needs_boot = matches!(args[0], "--playlist" | "--next" | "--previous" | "--settings");
+    let needs_boot = matches!(
+        args[0],
+        "--playlist"
+            | "--next"
+            | "--previous"
+            | "--settings"
+            | "--taskbar-config"
+            | "--taskbar-restore"
+            | "--taskbar-hud-config"
+            | "--taskbar-hud-restore"
+            | "--start-menu-config"
+            | "--start-menu-restore"
+            | "--radial-config"
+            | "--radial-open"
+            | "--radial-close"
+            | "--radial-toggle"
+            | "--widgets-config"
+            | "--widgets-restore"
+    );
     let mut child = Command::new(exe);
     if needs_boot {
         child.arg("--start");
@@ -215,6 +247,22 @@ pub struct Now {
     pub error: String,
     /// Raw outputs (monitor names + sizes) for the per-monitor picker.
     pub monitors: Vec<(String, u32, u32, bool)>,
+    /// Full status payload (live stats page): lifetime counters, memory
+    /// attribution, adaptive governor, taskbar/HUD/widgets/start-menu/radial
+    /// status blocks and the live HUD sample. Kept whole so new engine
+    /// fields show up without a studio rebuild.
+    pub raw: Value,
+    /// `taskbar` status block (style note etc.). `raw` keeps it too; this is
+    /// the cheap accessor the Desktop page reads.
+    pub taskbar_note: String,
+    /// Live HUD sample line (CPU/GPU/RAM/net/SSD), empty when off.
+    pub hud_note: String,
+    /// Widgets status line (enabled / visible count).
+    pub widgets_note: String,
+    /// Start-menu status line.
+    pub start_menu_note: String,
+    /// Radial status line (open/enabled/item count).
+    pub radial_note: String,
 }
 
 impl Now {
@@ -282,6 +330,12 @@ pub fn status() -> Option<Now> {
                     .collect()
             })
             .unwrap_or_default(),
+        raw: v.clone(),
+        taskbar_note: block_note(&v, "taskbar", "status_note"),
+        hud_note: block_note(&v, "taskbar_hud", "status_note"),
+        widgets_note: widgets_note(&v),
+        start_menu_note: block_note(&v, "start_menu", "status_note"),
+        radial_note: radial_note(&v),
     })
 }
 
@@ -294,6 +348,68 @@ pub fn write_settings(settings: &Value) -> Result<PathBuf, String> {
     std::fs::write(&path, serde_json::to_string_pretty(settings).unwrap_or_default())
         .map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// `status_note` from a status block (`taskbar` / `taskbar_hud` / `start_menu`).
+fn block_note(v: &Value, block: &str, key: &str) -> String {
+    v.get(block)
+        .and_then(|b| b.get(key))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Widgets status line from its block (`enabled` + `visible_count`).
+fn widgets_note(v: &Value) -> String {
+    let Some(w) = v.get("widgets") else { return String::new() };
+    let enabled = w.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let visible = w.get("visible_count").and_then(Value::as_u64).unwrap_or(0);
+    if enabled {
+        format!("{visible} widget(s) visible")
+    } else {
+        "Widgets off".to_string()
+    }
+}
+
+/// Radial status line (open/enabled/item count).
+fn radial_note(v: &Value) -> String {
+    let Some(r) = v.get("radial") else { return String::new() };
+    let open = r.get("open").and_then(Value::as_bool).unwrap_or(false);
+    let enabled = r.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let items = r.get("item_count").and_then(Value::as_u64).unwrap_or(0);
+    if open {
+        format!("Radial open · {items} items")
+    } else if enabled {
+        format!("Radial ready · {items} items")
+    } else {
+        "Radial off".to_string()
+    }
+}
+
+/// Writes a desktop-tool payload document (taskbar/widgets/…) into the state
+/// dir and returns its path — the `--payload-file` twin of `write_settings`.
+pub fn write_payload(name: &str, payload: &Value) -> Result<PathBuf, String> {
+    let dir = state::dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{name}-payload.json"));
+    std::fs::write(&path, serde_json::to_string_pretty(payload).unwrap_or_default())
+        .map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Sends a desktop-tool config verb with a payload file (`<verb>` is the
+/// engine verb, e.g. `taskbar-config`; the `--` flag is added here).
+/// Payload-less verbs (restore/open/close/toggle) pass `None`.
+pub fn send_config(verb: &str, payload: Option<&Value>) -> Result<Value, String> {
+    let flag = format!("--{verb}");
+    match payload {
+        Some(p) => {
+            let file = write_payload(verb, p)?;
+            let file = file.to_string_lossy().into_owned();
+            call(&[&flag, "--payload-file", &file])
+        }
+        None => call(&[&flag]),
+    }
 }
 
 /// Applies a video: the runtime starts on the first call, crossfades on later ones.

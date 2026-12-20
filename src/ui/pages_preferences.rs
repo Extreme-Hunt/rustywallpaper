@@ -6,6 +6,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderValue};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,6 +30,16 @@ impl Studio {
                     .child(caption.to_string()),
             )
             .child(control)
+            .into_any_element()
+    }
+
+    /// A caption line (same weight as `pref_row`'s label, for inline rows).
+    pub(crate) fn pref_caption(p: &Palette, caption: &str) -> AnyElement {
+        div()
+            .text_xs()
+            .text_color(p.text_secondary)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(caption.to_string())
             .into_any_element()
     }
 
@@ -60,6 +71,71 @@ impl Studio {
             .into_any_element()
     }
 
+    /// A segment row: equal-width buttons, one selected. `options` are
+    /// (value, label) pairs; `current` is the selected value.
+    pub(crate) fn pref_segment(
+        p: &Palette,
+        id_prefix: &str,
+        options: &[(&str, &str)],
+        current: &str,
+        cx: &mut Context<Self>,
+        pick: impl Fn(&mut Self, &str) + 'static,
+    ) -> AnyElement {
+        let pick = std::rc::Rc::new(pick);
+        let mut row: Vec<AnyElement> = Vec::new();
+        for (value, label) in options {
+            let value = value.to_string();
+            let pick = pick.clone();
+            let on = current == value;
+            row.push(
+                div()
+                    .id(format!("{}-{}", id_prefix, value))
+                    .flex_1()
+                    .h(px(28.))
+                    .px_2()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.divider)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .bg(if on { p.selection } else { p.tile_bg })
+                    .text_color(if on { p.text } else { p.text_secondary })
+                    .hover(|s| s.bg(p.tile_hover))
+                    .child(label.to_string())
+                    .on_click(cx.listener({
+                        let value = value.clone();
+                        move |this, _: &ClickEvent, _, cx| {
+                            pick(this, &value);
+                            save_settings(&this.settings);
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
+        h_flex().w_full().gap_1().children(row).into_any_element()
+    }
+
+    /// One hotkey binding field (index = pause/mute/next/prev).
+    pub(crate) fn hotkey_field(&self, p: &Palette, idx: usize, id: &str) -> AnyElement {
+        let border = p.divider;
+        div()
+            .id(id.to_string())
+            .w_full()
+            .h(px(28.))
+            .px_2()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(border)
+            .bg(p.tile_bg)
+            .flex()
+            .items_center()
+            .child(Input::new(&self.hotkey_states[idx]).appearance(false).px_0())
+            .into_any_element()
+    }
+
     pub(crate) fn render_preferences(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let fg = p.text;
@@ -84,20 +160,100 @@ impl Studio {
             .into_any_element();
 
         let pf_on = self.settings.pause_fullscreen;
-        let fullscreen_row = Self::pref_button(
+        let fullscreen_row = h_flex()
+            .w_full()
+            .gap_1()
+            .child(Self::pref_button(
+                &p,
+                "pref-pause-fullscreen",
+                if pf_on { "On".into() } else { "Off".into() },
+                pf_on,
+                cx,
+                |this, cx| {
+                    this.settings.pause_fullscreen = !this.settings.pause_fullscreen;
+                    save_settings(&this.settings);
+                    cx.notify();
+                },
+            ))
+            .child(Self::pref_button(
+                &p,
+                "pref-fullscreen-release",
+                "Release".into(),
+                self.settings.fullscreen_mode == "release" && pf_on,
+                cx,
+                |this, cx| {
+                    this.settings.fullscreen_mode = if this.settings.fullscreen_mode == "release" {
+                        "pause".into()
+                    } else {
+                        "release".into()
+                    };
+                    this.settings.pause_fullscreen = true;
+                    save_settings(&this.settings);
+                    cx.notify();
+                },
+            ))
+            .into_any_element();
+
+        let focus_row = Self::pref_segment(
             &p,
-            "pref-pause-fullscreen",
-            if pf_on { "Pause on fullscreen: On".into() } else { "Pause on fullscreen: Off".into() },
-            pf_on,
+            "pref-focus",
+            &[("keep", "Keep"), ("pause", "Pause")],
+            &self.settings.focus_mode,
             cx,
-            |this, cx| {
-                this.settings.pause_fullscreen = !this.settings.pause_fullscreen;
-                save_settings(&this.settings);
-                cx.notify();
-            },
+            |this, v| this.settings.focus_mode = v.to_string(),
+        );
+        let covered_row = Self::pref_segment(
+            &p,
+            "pref-covered",
+            &[("keep", "Keep"), ("pause", "Pause")],
+            &self.settings.covered_mode,
+            cx,
+            |this, v| this.settings.covered_mode = v.to_string(),
+        );
+        let power_row = Self::pref_segment(
+            &p,
+            "pref-power",
+            &[("normal", "Normal"), ("reduce", "Reduce"), ("pause", "Pause")],
+            &self.settings.power_mode,
+            cx,
+            |this, v| this.settings.power_mode = v.to_string(),
+        );
+        let adaptive_row = Self::pref_segment(
+            &p,
+            "pref-adaptive",
+            &[("auto", "Auto"), ("quality", "Quality"), ("eco", "Eco")],
+            &self.settings.adaptive_mode,
+            cx,
+            |this, v| this.settings.adaptive_mode = v.to_string(),
         );
 
         let mut audio_rows: Vec<AnyElement> = Vec::new();
+        audio_rows.push(Self::pref_button(
+            &p,
+            "pref-audio-muted",
+            if self.settings.audio_muted { "Muted: On".into() } else { "Muted: Off".into() },
+            self.settings.audio_muted,
+            cx,
+            |this, cx| {
+                this.settings.audio_muted = !this.settings.audio_muted;
+                save_settings(&this.settings);
+                cx.notify();
+            },
+        ));
+        audio_rows.push(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .child(Self::pref_caption(&p, "VOLUME"))
+                        .child(div().text_xs().text_color(muted).child(format!("{}%", self.settings.audio_volume))),
+                )
+                .child(Slider::new(&self.volume_slider).flex_1().into_any_element())
+                .into_any_element(),
+        );
         for (id, label, on) in [
             ("pref-audio-other", "Mute when other audio plays", self.settings.audio_mute_other),
             ("pref-audio-fullscreen", "Mute on fullscreen", self.settings.audio_mute_fullscreen),
@@ -135,7 +291,7 @@ impl Studio {
             let app = app.clone();
             app_rows.push(
                 h_flex()
-                    .id(("pref-app", i))
+                    .id(format!("{}-{}", "pref-app", i))
                     .w_full()
                     .h(px(26.))
                     .px_2()
@@ -149,7 +305,7 @@ impl Studio {
                     .child(app)
                     .child(
                         div()
-                            .id(("pref-app-x", i))
+                            .id(format!("{}-{}", "pref-app-x", i))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -169,10 +325,14 @@ impl Studio {
         }
 
         let summary = format!(
-            "Transition: {} ({} ms)\nPause fullscreen: {}\nPause apps: {}\nSpeed: {:.2}× · FPS cap: {}",
+            "Transition: {} ({} ms)\nPause fullscreen: {} · Focus: {} · Covered: {} · Power: {} · Adaptive: {}\nPause apps: {}\nSpeed: {:.2}× · FPS cap: {}\nHotkeys: {} · Auto-switch: {}\nAudio: muted {} · volume {}%",
             self.settings.transition,
             self.settings.transition_ms,
             if self.settings.pause_fullscreen { "on" } else { "off" },
+            self.settings.focus_mode,
+            self.settings.covered_mode,
+            self.settings.power_mode,
+            self.settings.adaptive_mode,
             if self.settings.pause_apps.is_empty() {
                 "none".to_string()
             } else {
@@ -183,6 +343,10 @@ impl Studio {
                 .max_fps
                 .map(|f| f.to_string())
                 .unwrap_or_else(|| "native".into()),
+            if self.settings.hotkeys { "on" } else { "off" },
+            self.settings.auto_switch_mode,
+            if self.settings.audio_muted { "on" } else { "off" },
+            self.settings.audio_volume,
         );
 
         let heading = |text: &str| {
@@ -215,6 +379,10 @@ impl Studio {
                             .child(heading("Behavior"))
                             .child(Self::pref_row(&p, "TRANSITION TYPE", transition_row))
                             .child(Self::pref_row(&p, "FULLSCREEN", fullscreen_row))
+                            .child(Self::pref_row(&p, "FOCUS LOSS", focus_row))
+                            .child(Self::pref_row(&p, "COVERED BY WINDOWS", covered_row))
+                            .child(Self::pref_row(&p, "POWER", power_row))
+                            .child(Self::pref_row(&p, "ADAPTIVE MODE", adaptive_row))
                             .child(Self::pref_row(&p, "AUDIO", v_flex().gap_1().children(audio_rows).into_any_element()))
                             .child(
                                 h_flex()
@@ -282,6 +450,100 @@ impl Studio {
                                     .into_any_element(),
                             ))
                             .children(app_rows)
+                            .child(heading("Hotkeys"))
+                            .child(Self::pref_button(
+                                &p,
+                                "pref-hotkeys",
+                                if self.settings.hotkeys { "Hotkeys: On".into() } else { "Hotkeys: Off".into() },
+                                self.settings.hotkeys,
+                                cx,
+                                |this, cx| {
+                                    this.settings.hotkeys = !this.settings.hotkeys;
+                                    save_settings(&this.settings);
+                                    cx.notify();
+                                },
+                            ))
+                            .child(Self::pref_row(
+                                &p,
+                                "PAUSE / RESUME (ENTER TO SET, EMPTY TO CLEAR)",
+                                self.hotkey_field(&p, 0, "pref-hk-pause"),
+                            ))
+                            .child(Self::pref_row(&p, "MUTE TOGGLE", self.hotkey_field(&p, 1, "pref-hk-mute")))
+                            .child(Self::pref_row(&p, "NEXT WALLPAPER", self.hotkey_field(&p, 2, "pref-hk-next")))
+                            .child(Self::pref_row(&p, "PREVIOUS WALLPAPER", self.hotkey_field(&p, 3, "pref-hk-prev")))
+                            .child(heading("Day / night auto-switch"))
+                            .child(Self::pref_segment(
+                                &p,
+                                "pref-auto-switch",
+                                &[("off", "Off"), ("theme", "Theme"), ("schedule", "Schedule")],
+                                &self.settings.auto_switch_mode,
+                                cx,
+                                |this, v| this.settings.auto_switch_mode = v.to_string(),
+                            ))
+                            .child(Self::pref_row(
+                                &p,
+                                "DAY WALLPAPER (ENTER TO SAVE)",
+                                div()
+                                    .w_full()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(p.tile_bg)
+                                    .flex()
+                                    .items_center()
+                                    .child(Input::new(&self.day_path_state).appearance(false).px_0())
+                                    .into_any_element(),
+                            ))
+                            .child(Self::pref_row(
+                                &p,
+                                "NIGHT WALLPAPER (ENTER TO SAVE)",
+                                div()
+                                    .w_full()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(p.tile_bg)
+                                    .flex()
+                                    .items_center()
+                                    .child(Input::new(&self.night_path_state).appearance(false).px_0())
+                                    .into_any_element(),
+                            ))
+                            .child(Self::pref_row(
+                                &p,
+                                "DAY / NIGHT HOURS",
+                                h_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(Self::pref_button(
+                                        &p,
+                                        "pref-day-hour",
+                                        format!("Day {}", self.settings.day_hour),
+                                        false,
+                                        cx,
+                                        |this, cx| {
+                                            this.settings.day_hour = (this.settings.day_hour + 1) % 24;
+                                            save_settings(&this.settings);
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .child(Self::pref_button(
+                                        &p,
+                                        "pref-night-hour",
+                                        format!("Night {}", self.settings.night_hour),
+                                        false,
+                                        cx,
+                                        |this, cx| {
+                                            this.settings.night_hour = (this.settings.night_hour + 1) % 24;
+                                            save_settings(&this.settings);
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .into_any_element(),
+                            ))
                             .child(heading("Engine settings"))
                             .child(
                                 div()

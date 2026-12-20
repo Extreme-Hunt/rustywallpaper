@@ -12,6 +12,14 @@ use crate::layout;
 use crate::palette::Palette;
 use crate::{glyph, Studio};
 
+/// Numeric top-level status field, formatted or `–`.
+fn top_num(raw: &serde_json::Value, key: &str) -> String {
+    raw.get(key)
+        .and_then(|v| v.as_f64())
+        .map(|x| format!("{x:.0}"))
+        .unwrap_or_else(|| "–".into())
+}
+
 impl Studio {
     pub(crate) fn perf_heading(p: &Palette, text: &str) -> AnyElement {
         div()
@@ -48,7 +56,9 @@ impl Studio {
             .into_any_element()
     }
 
-    pub(crate) fn render_performance(&self, sc: &layout::Scene, cx: &mut Context<Self>) -> AnyElement {
+    /// Live-stats column (engine state, counters, memory, adaptive, tool
+    /// notes) as a flow body — used by the Desktop page's Live Stats tab.
+    pub(crate) fn perf_stats_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let fg = p.text;
         let muted = p.text_secondary;
@@ -94,6 +104,89 @@ impl Studio {
             Self::perf_row(&p, "Outputs", out_txt),
             Self::perf_row(&p, "Engine uptime", up_txt),
         ];
+        if let Some(n) = &self.playing {
+            let raw = &n.raw;
+            let num = |block: &str, key: &str| -> String {
+                raw.get(block)
+                    .and_then(|b| b.get(key))
+                    .and_then(|v| v.as_f64())
+                    .map(|x| format!("{x:.0}"))
+                    .unwrap_or_else(|| "–".into())
+            };
+            let txt = |block: &str, key: &str| -> String {
+                raw.get(block)
+                    .and_then(|b| b.get(key))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let lc = "lifetime_counters";
+            stat_rows.push(Self::perf_heading(&p, "Lifetime counters"));
+            for (label, key) in [
+                ("Decoded samples", "decoded_samples"),
+                ("Dropped stale", "dropped_stale"),
+                ("Late frames", "late_frames"),
+                ("Decode requests", "decode_requests"),
+                ("Loops", "loops"),
+            ] {
+                stat_rows.push(Self::perf_row(&p, label, num(lc, key)));
+            }
+            stat_rows.push(Self::perf_heading(&p, "Memory & handles"));
+            stat_rows.push(Self::perf_row(&p, "GPU memory", {
+                let gb = raw
+                    .get("memory_attribution")
+                    .and_then(|b| b.get("gpu_memory"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                if gb > 0.0 { format!("{:.1} GB", gb / 1_073_741_824.0) } else { "–".into() }
+            }));
+            stat_rows.push(Self::perf_row(&p, "Retained frames", num("memory_attribution", "retained_distinct_frames")));
+            stat_rows.push(Self::perf_row(&p, "Producers", num("memory_attribution", "producer_count")));
+            stat_rows.push(Self::perf_row(&p, "Adapter domains", num("memory_attribution", "adapter_domain_count")));
+            stat_rows.push(Self::perf_row(&p, "Swapchain est.", {
+                let mb = raw
+                    .get("memory_attribution")
+                    .and_then(|b| b.get("swapchain_estimate_bytes"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                if mb > 0.0 { format!("{:.1} MB", mb / 1_048_576.0) } else { "–".into() }
+            }));
+            stat_rows.push(Self::perf_row(&p, "Handles", top_num(raw, "handle_count")));
+            stat_rows.push(Self::perf_row(&p, "GDI objects", top_num(raw, "gdi_objects")));
+            stat_rows.push(Self::perf_row(&p, "USER objects", top_num(raw, "user_objects")));
+            stat_rows.push(Self::perf_row(&p, "QoS transitions", top_num(raw, "qos_transitions")));
+            stat_rows.push(Self::perf_row(&p, "Hibernated", {
+                let h = raw.get("hibernated").and_then(|v| v.as_bool()).unwrap_or(false);
+                let c = raw.get("hibernated_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                if h { format!("yes ({c})") } else { format!("no ({c})") }
+            }));
+            stat_rows.push(Self::perf_row(&p, "Notifications sent", top_num(raw, "notifications_sent")));
+            stat_rows.push(Self::perf_heading(&p, "Adaptive governor"));
+            let tier = txt("adaptive", "tier");
+            if !tier.is_empty() {
+                stat_rows.push(Self::perf_row(&p, "Tier", tier));
+            }
+            stat_rows.push(Self::perf_row(&p, "Governor level", num("adaptive", "governor_level")));
+            stat_rows.push(Self::perf_row(&p, "CPU (adaptive)", format!("{}%", num("adaptive", "last_cpu_pct"))));
+            stat_rows.push(Self::perf_row(&p, "Render scale", format!("{}%", num("adaptive", "render_scale_pct"))));
+            stat_rows.push(Self::perf_row(&p, "Adaptive FPS cap", num("adaptive", "adaptive_fps_cap")));
+            stat_rows.push(Self::perf_heading(&p, "Desktop tools"));
+            if !n.taskbar_note.is_empty() {
+                stat_rows.push(Self::perf_row(&p, "Taskbar", n.taskbar_note.clone()));
+            }
+            if !n.hud_note.is_empty() {
+                stat_rows.push(Self::perf_row(&p, "HUD", n.hud_note.clone()));
+            }
+            if !n.start_menu_note.is_empty() {
+                stat_rows.push(Self::perf_row(&p, "Start menu", n.start_menu_note.clone()));
+            }
+            if !n.widgets_note.is_empty() {
+                stat_rows.push(Self::perf_row(&p, "Widgets", n.widgets_note.clone()));
+            }
+            if !n.radial_note.is_empty() {
+                stat_rows.push(Self::perf_row(&p, "Radial", n.radial_note.clone()));
+            }
+        }
         if !err_txt.is_empty() {
             stat_rows.push(
                 div()
@@ -157,141 +250,83 @@ impl Studio {
             ),
         }
 
-        let left_pane = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .min_h_0()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(border)
-            .bg(p.content_bg)
-            .child(
-                v_flex()
-                    .id("performance-body")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.performance_scroll)
-                    .px_4()
-                    .py_3()
-                    .gap_1()
-                    .child(Self::perf_heading(&p, "Live stats"))
-                    .children(stat_rows)
-                    .child(Self::perf_heading(&p, "Displays"))
-                    .children(display_rows),
-            )
-            .child(
-                Scrollbar::vertical(&self.performance_scroll)
-                    .id("performance-scrollbar")
-                    .mode(ScrollbarMode::Scrolling),
-            )
-            .into_any_element();
-
-        let right_pane = div()
-            .relative()
-            .w(px(sc.right.w))
-            .flex_none()
-            .h_full()
-            .min_h_0()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(border)
-            .bg(p.content_bg)
-            .child(
-                v_flex()
-                    .id("engine-body")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.engine_scroll)
-                    .px_4()
-                    .py_3()
-                    .gap_2()
-                    .child(Self::perf_heading(&p, "Engine"))
-                    .child(Self::perf_caption(&p, "START WITH WINDOWS"))
-                    .child(
-                        h_flex()
-                            .id("perf-autostart")
-                            .w_full()
-                            .h(px(28.))
-                            .px_3()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(hover)
-                            .hover(|s| s.bg(sel))
-                            .text_sm()
-                            .items_center()
-                            .justify_between()
-                            .child("Start RustyWallpaper at logon")
-                            .child(glyph('\u{E720}', 11., muted))
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.spawn(async move |this, cx| {
-                                    let (result, now) = cx
-                                        .background_executor()
-                                        .spawn(async move {
-                                            let q = engine::call(&["--query-startup"]);
-                                            let on = q
-                                                .as_ref()
-                                                .map(|v| {
-                                                    v.get("enabled")
-                                                        .and_then(|e| e.as_bool())
-                                                        .unwrap_or(false)
-                                                })
-                                                .unwrap_or(false);
-                                            let verb = if on {
-                                                "--unregister-startup"
-                                            } else {
-                                                "--register-startup"
-                                            };
-                                            let r = engine::call(&[verb]);
-                                            (r.map(|_| ()), engine::status())
-                                        })
-                                        .await;
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.note = result.err();
-                                        this.playing = now;
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
-                            })),
-                    )
-                    .child(Self::perf_caption(&p, "ABOUT"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!(
-                                "RustyWallpaper {} · engine {}\nOpen-source live wallpapers: video, GIF and (soon) web, with live transitions and one shared decoder across monitors.",
-                                env!("CARGO_PKG_VERSION"),
-                                "3.0.1"
-                            )),
-                    )
-                    .child(
-                        Button::new("perf-apply")
-                            .label("Apply")
-                            .primary()
-                            .w_full()
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.apply(cx);
-                            })),
-                    ),
-            )
-            .child(
-                Scrollbar::vertical(&self.engine_scroll)
-                    .id("engine-scrollbar")
-                    .mode(ScrollbarMode::Scrolling),
-            )
-            .into_any_element();
-
-        let _ = fg;
-        h_flex()
+        v_flex()
             .w_full()
-            .h_full()
-            .gap(px(12.))
-            .child(left_pane)
-            .child(right_pane)
+            .gap_1()
+            .child(Self::perf_heading(&p, "Live stats"))
+            .children(stat_rows)
+            .child(Self::perf_heading(&p, "Displays"))
+            .children(display_rows)
+            .child(Self::perf_heading(&p, "Engine"))
+            .child(Self::perf_caption(&p, "START WITH WINDOWS"))
+            .child(
+                h_flex()
+                    .id("perf-autostart")
+                    .w_full()
+                    .h(px(28.))
+                    .px_3()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(hover)
+                    .hover(|s| s.bg(sel))
+                    .text_sm()
+                    .items_center()
+                    .justify_between()
+                    .child("Start RustyWallpaper at logon")
+                    .child(glyph('\u{E720}', 11., muted))
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        cx.spawn(async move |this, cx| {
+                            let (result, now) = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let q = engine::call(&["--query-startup"]);
+                                    let on = q
+                                        .as_ref()
+                                        .map(|v| {
+                                            v.get("enabled")
+                                                .and_then(|e| e.as_bool())
+                                                .unwrap_or(false)
+                                        })
+                                        .unwrap_or(false);
+                                    let verb = if on {
+                                        "--unregister-startup"
+                                    } else {
+                                        "--register-startup"
+                                    };
+                                    let r = engine::call(&[verb]);
+                                    (r.map(|_| ()), engine::status())
+                                })
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.note = result.err();
+                                this.playing = now;
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    })),
+            )
+            .child(Self::perf_caption(&p, "ABOUT"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!(
+                        "RustyWallpaper {} · engine {}\nOpen-source live wallpapers: video, GIF and (soon) web, with live transitions and one shared decoder across monitors.",
+                        env!("CARGO_PKG_VERSION"),
+                        "3.0.1"
+                    )),
+            )
+            .child(
+                Button::new("perf-apply")
+                    .label("Apply")
+                    .primary()
+                    .w_full()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.apply(cx);
+                    })),
+            )
             .into_any_element()
     }
 }
