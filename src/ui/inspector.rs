@@ -286,7 +286,7 @@ fn selector_field(&self, p: &Palette, id: &'static str, which: usize, label: Str
 }
 
 /// The inspector's Playback / Adjust tabs as Fluent SettingsCards.
-pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32, bool)], drawer_open: Option<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32, bool, i32, i32)], drawer_open: Option<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = Vec::new();
     if self.inspector_tab == layout::INSPECTOR_TAB_PLAYBACK {
         // ---- Display ----
@@ -301,7 +301,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
         {
             monitors
                 .get(idx)
-                .map(|(_, w, h, _)| format!("Monitor {} ({}×{})", idx + 1, w, h))
+                .map(|(_, w, h, _, _, _)| format!("Monitor {} ({}×{})", idx + 1, w, h))
                 .unwrap_or_else(|| "All displays".into())
         } else {
             "All displays".to_string()
@@ -541,14 +541,14 @@ fn open_drawer(&mut self, which: usize, window: &mut Window, cx: &mut Context<Se
         });
     }
     self.drawer_for = Some(which);
-    let monitors: Vec<(String, u32, u32, bool)> = self
+    let monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
         .playing
         .as_ref()
         .map(|n| n.monitors.clone())
         .unwrap_or_default();
     let (options, value) = if which == 0 {
         let mut opts = vec!["All displays".to_string(), "Primary display".to_string()];
-        for (i, (_, w, h, _)) in monitors.iter().enumerate() {
+        for (i, (_, w, h, _, _, _)) in monitors.iter().enumerate() {
             opts.push(format!("Monitor {} ({}×{})", i + 1, w, h));
         }
         let cur = if self.settings.target == "primary" {
@@ -561,7 +561,7 @@ fn open_drawer(&mut self, which: usize, window: &mut Window, cx: &mut Context<Se
         {
             monitors
                 .get(idx)
-                .map(|(_, w, h, _)| format!("Monitor {} ({}×{})", idx + 1, w, h))
+                .map(|(_, w, h, _, _, _)| format!("Monitor {} ({}×{})", idx + 1, w, h))
                 .unwrap_or_else(|| "All displays".to_string())
         } else {
             "All displays".to_string()

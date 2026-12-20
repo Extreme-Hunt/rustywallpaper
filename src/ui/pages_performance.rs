@@ -207,7 +207,7 @@ impl Studio {
         let mut display_rows: Vec<AnyElement> = Vec::new();
         match &self.playing {
             Some(n) if !n.monitors.is_empty() => {
-                for (i, (name, w, h, primary)) in n.monitors.iter().enumerate() {
+                for (i, (name, w, h, primary, _left, _top)) in n.monitors.iter().enumerate() {
                     let short: String = name.chars().take(28).collect();
                     display_rows.push(
                         h_flex()

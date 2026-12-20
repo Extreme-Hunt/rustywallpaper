@@ -245,8 +245,10 @@ pub struct Now {
     pub uptime_s: f64,
     /// First error line, if any.
     pub error: String,
-    /// Raw outputs (monitor names + sizes) for the per-monitor picker.
-    pub monitors: Vec<(String, u32, u32, bool)>,
+    /// Raw outputs: (display name, width, height, primary, left, top).
+    /// left/top are virtual-desktop coordinates — needed to place widgets
+    /// on a specific monitor (x/y are virtual-desktop px in the engine).
+    pub monitors: Vec<(String, u32, u32, bool, i32, i32)>,
     /// Full status payload (live stats page): lifetime counters, memory
     /// attribution, adaptive governor, taskbar/HUD/widgets/start-menu/radial
     /// status blocks and the live HUD sample. Kept whole so new engine
@@ -325,6 +327,8 @@ pub fn status() -> Option<Now> {
                             o.get("width")?.as_u64()? as u32,
                             o.get("height")?.as_u64()? as u32,
                             o.get("primary").and_then(Value::as_bool).unwrap_or(false),
+                            o.get("left").and_then(Value::as_i64).unwrap_or(0) as i32,
+                            o.get("top").and_then(Value::as_i64).unwrap_or(0) as i32,
                         ))
                     })
                     .collect()

@@ -172,6 +172,16 @@ pub(crate) struct Studio {
     pub(crate) widgets_scroll: ScrollHandle,
     /// Desktop page tab: 0 Taskbar, 1 Live Stats (HUD), 2 Start Menu.
     pub(crate) desktop_tab: i32,
+    /// Widget position fields (X / Y px of the selected instance).
+    pub(crate) widget_x_state: Entity<InputState>,
+    pub(crate) widget_y_state: Entity<InputState>,
+    pub(crate) _widget_pos_sub: Vec<Subscription>,
+    /// Rendered preview PNGs keyed by slug (catalog) / uid (selected),
+    /// regenerated when the selected instance is edited.
+    pub(crate) widget_previews: std::collections::HashMap<String, std::path::PathBuf>,
+    /// Preview generation stamp for the selected instance (`uid` + the
+    /// fields the preview reflects), so re-renders only happen on change.
+    pub(crate) widget_preview_stamp: String,
     /// Inspector drawer: the open Target / Monitor-mode selector popup (its window)
     pub(crate) drawer: Option<AnyWindowHandle>,
     pub(crate) drawer_for: Option<usize>,
@@ -474,6 +484,33 @@ impl Studio {
         });
         let widget_param_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("Widget option"));
+        let widget_x_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("X px"));
+        let widget_y_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Y px"));
+        let widget_pos_subs: Vec<Subscription> = [&widget_x_state, &widget_y_state]
+            .into_iter()
+            .enumerate()
+            .map(|(i, state_ent)| {
+                cx.subscribe_in(state_ent, window, move |this, input, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        let typed = input.read(cx).value().trim().to_string();
+                        if let Ok(v) = typed.parse::<i32>() {
+                            if let (Some(uid), Some(cfg)) =
+                                (this.widget_sel.clone(), this.widgets_cfg.as_mut())
+                            {
+                                if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
+                                    if i == 0 { w.x = v; } else { w.y = v; }
+                                }
+                            }
+                            this.send_tool_config("widgets-config", cx);
+                        }
+                        cx.notify();
+                    }
+                })
+            })
+            .collect();
+        let widget_pos_sub = widget_pos_subs;
         let radial_has_items = !radial_cfg.items.is_empty();
         let widget_param_sub = cx.subscribe_in(
             &widget_param_state,
@@ -784,6 +821,11 @@ impl Studio {
             desktop_scroll: ScrollHandle::new(),
             widgets_scroll: ScrollHandle::new(),
             desktop_tab: 0,
+            widget_x_state,
+            widget_y_state,
+            _widget_pos_sub: widget_pos_sub,
+            widget_previews: std::collections::HashMap::new(),
+            widget_preview_stamp: String::new(),
             drawer: None,
             drawer_for: None,
             drawer_cell: Arc::new(std::sync::Mutex::new(None)),
@@ -1118,7 +1160,7 @@ impl Studio {
         let fit = self.fit.name().to_string();
         // TARGET picker -> engine --output (monitor device name), "" = all displays
         let output = {
-            let monitors: Vec<(String, u32, u32, bool)> = self
+            let monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
                 .playing
                 .as_ref()
                 .map(|n| n.monitors.clone())
@@ -1126,8 +1168,8 @@ impl Studio {
             if self.settings.target == "primary" {
                 monitors
                     .iter()
-                    .find(|(_, _, _, primary)| *primary)
-                    .map(|(name, _, _, _)| name.clone())
+                    .find(|(_, _, _, primary, _, _)| *primary)
+                    .map(|(name, _, _, _, _, _)| name.clone())
                     .unwrap_or_default()
             } else if let Some(idx) = self
                 .settings
@@ -1137,7 +1179,7 @@ impl Studio {
             {
                 monitors
                     .get(idx)
-                    .map(|(name, _, _, _)| name.clone())
+                    .map(|(name, _, _, _, _, _)| name.clone())
                     .unwrap_or_default()
             } else {
                 String::new()
@@ -2085,7 +2127,7 @@ impl Render for Studio {
                         // Right inset clears the overlay scrollbar: with only px_2 the
                         // scrollbar sat on top of the cards' right borders and controls.
                         v_flex().w_full().pl_2().pr_4().pt_1().pb_2().gap_1().children({
-                            let monitors: Vec<(String, u32, u32, bool)> = self
+                            let monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
                                 .playing
                                 .as_ref()
                                 .map(|n| n.monitors.clone())

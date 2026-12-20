@@ -15,7 +15,38 @@ use gpui_kit::*;
 use crate::engine;
 use crate::layout;
 use crate::palette::Palette;
+use crate::state;
 use crate::{glyph, Studio};
+
+/// Renders a widget preview PNG for `key` (catalog slug or instance uid),
+/// using the engine's own preview renderer — the same code the desktop
+/// renders with, so the studio thumbnail matches what you'll get.
+/// Returns the PNG path (cached next to the other state files).
+fn widget_preview_png(key: &str, entry: &litewall_core::widgets::WidgetCatalogEntry, inst: Option<&litewall_core::widgets::WidgetInstance>) -> Option<std::path::PathBuf> {
+    let still = litewall_win::widgets::render_widget_preview_still(entry, inst)?;
+    let dir = state::dir().join("widget-previews");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{key}.png"));
+    litewall_win::imaging::save_png_from_bgra(&still.pixels, still.width, still.height, &path, 480, 480).ok()?;
+    Some(path)
+}
+
+/// Preview PNG for a catalog entry (cached in `widget_previews` after
+/// the first render; renders synchronously on first use — the preview
+/// renderer is pure D2D over BGRA pixels, tens of ms).
+pub(crate) fn widget_catalog_preview(
+    previews: &mut std::collections::HashMap<String, std::path::PathBuf>,
+    entry: &litewall_core::widgets::WidgetCatalogEntry,
+) -> Option<std::path::PathBuf> {
+    if let Some(p) = previews.get(entry.slug) {
+        if p.is_file() {
+            return Some(p.clone());
+        }
+    }
+    let p = widget_preview_png(entry.slug, entry, None)?;
+    previews.insert(entry.slug.to_string(), p.clone());
+    Some(p)
+}
 
 impl Studio {
     pub(crate) fn wgt_heading(p: &Palette, text: &str) -> AnyElement {
@@ -66,7 +97,7 @@ impl Studio {
             .into_any_element()
     }
 
-    pub(crate) fn render_widgets(&self, sc: &layout::Scene, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_widgets(&mut self, sc: &layout::Scene, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let muted = p.text_secondary;
         let border = p.divider;
@@ -116,14 +147,31 @@ impl Studio {
 
         left_kids.push(Self::wgt_caption(&p, "CATALOG — CLICK TO ADD"));
         let mut cat_rows: Vec<AnyElement> = Vec::new();
+        // Render any missing catalog previews once, then insert them into the
+        // cache so later renders are pure map lookups.
+        {
+            let mut fresh: Vec<(String, std::path::PathBuf)> = Vec::new();
+            for entry in litewall_core::widgets::WIDGET_CATALOG {
+                let cached = self.widget_previews.get(entry.slug).filter(|p| p.is_file());
+                if cached.is_none() {
+                    if let Some(p) = widget_preview_png(entry.slug, entry, None) {
+                        fresh.push((entry.slug.to_string(), p));
+                    }
+                }
+            }
+            for (slug, path) in fresh {
+                self.widget_previews.insert(slug, path);
+            }
+        }
         for entry in litewall_core::widgets::WIDGET_CATALOG {
             let slug = entry.slug.to_string();
             let name = entry.name.to_string();
             let summary = entry.summary.to_string();
             let num = entry.number;
+            let preview = self.widget_previews.get(entry.slug).cloned();
             cat_rows.push(
                 h_flex()
-                    .id(format!("{}-{}", "wgt-cat", slug))
+                    .id(format!("wgt-cat-{slug}"))
                     .w_full()
                     .h(px(54.))
                     .px_3()
@@ -134,6 +182,23 @@ impl Studio {
                     .bg(p.tile_bg)
                     .hover(|s| s.bg(p.tile_hover))
                     .items_center()
+                    .child(match preview {
+                        Some(path) => div()
+                            .w(px(72.))
+                            .h(px(36.))
+                            .flex_none()
+                            .rounded(px(4.))
+                            .overflow_hidden()
+                            .child(img(path))
+                            .into_any_element(),
+                        None => div()
+                            .w(px(72.))
+                            .h(px(36.))
+                            .flex_none()
+                            .rounded(px(4.))
+                            .bg(p.hover)
+                            .into_any_element(),
+                    })
                     .child(
                         div()
                             .w(px(28.))
@@ -316,6 +381,10 @@ impl Studio {
                         {
                             this.widget_param_state
                                 .update(cx, |st, cx| st.set_value(&inst.param, window, cx));
+                            this.widget_x_state
+                                .update(cx, |st, cx| st.set_value(&inst.x.to_string(), window, cx));
+                            this.widget_y_state
+                                .update(cx, |st, cx| st.set_value(&inst.y.to_string(), window, cx));
                             this.widget_scale_slider.update(cx, |st, cx| {
                                 let _ = st.set_value(
                                     gpui_kit::component::slider::SliderValue::Single(inst.scale_pct as f32),
@@ -437,6 +506,164 @@ impl Studio {
                     div()
                         .text_sm()
                         .child(format!("{name} ({})", w.uid))
+                        .into_any_element(),
+                );
+                // Live preview of this instance with current edits applied;
+                // regenerated when the reflected fields change.
+                let stamp = format!(
+                    "{}|{}|{}|{}|{}|{}",
+                    w.uid, w.surface, w.accent_rgb, w.text_mode, w.scale_pct, w.opacity_pct
+                );
+                let preview_path = if self.widget_preview_stamp != stamp {
+                    let rendered = litewall_core::widgets::find_catalog(&w.kind)
+                        .and_then(|e| widget_preview_png(&format!("sel-{}", w.uid), e, Some(w)));
+                    if let Some(p) = &rendered {
+                        self.widget_previews.insert(w.uid.clone(), p.clone());
+                    }
+                    self.widget_preview_stamp = stamp.clone();
+                    rendered
+                } else {
+                    self.widget_previews.get(&w.uid).cloned()
+                };
+                if let Some(path) = preview_path {
+                    rk.push(
+                        div()
+                            .w_full()
+                            .rounded(px(8.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(border)
+                            .child(img(path).w_full())
+                            .into_any_element(),
+                    );
+                }
+                // Position: numeric X/Y (Enter to save) + snap presets below.
+                rk.push(Self::wgt_caption(&p, "POSITION (ENTER TO SAVE)"));
+                rk.push(
+                    h_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(border)
+                                .bg(p.tile_bg)
+                                .flex()
+                                .items_center()
+                                .child(Input::new(&self.widget_x_state).appearance(false).px_0()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(border)
+                                .bg(p.tile_bg)
+                                .flex()
+                                .items_center()
+                                .child(Input::new(&self.widget_y_state).appearance(false).px_0()),
+                        )
+                        .into_any_element(),
+                );
+                // Monitor assignment: the engine places widgets by virtual-
+                // desktop x/y, so picking a monitor translates the widget's
+                // current offset into that monitor's coordinate space.
+                // "" = auto (leave coordinates alone).
+                let monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
+                    .playing
+                    .as_ref()
+                    .map(|n| n.monitors.clone())
+                    .unwrap_or_default();
+                let mon_label = |m: &(String, u32, u32, bool, i32, i32), i: usize| -> String {
+                    format!(
+                        "Monitor {} {}x{}{}",
+                        i + 1,
+                        m.1,
+                        m.2,
+                        if m.3 { " (primary)" } else { "" }
+                    )
+                };
+                let cur_mon_label = if w.monitor.is_empty() {
+                    "Auto".to_string()
+                } else {
+                    monitors
+                        .iter()
+                        .enumerate()
+                        .find(|(_, m)| m.0 == w.monitor)
+                        .map(|(i, m)| mon_label(m, i))
+                        .unwrap_or_else(|| w.monitor.clone())
+                };
+                rk.push(Self::wgt_caption(&p, "MONITOR"));
+                rk.push(Self::wgt_button(
+                    &p,
+                    "wgt-monitor",
+                    format!("Monitor: {cur_mon_label}"),
+                    !w.monitor.is_empty(),
+                    cx,
+                    move |this, cx| {
+                        let mons = monitors.clone();
+                        if let (Some(uid), Some(cfg)) =
+                            (this.widget_sel.clone(), this.widgets_cfg.as_mut())
+                        {
+                            let cur = cfg
+                                .widgets
+                                .iter()
+                                .find(|x| x.uid == uid)
+                                .map(|x| (x.monitor.clone(), x.x, x.y));
+                            if let Some((cur_mon, cx_x, cy_y)) = cur {
+                                // Current offset inside its monitor (or raw
+                                // virtual coords when auto/unknown).
+                                let (rel_x, rel_y) = mons
+                                    .iter()
+                                    .find(|m| m.0 == cur_mon)
+                                    .map(|m| (cx_x - m.4, cy_y - m.5))
+                                    .unwrap_or((cx_x, cy_y));
+                                let next = if cur_mon.is_empty() {
+                                    mons.first().cloned()
+                                } else {
+                                    let idx = mons.iter().position(|m| m.0 == cur_mon).unwrap_or(0);
+                                    if idx + 1 < mons.len() {
+                                        Some(mons[idx + 1].clone())
+                                    } else {
+                                        None // wraps to Auto
+                                    }
+                                };
+                                if let Some(inst) =
+                                    cfg.widgets.iter_mut().find(|x| x.uid == uid)
+                                {
+                                    match next {
+                                        Some(m) => {
+                                            inst.monitor = m.0.clone();
+                                            inst.x = m.4 + rel_x.clamp(0, (m.1 as i32 - 64).max(0));
+                                            inst.y = m.5 + rel_y.clamp(0, (m.2 as i32 - 36).max(0));
+                                        }
+                                        None => {
+                                            inst.monitor = String::new();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        this.send_tool_config("widgets-config", cx);
+                        cx.notify();
+                    },
+                ));
+                // Drag hint: the desktop widget itself drags when unlocked.
+                rk.push(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(if w.locked || cfg.global_locked {
+                            "Locked — unlock (padlock in the list, or Lock all above) then drag the widget on the desktop itself, or type coordinates here."
+                        } else {
+                            "Unlocked — drag the widget right on the desktop to place it; the position saves itself."
+                        })
                         .into_any_element(),
                 );
                 rk.push(Self::wgt_caption(&p, "SURFACE"));
@@ -579,8 +806,21 @@ impl Studio {
                                         let (ew, eh) = entry
                                             .map(|e| (i32::from(e.default_w), i32::from(e.default_h)))
                                             .unwrap_or((240, 120));
+                                        // Snap within the widget's own monitor
+                                        // (1920x1080 fallback when unknown).
+                                        let (ox, oy, vw, vh) = this
+                                            .playing
+                                            .as_ref()
+                                            .and_then(|n| {
+                                                n.monitors
+                                                    .iter()
+                                                    .find(|m| m.0 == inst.monitor)
+                                                    .or_else(|| n.monitors.first())
+                                            })
+                                            .map(|m| (m.4, m.5, m.1 as i32, m.2 as i32))
+                                            .unwrap_or((0, 0, 1920, 1080));
                                         let (nx, ny) = litewall_core::widgets::snap_position(
-                                            &id_s, ew, eh, 0, 0, 1920, 1080,
+                                            &id_s, ew, eh, ox, oy, vw, vh,
                                         );
                                         if let Some(m) = c.widgets.iter_mut().find(|x| x.uid == uid) {
                                             m.x = nx;
