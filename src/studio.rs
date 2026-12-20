@@ -156,6 +156,10 @@ pub(crate) struct Studio {
     perf_prev_at: std::time::Instant,
     /// Inspector: scroll offset state for Playback/Adjust (content is taller than the panel)
     inspector_scroll: ScrollHandle,
+    /// Library list + selector grid scroll state (same contract as the inspector:
+    /// handle in the view, overlay scrollbar as a sibling, never a child).
+    library_scroll: ScrollHandle,
+    selector_scroll: ScrollHandle,
     /// Inspector drawer: the open Target / Monitor-mode selector popup (its window)
     pub(crate) drawer: Option<AnyWindowHandle>,
     pub(crate) drawer_for: Option<usize>,
@@ -392,6 +396,8 @@ impl Studio {
             perf_prev_presents: 0,
             perf_prev_at: std::time::Instant::now(),
             inspector_scroll: ScrollHandle::new(),
+            library_scroll: ScrollHandle::new(),
+            selector_scroll: ScrollHandle::new(),
             drawer: None,
             drawer_for: None,
             drawer_cell: Arc::new(std::sync::Mutex::new(None)),
@@ -935,14 +941,25 @@ impl Studio {
                     ),
             )
             .child(
-                v_flex()
-                    .id("selector-grid")
+                div()
+                    .relative()
                     .flex_1()
-                    .overflow_y_scroll()
-                    .px_4()
-                    .pb_4()
-                    .gap_3()
-                    .children(rows),
+                    .child(
+                        v_flex()
+                            .id("selector-grid")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.selector_scroll)
+                            .px_4()
+                            .pb_4()
+                            .gap_3()
+                            .children(rows),
+                    )
+                    .child(
+                        Scrollbar::vertical(&self.selector_scroll)
+                            .id("selector-scrollbar")
+                            .mode(ScrollbarMode::Scrolling),
+                    ),
             )
             .into_any_element()
     }
@@ -1336,16 +1353,27 @@ impl Render for Studio {
             })
             .collect();
         kids.push(
-            v_flex()
-                .id("library-list")
+            div()
+                .relative()
                 .absolute()
                 .left(px(list_r.x))
                 .top(px(list_r.y))
                 .w(px(list_r.w))
                 .h(px(list_r.h))
-                .overflow_y_scroll()
-                .gap_1()
-                .children(rows)
+                .child(
+                    v_flex()
+                        .id("library-list")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.library_scroll)
+                        .gap_1()
+                        .children(rows),
+                )
+                .child(
+                    Scrollbar::vertical(&self.library_scroll)
+                        .id("library-scrollbar")
+                        .mode(ScrollbarMode::Scrolling),
+                )
                 .into_any_element(),
         );
 
