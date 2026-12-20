@@ -2987,16 +2987,39 @@ impl MediaOwner {
         }
         let swap_t0 = std::time::Instant::now();
         let swap_debug = std::env::var_os("RW_DEBUG").is_some();
+
+        // A hot swap shares one producer (one decoder, one fanout with several consumers)
+        // across all targets that move to the same asset on the same adapter — the same
+        // sharing `install()` does for a fresh start. Before this every output opened its
+        // own decoder: three 4K decoders after any swap instead of one (~3x the memory).
+        #[derive(PartialEq, Eq)]
+        struct ShareKey {
+            kind: String,
+            path: String,
+            rate_milli: i32,
+            behavior: litewall_core::settings::BehaviorSettings,
+            effective_rate: i32,
+            lease: (u64, u64, u64),
+        }
+        struct SwapGroup {
+            key: ShareKey,
+            members: Vec<usize>,
+            producer: Option<ProducerState>,
+            fanout: Option<ProducerFanout<SamplePayload>>,
+            format: VideoFormat,
+            sw_attempted: bool,
+            assignment: Config,
+            effective_rate: i32,
+        }
         struct PreparedSwap {
             p_idx: usize,
             old_domain_idx: usize,
             native_domain: Arc<AdapterDomain>,
             req: MediaSwapRequest,
-            producer: ProducerState,
-            fanout: ProducerFanout<SamplePayload>,
-            sw_attempted: bool,
+            format: VideoFormat,
         }
-        let mut prepared = Vec::with_capacity(requests.len());
+        let mut groups: Vec<SwapGroup> = Vec::new();
+        let mut prepared: Vec<PreparedSwap> = Vec::with_capacity(requests.len());
         let force_sw = self.shared.force_software_decode.load(Ordering::Relaxed);
         for req in requests {
             let Some(p_idx) = self
@@ -3014,312 +3037,397 @@ impl MediaOwner {
                 return;
             };
             let media_gen = self.domains[old_domain_idx].producer.assignment_epoch;
-            let mut build_asset = req.assignment.clone();
-            let tb = std::time::Instant::now();
-            let built = self.build_producer_for_asset(
-                &native_domain,
-                &build_asset,
-                req.effective_rate,
-                media_gen,
-                force_sw,
-                req.preloaded.clone(),
-            );
-            if swap_debug {
-                eprintln!("swap_t: build producer p{p_idx} {}ms", tb.elapsed().as_millis());
-            }
-            let (mut producer, fanout, sw_attempted) = match built {
-                Ok(v) => v,
-                Err(err) => {
-                    *self.shared.swap_result.lock().unwrap() = Err(err);
-                    self.shared.swap_done.set();
-                    return;
+            let lease = self.domains[old_domain_idx].lease;
+            let key = ShareKey {
+                kind: req.assignment.kind.clone(),
+                path: req.assignment.path.clone(),
+                rate_milli: req.assignment.settings.rate_milli,
+                behavior: req.assignment.settings.behavior.clone(),
+                effective_rate: req.effective_rate,
+                lease: (lease.physical, lease.device.id, lease.device.generation),
+            };
+            let group_idx = match groups.iter().position(|group| group.key == key) {
+                Some(index) => index,
+                None => {
+                    let build_asset = req.assignment.clone();
+                    let tb = std::time::Instant::now();
+                    let built = self.build_producer_for_asset(
+                        &native_domain,
+                        &build_asset,
+                        req.effective_rate,
+                        media_gen,
+                        force_sw,
+                        req.preloaded.clone(),
+                    );
+                    if swap_debug {
+                        eprintln!(
+                            "swap_t: build producer p{p_idx} {}ms",
+                            tb.elapsed().as_millis()
+                        );
+                    }
+                    let (mut producer, fanout, sw_attempted) = match built {
+                        Ok(v) => v,
+                        Err(err) => {
+                            *self.shared.swap_result.lock().unwrap() = Err(err);
+                            self.shared.swap_done.set();
+                            return;
+                        }
+                    };
+                    producer.generations = self.domains[old_domain_idx].producer.generations;
+                    let mut assignment = build_asset;
+                    assignment.kind = match producer.media {
+                        DomainMedia::Image { .. } => "image".into(),
+                        DomainMedia::Gif { .. } => "gif".into(),
+                        DomainMedia::Video => "video".into(),
+                    };
+                    let format = producer.format.clone();
+                    groups.push(SwapGroup {
+                        key: ShareKey {
+                            kind: req.assignment.kind.clone(),
+                            path: req.assignment.path.clone(),
+                            rate_milli: req.assignment.settings.rate_milli,
+                            behavior: req.assignment.settings.behavior.clone(),
+                            effective_rate: req.effective_rate,
+                            lease: (lease.physical, lease.device.id, lease.device.generation),
+                        },
+                        members: Vec::new(),
+                        producer: Some(producer),
+                        fanout: Some(fanout),
+                        format,
+                        sw_attempted,
+                        assignment,
+                        effective_rate: req.effective_rate,
+                    });
+                    groups.len() - 1
                 }
             };
-            producer.generations = self.domains[old_domain_idx].producer.generations;
-            build_asset.kind = match producer.media {
-                DomainMedia::Image { .. } => "image".into(),
-                DomainMedia::Gif { .. } => "gif".into(),
-                DomainMedia::Video => "video".into(),
-            };
+            let format = groups[group_idx].format.clone();
+            let mut req = req;
+            req.assignment.kind = groups[group_idx].assignment.kind.clone();
+            let member = prepared.len();
+            groups[group_idx].members.push(member);
             prepared.push(PreparedSwap {
                 p_idx,
                 old_domain_idx,
                 native_domain,
-                req: MediaSwapRequest {
-                    assignment: build_asset,
-                    ..req
-                },
-                producer,
-                fanout,
-                sw_attempted,
+                req,
+                format,
             });
         }
 
         let mut outcome = Ok(());
-        for mut item in prepared {
-            let p_idx = item.p_idx;
-            let old_domain_idx = item.old_domain_idx;
-            let ti = std::time::Instant::now();
-            for _ in 0..40 {
-                match self.release_gpu(p_idx) {
-                    Ok(true) => break,
-                    Ok(false) => std::thread::sleep(std::time::Duration::from_millis(1)),
-                    Err(_) => break,
+        let mut group_domain: Vec<Option<usize>> = vec![None; groups.len()];
+        'groups: for gi in 0..groups.len() {
+            let members = groups[gi].members.clone();
+            let group_size = members.len();
+            let member_pidx: Vec<usize> = members.iter().map(|&m| prepared[m].p_idx).collect();
+            for (position, &mi) in members.iter().enumerate() {
+                let leader = position == 0;
+                let p_idx = prepared[mi].p_idx;
+                let old_domain_idx = prepared[mi].old_domain_idx;
+                let ti = std::time::Instant::now();
+                for _ in 0..40 {
+                    match self.release_gpu(p_idx) {
+                        Ok(true) => break,
+                        Ok(false) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                        Err(_) => break,
+                    }
                 }
-            }
-            if swap_debug {
-                eprintln!("swap_t: release_gpu p{p_idx} {}ms", ti.elapsed().as_millis());
-            }
-            let tsnap = std::time::Instant::now();
-            self.presenters[p_idx].transition_complete = None;
+                if swap_debug {
+                    eprintln!("swap_t: release_gpu p{p_idx} {}ms", ti.elapsed().as_millis());
+                }
+                let tsnap = std::time::Instant::now();
+                self.presenters[p_idx].transition_complete = None;
 
-            // The adaptive governor may lower fps or render scale, but a requested
-            // transition always plays (hyprland's circle shows the same under load).
-            let transition_ms = item.req.transition_ms;
-            if transition_ms > 0 {
-                let presents = self.presenters[p_idx].presents as u32;
-                let latest_payload = self.domains[old_domain_idx]
-                    .fanout
-                    .as_ref()
-                    .and_then(|f| f.latest())
-                    .map(|f| f.payload.clone())
-                    .or_else(|| self.presenters[p_idx].transition_last_sample.clone());
-                let old_is_image = matches!(
-                    self.domains[old_domain_idx].producer.media,
-                    DomainMedia::Image { .. }
-                );
-                let old_fmt = self.domains[old_domain_idx].producer.format.clone();
-                if let Some(native) = self.presenters[p_idx].native.as_mut() {
-                    if old_is_image {
-                        let _ = native.reblit_staging(presents);
-                    } else if let Some(payload) = latest_payload {
-                        match payload {
-                            SamplePayload::Media(ref sample) => {
-                                let _ = native.render_sample(
-                                    sample,
-                                    presents,
-                                    old_fmt.is_bgra,
-                                    old_fmt.is_sw_nv12,
-                                    old_fmt.width,
-                                    old_fmt.height,
-                                );
-                            }
-                            SamplePayload::Bgra {
-                                ref pixels,
-                                width,
-                                height,
-                            } => {
-                                let _ = native.render_bgra(
-                                    pixels,
+                // The adaptive governor may lower fps or render scale, but a requested
+                // transition always plays (hyprland's circle shows the same under load).
+                let transition_ms = prepared[mi].req.transition_ms;
+                if transition_ms > 0 {
+                    let presents = self.presenters[p_idx].presents as u32;
+                    let latest_payload = self.domains[old_domain_idx]
+                        .fanout
+                        .as_ref()
+                        .and_then(|f| f.latest())
+                        .map(|f| f.payload.clone())
+                        .or_else(|| self.presenters[p_idx].transition_last_sample.clone());
+                    let old_is_image = matches!(
+                        self.domains[old_domain_idx].producer.media,
+                        DomainMedia::Image { .. }
+                    );
+                    let old_fmt = self.domains[old_domain_idx].producer.format.clone();
+                    if let Some(native) = self.presenters[p_idx].native.as_mut() {
+                        if old_is_image {
+                            let _ = native.reblit_staging(presents);
+                        } else if let Some(payload) = latest_payload {
+                            match payload {
+                                SamplePayload::Media(ref sample) => {
+                                    let _ = native.render_sample(
+                                        sample,
+                                        presents,
+                                        old_fmt.is_bgra,
+                                        old_fmt.is_sw_nv12,
+                                        old_fmt.width,
+                                        old_fmt.height,
+                                    );
+                                }
+                                SamplePayload::Bgra {
+                                    ref pixels,
                                     width,
                                     height,
-                                    (width as usize) * 4,
-                                    presents,
-                                );
+                                } => {
+                                    let _ = native.render_bgra(
+                                        pixels,
+                                        width,
+                                        height,
+                                        (width as usize) * 4,
+                                        presents,
+                                    );
+                                }
                             }
                         }
-                    }
-                    native.set_transition_circle(item.req.transition_circle);
-                    let snapped = native.capture_transition_snapshot(transition_ms);
-                    if std::env::var_os("RW_DEBUG").is_some() {
-                        eprintln!(
-                            "swap: transition_ms={transition_ms} circle={} snapshot={snapped}",
-                            item.req.transition_circle
-                        );
-                    }
-                }
-            } else {
-                if std::env::var_os("RW_DEBUG").is_some() {
-                    eprintln!("swap: transition_ms=0 (no crossfade)");
-                }
-                if let Some(native) = self.presenters[p_idx].native.as_mut() {
-                    native.clear_transition_state();
-                }
-            }
-
-            let fit = if item.req.fit.is_empty() {
-                self.shared.config.fit.clone()
-            } else {
-                item.req.fit.clone()
-            };
-            if swap_debug {
-                eprintln!("swap_t: snapshot p{p_idx} {}ms", tsnap.elapsed().as_millis());
-            }
-            let tp = std::time::Instant::now();
-            let mut format_after = item.producer.format.clone();
-            let prep_res = {
-                let Some(native) = self.presenters[p_idx].native.as_mut() else {
-                    outcome = Err(Error::new("presenter missing"));
-                    break;
-                };
-                native.visual(&item.req.assignment.settings.visual);
-                native.set_render_scale(
-                    self.adaptive.render_scale_pct,
-                    self.adaptive.max_swapchain_size,
-                );
-                native.prepare(&format_after, &fit)
-            };
-            if let Err(err) = prep_res {
-                let can_sw = !format_after.is_software()
-                    && !item.sw_attempted
-                    && matches!(item.producer.media, DomainMedia::Video);
-                if can_sw {
-                    let media_gen = item.producer.assignment_epoch;
-                    match self.build_producer_for_asset(
-                        &item.native_domain,
-                        &item.req.assignment,
-                        item.req.effective_rate,
-                        media_gen,
-                        true,
-                        None,
-                    ) {
-                        Ok((mut sw_prod, sw_fanout, _)) => {
-                            sw_prod.generations = item.producer.generations;
-                            format_after = sw_prod.format.clone();
-                            item.producer = sw_prod;
-                            item.fanout = sw_fanout;
-                            item.sw_attempted = true;
-                            if let Err(retry_err) = self.presenters[p_idx]
-                                .native
-                                .as_mut()
-                                .ok_or_else(|| Error::new("presenter missing"))
-                                .and_then(|native| native.prepare(&format_after, &fit))
-                            {
-                                outcome = Err(retry_err);
-                                break;
-                            }
-                        }
-                        Err(_) => {
-                            outcome = Err(err);
-                            break;
+                        native.set_transition_circle(prepared[mi].req.transition_circle);
+                        let snapped = native.capture_transition_snapshot(transition_ms);
+                        if std::env::var_os("RW_DEBUG").is_some() {
+                            eprintln!(
+                                "swap: transition_ms={transition_ms} circle={} snapshot={snapped}",
+                                prepared[mi].req.transition_circle
+                            );
                         }
                     }
                 } else {
-                    outcome = Err(err);
-                    break;
+                    if std::env::var_os("RW_DEBUG").is_some() {
+                        eprintln!("swap: transition_ms=0 (no crossfade)");
+                    }
+                    if let Some(native) = self.presenters[p_idx].native.as_mut() {
+                        native.clear_transition_state();
+                    }
                 }
-            }
 
-            if swap_debug {
-                eprintln!("swap_t: prepare p{p_idx} {}ms", tp.elapsed().as_millis());
-            }
-            let old_identity = self.presenters[p_idx].identity;
-            if let Some(old_fanout) = self.domains[old_domain_idx].fanout.as_mut() {
-                let _ = old_fanout.detach(old_identity);
-            }
-            let solo_on_old = !self.presenters.iter().enumerate().any(|(i, p)| {
-                i != p_idx
-                    && !p.retired
-                    && p.domain == old_domain_idx
-                    && self
-                        .dispatch
-                        .find(p.identity)
-                        .is_some_and(|s| !s.retiring)
-            });
-            let token = item.fanout.token();
-            let mut new_identity = old_identity;
-            new_identity.producer = token.producer;
-            let compatibility = item.fanout.compatibility().clone();
-            if !item.fanout.attach(new_identity, &compatibility) {
-                outcome = Err(Error::new("swap producer membership"));
-                break;
-            }
+                let fit = if prepared[mi].req.fit.is_empty() {
+                    self.shared.config.fit.clone()
+                } else {
+                    prepared[mi].req.fit.clone()
+                };
+                if swap_debug {
+                    eprintln!("swap_t: snapshot p{p_idx} {}ms", tsnap.elapsed().as_millis());
+                }
+                let tp = std::time::Instant::now();
+                let format_after = prepared[mi].format.clone();
+                let prep_res = {
+                    let Some(native) = self.presenters[p_idx].native.as_mut() else {
+                        outcome = Err(Error::new("presenter missing"));
+                        break 'groups;
+                    };
+                    native.visual(&prepared[mi].req.assignment.settings.visual);
+                    native.set_render_scale(
+                        self.adaptive.render_scale_pct,
+                        self.adaptive.max_swapchain_size,
+                    );
+                    native.prepare(&format_after, &fit)
+                };
+                if let Err(err) = prep_res {
+                    let video_producer = groups[gi]
+                        .producer
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.media, DomainMedia::Video));
+                    let can_sw = group_size == 1
+                        && !format_after.is_software()
+                        && !groups[gi].sw_attempted
+                        && video_producer;
+                    if can_sw {
+                        let media_gen = groups[gi]
+                            .producer
+                            .as_ref()
+                            .map(|p| p.assignment_epoch)
+                            .unwrap_or(0);
+                        match self.build_producer_for_asset(
+                            &prepared[mi].native_domain,
+                            &prepared[mi].req.assignment,
+                            prepared[mi].req.effective_rate,
+                            media_gen,
+                            true,
+                            None,
+                        ) {
+                            Ok((mut sw_prod, sw_fanout, _)) => {
+                                if let Some(old) = groups[gi].producer.as_ref() {
+                                    sw_prod.generations = old.generations;
+                                }
+                                prepared[mi].format = sw_prod.format.clone();
+                                groups[gi].format = sw_prod.format.clone();
+                                groups[gi].producer = Some(sw_prod);
+                                groups[gi].fanout = Some(sw_fanout);
+                                groups[gi].sw_attempted = true;
+                                if let Err(retry_err) = self.presenters[p_idx]
+                                    .native
+                                    .as_mut()
+                                    .ok_or_else(|| Error::new("presenter missing"))
+                                    .and_then(|native| native.prepare(&groups[gi].format, &fit))
+                                {
+                                    outcome = Err(retry_err);
+                                    break 'groups;
+                                }
+                            }
+                            Err(_) => {
+                                outcome = Err(err);
+                                break 'groups;
+                            }
+                        }
+                    } else {
+                        outcome = Err(err);
+                        break 'groups;
+                    }
+                }
+                if swap_debug {
+                    eprintln!("swap_t: prepare p{p_idx} {}ms", tp.elapsed().as_millis());
+                }
 
-            let target_domain_idx = if solo_on_old {
-                let td = std::time::Instant::now();
-                drop(self.domains[old_domain_idx].fanout.replace(item.fanout));
-                if swap_debug {
-                    eprintln!("swap_t: drop fanout p{p_idx} {}ms", td.elapsed().as_millis());
+                // Leader: put the group's producer (and its fanout) on a domain — the
+                // leader's old domain in place when nobody else lives there, else a new
+                // domain. Followers only attach to the shared fanout.
+                if leader {
+                    let only_members = !self.presenters.iter().enumerate().any(|(i, presenter)| {
+                        !presenter.retired
+                            && presenter.domain == old_domain_idx
+                            && !member_pidx.contains(&i)
+                            && self
+                                .dispatch
+                                .find(presenter.identity)
+                                .is_some_and(|state| !state.retiring)
+                    });
+                    let target_domain_idx = if only_members {
+                        let fanout = groups[gi].fanout.take().unwrap();
+                        drop(self.domains[old_domain_idx].fanout.replace(fanout));
+                        let producer = groups[gi].producer.take().unwrap();
+                        let mut old_reader = std::mem::replace(
+                            &mut self.domains[old_domain_idx].producer,
+                            producer,
+                        )
+                        .source;
+                        // MF reader teardown (flush wait, decoder release: ~45 ms) stays
+                        // off the command path — closed in the background, reaped by the loop.
+                        let _ = old_reader.begin_close();
+                        self.retired_readers.push(old_reader);
+                        if swap_debug {
+                            eprintln!(
+                                "swap_t: retired readers pending {}",
+                                self.retired_readers.len()
+                            );
+                        }
+                        // IDXGIDevice3::Trim (~16 ms) is deferred: the loop runs it once the
+                        // transition reveal is over instead of on the command path.
+                        self.shared.trim_requested.store(true, Ordering::Release);
+                        let assignment = groups[gi].assignment.clone();
+                        let sw_attempted = groups[gi].sw_attempted;
+                        let effective_rate = groups[gi].effective_rate;
+                        let dom = &mut self.domains[old_domain_idx];
+                        dom.assignment = assignment;
+                        dom.effective_rate = effective_rate;
+                        dom.running = false;
+                        dom.sw_fallback_attempted = sw_attempted;
+                        dom.post_warmup_trimmed = false;
+                        old_domain_idx
+                    } else {
+                        let lease = self.domains[old_domain_idx].lease;
+                        self.domains.push(DomainState {
+                            lease,
+                            native: Some(prepared[mi].native_domain.clone()),
+                            assignment: groups[gi].assignment.clone(),
+                            effective_rate: groups[gi].effective_rate,
+                            producer: groups[gi].producer.take().unwrap(),
+                            fanout: groups[gi].fanout.take(),
+                            running: false,
+                            retiring: false,
+                            closed: false,
+                            quarantined: false,
+                            removed: false,
+                            retirement_end: 0,
+                            failure: String::new(),
+                            closed_reads: 0,
+                            closed_decoded: 0,
+                            closed_high_water: 0,
+                            sw_fallback_attempted: groups[gi].sw_attempted,
+                            post_warmup_trimmed: false,
+                        });
+                        self.domains.len() - 1
+                    };
+                    group_domain[gi] = Some(target_domain_idx);
                 }
-                let td = std::time::Instant::now();
-                let mut old_reader = std::mem::replace(
-                    &mut self.domains[old_domain_idx].producer,
-                    item.producer,
-                )
-                .source;
-                // MF reader teardown (flush wait, decoder release: ~45 ms) stays off the
-                // command path — close it in the background and reap it from the loop.
-                let _ = old_reader.begin_close();
-                self.retired_readers.push(old_reader);
-                if swap_debug {
-                    eprintln!("swap_t: retired readers pending {}", self.retired_readers.len());
-                }
-                if swap_debug {
-                    eprintln!("swap_t: retired reader p{p_idx} {}ms", td.elapsed().as_millis());
-                }
-                // IDXGIDevice3::Trim (~16 ms) is deferred: the loop runs it once the
-                // transition reveal is over instead of on the command path.
-                self.shared.trim_requested.store(true, Ordering::Release);
-                let dom = &mut self.domains[old_domain_idx];
-                dom.assignment = item.req.assignment.clone();
-                dom.effective_rate = item.req.effective_rate;
-                dom.running = false;
-                dom.sw_fallback_attempted = item.sw_attempted;
-                dom.post_warmup_trimmed = false;
-                old_domain_idx
-            } else {
-                let lease = self.domains[old_domain_idx].lease;
-                self.domains.push(DomainState {
-                    lease,
-                    native: Some(item.native_domain),
-                    assignment: item.req.assignment.clone(),
-                    effective_rate: item.req.effective_rate,
-                    producer: item.producer,
-                    fanout: Some(item.fanout),
-                    running: false,
-                    retiring: false,
-                    closed: false,
-                    quarantined: false,
-                    removed: false,
-                    retirement_end: 0,
-                    failure: String::new(),
-                    closed_reads: 0,
-                    closed_decoded: 0,
-                    closed_high_water: 0,
-                    sw_fallback_attempted: item.sw_attempted,
-                    post_warmup_trimmed: false,
-                });
-                self.domains.len() - 1
-            };
+                let Some(target_domain_idx) = group_domain[gi] else {
+                    outcome = Err(Error::new("swap group domain"));
+                    break 'groups;
+                };
 
-            let presenter = &mut self.presenters[p_idx];
-            presenter.domain = target_domain_idx;
-            presenter.identity = new_identity;
-            presenter.current = None;
-            presenter.gpu_key = None;
-            presenter.complete = None;
-            presenter.demand.cancel();
-            presenter.previously_active = false;
-            presenter.first = true;
-            presenter.first_after_loop = false;
-            presenter.rendered = false;
-            presenter.next_cap_due_ticks = 0;
-            presenter.fit = fit;
-            presenter.width = format_after.width;
-            presenter.height = format_after.height;
-            presenter.transition_last_sample = None;
-            presenter.transition_complete = None;
-            presenter.transition_next_tick = 0;
-            if let Some(state) = self.dispatch.find_mut(old_identity) {
-                state.identity = new_identity;
-                state.pending = false;
-                state.gpu_pending = false;
-                state.due = None;
-                state.retry_at = None;
-            }
-            if presenter
-                .output
-                .admission
-                .read(false, None)
-                .effective(litewall_core::now_us())
-                != 0
-            {
-                if let Some(native) = presenter.native.as_mut() {
-                    native.clear_transition_state();
+                let old_identity = self.presenters[p_idx].identity;
+                let new_identity = {
+                    let Some(fanout) = self.domains[target_domain_idx].fanout.as_ref() else {
+                        outcome = Err(Error::new("swap fanout missing"));
+                        break 'groups;
+                    };
+                    let token = fanout.token();
+                    let mut identity = old_identity;
+                    identity.producer = token.producer;
+                    identity
+                };
+                if old_domain_idx != target_domain_idx {
+                    if let Some(old_fanout) = self.domains[old_domain_idx].fanout.as_mut() {
+                        let _ = old_fanout.detach(old_identity);
+                    }
                 }
-            }
-            if swap_debug {
-                eprintln!("swap_t: item p{p_idx} {}ms", ti.elapsed().as_millis());
+                let compatibility = self.domains[target_domain_idx]
+                    .fanout
+                    .as_ref()
+                    .map(|fanout| fanout.compatibility().clone());
+                let attached = match (self.domains[target_domain_idx].fanout.as_mut(), compatibility)
+                {
+                    (Some(fanout), Some(compatibility)) => {
+                        fanout.attach(new_identity, &compatibility)
+                    }
+                    _ => false,
+                };
+                if !attached {
+                    outcome = Err(Error::new("swap producer membership"));
+                    break 'groups;
+                }
+
+                let presenter = &mut self.presenters[p_idx];
+                presenter.domain = target_domain_idx;
+                presenter.identity = new_identity;
+                presenter.current = None;
+                presenter.gpu_key = None;
+                presenter.complete = None;
+                presenter.demand.cancel();
+                presenter.previously_active = false;
+                presenter.first = true;
+                presenter.first_after_loop = false;
+                presenter.rendered = false;
+                presenter.next_cap_due_ticks = 0;
+                presenter.fit = fit;
+                presenter.width = prepared[mi].format.width;
+                presenter.height = prepared[mi].format.height;
+                presenter.transition_last_sample = None;
+                presenter.transition_complete = None;
+                presenter.transition_next_tick = 0;
+                if let Some(state) = self.dispatch.find_mut(old_identity) {
+                    state.identity = new_identity;
+                    state.pending = false;
+                    state.gpu_pending = false;
+                    state.due = None;
+                    state.retry_at = None;
+                }
+                if presenter
+                    .output
+                    .admission
+                    .read(false, None)
+                    .effective(litewall_core::now_us())
+                    != 0
+                {
+                    if let Some(native) = presenter.native.as_mut() {
+                        native.clear_transition_state();
+                    }
+                }
+                if swap_debug {
+                    eprintln!("swap_t: item p{p_idx} {}ms", ti.elapsed().as_millis());
+                }
             }
         }
         self.reconcile_audio_domain();

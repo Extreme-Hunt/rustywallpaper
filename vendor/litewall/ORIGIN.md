@@ -59,4 +59,11 @@ Local changes on top of upstream 3.0.1:
   - `RW_DEBUG=1` timing lines: `swap_t: …` (open_video_reader / build producer / snapshot /
     prepare / item / total / first transition frame), `hot_swap: swap_media …`, `ipc: <verb>
     handled in …ms`.
-
+- Hot-swap producer sharing (2026-12-20): `media/src/session.rs::service_swaps` now groups the
+  swap requests by (kind, path, rate, behavior, effective rate, adapter lease) and builds ONE
+  producer + fanout for the whole group (like `install()` does for a fresh start). Before, each
+  output opened its own producer: after any hot swap the per-monitor engine ran three decoders
+  of the same file (three 4K decoder pools — 830–890 MB private instead of ~280 MB). The
+  leader replaces the producer/fanout on its old domain in place when only group members live
+  there, followers attach to the shared fanout; vacated old domains are retired by the loop
+  (`begin_empty`). `--set-video` round trip is 45–68 ms, decoders stay 1 after repeated swaps.
