@@ -44,6 +44,10 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
         "--pause" => cmd.verb = "pause".into(),
         "--resume" => cmd.verb = "resume".into(),
         "--stop" => cmd.verb = "stop".into(),
+        "--monitor-mode" => {
+            cmd.verb = "monitor-mode".into();
+            cmd.monitor_mode = args.get(1)?.to_string();
+        }
         "--settings" | "--set-video" => {
             cmd.verb = if args[0] == "--settings" {
                 "settings".into()
@@ -244,4 +248,8 @@ pub fn resume() -> Result<Value, String> {
 
 pub fn stop() -> Result<Value, String> {
     call(&["--stop"])
+}
+
+pub fn set_monitor_mode(mode: &str) -> Result<Value, String> {
+    call(&["--monitor-mode", mode])
 }

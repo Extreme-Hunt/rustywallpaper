@@ -33,6 +33,7 @@ use gpui_kit::*;
 
 use fit::Fit;
 use glass::{Glass, Poll};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use palette::Palette;
 
 const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv"];
@@ -65,6 +66,22 @@ fn scan_library() -> Vec<PathBuf> {
 
 fn open_folder(path: &Path) {
     let _ = Command::new("explorer.exe").arg(path).spawn();
+}
+
+/// The paths the engine recorded in `recent.json` (the library's Favorites pill).
+fn recent_paths() -> Vec<PathBuf> {
+    std::fs::read_to_string(state::dir().join("recent.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| {
+            v.as_array().map(|rows| {
+                rows.iter()
+                    .filter_map(|r| r.get("path").and_then(|p| p.as_str()))
+                    .map(PathBuf::from)
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
 }
 
 fn file_name(path: &str) -> String {
@@ -106,6 +123,12 @@ struct Settings {
     /// LiteWallpaper's Adjust tab: brightness, contrast, saturation, hue, sharpness (-100..=100)
     #[serde(default)]
     visual: [f64; 5],
+    /// Inspector TARGET combo: "all" displays or "primary" only (studio-side, persisted)
+    #[serde(default = "all_displays")]
+    target: String,
+    /// Inspector MONITOR MODE combo: "per-monitor" or "span" (sent to the engine)
+    #[serde(default = "per_monitor")]
+    monitor_mode: String,
 }
 
 fn one() -> f64 {
@@ -120,6 +143,12 @@ fn fade() -> String {
 fn yes() -> bool {
     true
 }
+fn all_displays() -> String {
+    "all".into()
+}
+fn per_monitor() -> String {
+    "per-monitor".into()
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -131,6 +160,8 @@ impl Default for Settings {
             pause_apps: Vec::new(),
             pause_fullscreen: true,
             visual: [0.0; 5],
+            target: "all".into(),
+            monitor_mode: "per-monitor".into(),
         }
     }
 }
@@ -229,6 +260,20 @@ struct Studio {
     note: Option<String>,
     /// LiteWallpaper's inspector tab: INSPECTOR_TAB_PLAYBACK or INSPECTOR_TAB_ADJUST
     inspector_tab: i32,
+    /// Current LiteWallpaper page: PAGE_WALLPAPER or PAGE_PREFERENCES (the rest stay disabled)
+    page: i32,
+    /// Library search text (the sidebar search field)
+    search_state: Entity<InputState>,
+    _search_sub: Subscription,
+    /// Library sort: 0 manual (folder order), 1 name, 2 size (largest first)
+    sort_mode: i32,
+    /// Library filter pill: 0 All, 1 Favorites (recent.json), 2 Pinned (now playing)
+    filter_mode: i32,
+    /// Paths seen in `recent.json` (the Favorites pill's data)
+    recent_paths: Vec<PathBuf>,
+    /// Preferences page: the pause-apps text field
+    pause_app_state: Entity<InputState>,
+    _pause_app_sub: Subscription,
 }
 
 impl Studio {
@@ -305,6 +350,36 @@ impl Studio {
 
         let videos = scan_library();
         let selected = (!videos.is_empty()).then_some(0);
+        // Library search field: every keystroke re-filters the list.
+        let search_state = cx.new(|cx| InputState::new(window, cx).placeholder("Search..."));
+        let search_sub = cx.subscribe_in(
+            &search_state,
+            window,
+            |_, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        // Preferences: the pause-apps field (Enter adds the app).
+        let pause_app_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("app.exe"));
+        let pause_app_sub = cx.subscribe_in(
+            &pause_app_state,
+            window,
+            |this, input, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let typed = input.read(cx).value().to_string();
+                    let app = typed.trim().to_string();
+                    if !app.is_empty() && !this.settings.pause_apps.contains(&app) {
+                        this.settings.pause_apps.push(app);
+                        save_settings(&this.settings);
+                    }
+                    input.update(cx, |st, cx| st.set_value("", window, cx));
+                    cx.notify();
+                }
+            },
+        );
         Studio {
             look,
             settings: load_settings(),
@@ -322,7 +397,263 @@ impl Studio {
             playing: engine::status(),
             note: None,
             inspector_tab: layout::INSPECTOR_TAB_PLAYBACK,
+            page: layout::PAGE_WALLPAPER,
+            search_state,
+            _search_sub: search_sub,
+            sort_mode: 0,
+            filter_mode: 0,
+            recent_paths: recent_paths(),
+            pause_app_state,
+            _pause_app_sub: pause_app_sub,
         }
+    }
+
+    /// The Preferences page body (LiteWallpaper's `PAGE_PREFERENCES` layout slots):
+    /// transition type (146/147), pause-on-fullscreen (114) + reset (115), and the
+    /// pause-apps editor (287 input, 288 Add, 281 Clear, list below). Every click
+    /// writes `settings.json` at once; the footer's Apply sends them to the engine.
+    fn render_preferences(
+        &self,
+        sc: &layout::Scene,
+        ctl: &dyn Fn(i32) -> layout::Rect,
+        at: &dyn Fn(layout::Rect) -> gpui::Div,
+        cap: &dyn Fn(f32, f32, &str) -> AnyElement,
+        head: &dyn Fn(f32, f32, &str) -> AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let p = self.p;
+        let fg = p.text;
+        let muted = p.text_secondary;
+        let border = p.divider;
+        let hover = p.hover;
+        let sel = p.selection;
+        let mut kids: Vec<AnyElement> = Vec::new();
+
+        // card backgrounds (center + right panes)
+        kids.push(
+            at(layout::Rect::new(sc.center.x, sc.center.y, sc.center.w, sc.center.h))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .bg(p.content_bg)
+                .into_any_element(),
+        );
+        kids.push(
+            at(layout::Rect::new(sc.right.x, sc.right.y, sc.right.w, sc.right.h))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .bg(p.content_bg)
+                .into_any_element(),
+        );
+
+        let x = ctl(146).x;
+        kids.push(head(x, ctl(146).y - 34.0, "Behavior"));
+        kids.push(cap(x, ctl(146).y - 14.0, "TRANSITION TYPE"));
+        for (k, (val, label)) in [("fade", "Fade"), ("circle", "Circle")]
+            .into_iter()
+            .enumerate()
+        {
+            let r = ctl([146, 147][k]);
+            let on = self.settings.transition == val;
+            kids.push(
+                at(r)
+                    .id(("pref-transition", k))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .hover(|s| s.bg(hover))
+                    .when(on, |d| d.bg(sel).text_color(fg))
+                    .when(!on, |d| d.text_color(muted))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.settings.transition = val.to_string();
+                        save_settings(&this.settings);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        kids.push(cap(x, ctl(114).y - 14.0, "FULLSCREEN"));
+        let pf_on = self.settings.pause_fullscreen;
+        kids.push(
+            at(ctl(114))
+                .id("pref-pause-fullscreen")
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .hover(|s| s.bg(hover))
+                .when(pf_on, |d| d.bg(sel).text_color(fg))
+                .when(!pf_on, |d| d.text_color(muted))
+                .child(if pf_on {
+                    "Pause on fullscreen: On"
+                } else {
+                    "Pause on fullscreen: Off"
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.settings.pause_fullscreen = !this.settings.pause_fullscreen;
+                    save_settings(&this.settings);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+        kids.push(
+            at(ctl(115))
+                .id("pref-reset")
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(muted)
+                .hover(|s| s.bg(hover))
+                .child("Reset defaults")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.settings = Settings::default();
+                    save_settings(&this.settings);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+
+        // pause-apps editor
+        let ex = ctl(287).x;
+        kids.push(head(ex, ctl(287).y - 34.0, "Pause apps"));
+        kids.push(cap(ex, ctl(287).y - 14.0, "PAUSE WHILE RUNNING (ENTER TO ADD)"));
+        kids.push(
+            at(ctl(287))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .bg(hover)
+                .px_2()
+                .flex()
+                .items_center()
+                .child(
+                    Input::new(&self.pause_app_state)
+                        .appearance(false)
+                        .px_0(),
+                )
+                .into_any_element(),
+        );
+        kids.push(
+            at(ctl(288))
+                .child(
+                    Button::new("pref-add-app")
+                        .label("Add")
+                        .w_full()
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            let typed = this.pause_app_state.read(cx).value().to_string();
+                            let app = typed.trim().to_string();
+                            if !app.is_empty() && !this.settings.pause_apps.contains(&app) {
+                                this.settings.pause_apps.push(app);
+                                save_settings(&this.settings);
+                            }
+                            this.pause_app_state
+                                .update(cx, |st, cx| st.set_value("", window, cx));
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        );
+        kids.push(
+            at(ctl(281))
+                .child(
+                    Button::new("pref-clear-apps")
+                        .label("Clear")
+                        .w_full()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.settings.pause_apps.clear();
+                            save_settings(&this.settings);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        );
+        // the list, drawn in the card below the editor row (rows are plain divs)
+        let ly = ctl(287).y + 44.0;
+        if self.settings.pause_apps.is_empty() {
+            kids.push(cap(ex, ly, "No apps — the wallpaper never pauses for an app."));
+        }
+        for (i, app) in self.settings.pause_apps.iter().enumerate() {
+            let ry = ly + i as f32 * 30.0;
+            kids.push(
+                div()
+                    .id(("pref-app", i))
+                    .absolute()
+                    .left(px(ex))
+                    .top(px(ry))
+                    .h(px(26.))
+                    .w(px(ctl(287).w + ctl(288).w + 12.0))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(hover)
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_sm()
+                    .child(app.clone())
+                    .child(
+                        div()
+                            .id(("pref-app-x", i))
+                            .text_color(muted)
+                            .hover(|s| s.text_color(fg))
+                            .child("✕")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if i < this.settings.pause_apps.len() {
+                                    this.settings.pause_apps.remove(i);
+                                    save_settings(&this.settings);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        // right pane: what Apply will send
+        let rx = ctl(190).x;
+        kids.push(head(rx, ctl(190).y - 34.0, "Engine settings"));
+        let summary = format!(
+            "Transition: {} ({} ms)\nPause fullscreen: {}\nPause apps: {}\nSpeed: {:.2}× · FPS cap: {}",
+            self.settings.transition,
+            self.settings.transition_ms,
+            if self.settings.pause_fullscreen { "on" } else { "off" },
+            if self.settings.pause_apps.is_empty() {
+                "none".to_string()
+            } else {
+                self.settings.pause_apps.join(", ")
+            },
+            self.settings.speed,
+            self.settings
+                .max_fps
+                .map(|f| f.to_string())
+                .unwrap_or_else(|| "native".into()),
+        );
+        kids.push(
+            div()
+                .absolute()
+                .left(px(rx))
+                .top(px(ctl(190).y))
+                .w(px(ctl(190).w))
+                .text_xs()
+                .text_color(muted)
+                .child(summary)
+                .into_any_element(),
+        );
+        kids
     }
 
     /// Starts HyperGlass once, the first time the window draws.
@@ -486,6 +817,30 @@ impl Studio {
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
+        // On the Preferences page Apply sends the settings document itself (no video
+        // change); on the Wallpaper page it plays the selected video with them.
+        if self.page == layout::PAGE_PREFERENCES {
+            save_settings(&self.settings);
+            let settings = engine_settings(&self.settings);
+            self.note = None;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let (result, now) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let result = engine::set_settings(&settings).map(|_| ());
+                        (result, engine::status())
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.note = result.err();
+                    this.playing = now;
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
         let Some(i) = self.selected else {
             self.note = Some("Pick a video from the library first".into());
             cx.notify();
@@ -718,7 +1073,7 @@ impl Render for Studio {
         let sc = layout::layout(
             w,
             (h - 34.0).max(200.0),
-            layout::PAGE_WALLPAPER,
+            self.page,
             self.inspector_tab,
         );
         let ctl = |id: i32| -> layout::Rect {
@@ -762,22 +1117,6 @@ impl Render for Studio {
                 .child(text.to_string())
                 .into_any_element()
         };
-        let combo = |r: layout::Rect, text: &str| -> AnyElement {
-            at(r)
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .bg(hover)
-                .px_2()
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_sm()
-                .child(text.to_string())
-                .child(div().text_xs().text_color(faint).child("⌄"))
-                .into_any_element()
-        };
-
         let sel_video = self.selected.and_then(|i| self.videos.get(i)).cloned();
         let sel_name = sel_video
             .as_ref()
@@ -830,12 +1169,15 @@ impl Render for Studio {
                 .child(div().text_sm().child("RustyWallpaper"))
                 .into_any_element(),
         );
-        // the five page entries of LiteWallpaper's sidebar; the studio is the Wallpaper page
+        // the five page entries of LiteWallpaper's sidebar: Wallpaper and Preferences are
+        // live pages; Playlists/Desktop/Widgets stay drawn disabled (no page behind them yet)
         for (i, name) in ["Wallpaper", "Playlists", "Preferences", "Desktop", "Widgets"]
             .into_iter()
             .enumerate()
         {
             let r = ctl(180 + i as i32);
+            let page_id = [layout::PAGE_WALLPAPER, -1, layout::PAGE_PREFERENCES, -1, -1][i];
+            let on = self.page == page_id && page_id >= 0;
             let mut row = div()
                 .id(("nav", i))
                 .absolute()
@@ -849,8 +1191,15 @@ impl Render for Studio {
                 .items_center()
                 .text_sm()
                 .child(name.to_string());
-            row = if i == 0 {
+            row = if on {
                 row.bg(sel).text_color(fg)
+            } else if page_id >= 0 {
+                row.text_color(muted)
+                    .hover(|s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.page = page_id;
+                        cx.notify();
+                    }))
             } else {
                 row.text_color(faint)
             };
@@ -883,11 +1232,13 @@ impl Render for Studio {
                 .px_2()
                 .flex()
                 .items_center()
-                .child(div().text_xs().text_color(faint).child("Search..."))
+                .child(Input::new(&self.search_state).appearance(false).px_0())
                 .into_any_element(),
         );
+        let sort_label = ["Manual", "Name", "Size"][self.sort_mode.clamp(0, 2) as usize];
         kids.push(
             at(ctl(141))
+                .id("sort-combo")
                 .rounded(px(6.))
                 .border_1()
                 .border_color(border)
@@ -896,13 +1247,19 @@ impl Render for Studio {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().text_xs().text_color(muted).child("Manual"))
+                .text_xs()
+                .hover(|s| s.bg(sel))
+                .child(div().text_xs().text_color(muted).child(sort_label))
                 .child(div().text_xs().text_color(faint).child("⌄"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.sort_mode = (this.sort_mode + 1) % 3;
+                    cx.notify();
+                }))
                 .into_any_element(),
         );
         for (i, name) in ["All", "Favorites", "Pinned"].into_iter().enumerate() {
             let r = ctl(196 + i as i32);
-            let on = i == 0;
+            let on = self.filter_mode == i as i32;
             let mut pill = div()
                 .id(("filter", i))
                 .absolute()
@@ -917,7 +1274,12 @@ impl Render for Studio {
                 .items_center()
                 .justify_center()
                 .text_xs()
-                .child(name);
+                .hover(|s| s.bg(hover))
+                .child(name)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.filter_mode = i as i32;
+                    cx.notify();
+                }));
             pill = if on {
                 pill.bg(sel).text_color(fg)
             } else {
@@ -926,13 +1288,63 @@ impl Render for Studio {
             kids.push(pill.into_any_element());
         }
 
-        // library rows: LiteWallpaper's 68 px LIBRARY_ROW_HEIGHT
+        // library rows: LiteWallpaper's 68 px LIBRARY_ROW_HEIGHT, filtered by the
+        // search field + pill and ordered by the sort combo (indices into `videos`)
         let list_r = ctl(110);
-        let rows: Vec<AnyElement> = self
+        let query = self
+            .search_state
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase();
+        let playing_path = self
+            .playing
+            .as_ref()
+            .filter(|pl| pl.active())
+            .map(|pl| PathBuf::from(pl.path.clone()));
+        let mut visible: Vec<usize> = self
             .videos
             .iter()
             .enumerate()
-            .map(|(i, video)| {
+            .filter(|(_, v)| {
+                let name = v
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if !query.is_empty() && !name.contains(&query) {
+                    return false;
+                }
+                match self.filter_mode {
+                    1 => self.recent_paths.contains(v),
+                    2 => playing_path.as_ref().is_some_and(|pp| pp == *v),
+                    _ => true,
+                }
+            })
+            .map(|(i, _)| i)
+            .collect();
+        match self.sort_mode {
+            1 => visible.sort_by(|&a, &b| {
+                let na = self.videos[a]
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let nb = self.videos[b]
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                na.cmp(&nb)
+            }),
+            2 => visible.sort_by_key(|&i| {
+                std::cmp::Reverse(
+                    self.videos[i].metadata().map(|m| m.len()).unwrap_or(0),
+                )
+            }),
+            _ => {}
+        }
+        let rows: Vec<AnyElement> = visible
+            .iter()
+            .map(|&i| {
+                let video = &self.videos[i];
                 let name = video
                     .file_name()
                     .map(|x| x.to_string_lossy().into_owned())
@@ -1070,7 +1482,10 @@ impl Render for Studio {
                 .into_any_element(),
         );
 
-        // ---------- center: preview + information strip ----------
+        // ---------- center + right: wallpaper page body, or the Preferences page ----------
+        if self.page == layout::PAGE_PREFERENCES {
+            kids.extend(self.render_preferences(&sc, &ctl, &at, &cap, &head, cx));
+        } else {
         let preview_r = layout::Rect::new(
             sc.center.x + sc.preview.x,
             sc.center.y + sc.preview.y + TB,
@@ -1173,9 +1588,82 @@ impl Render for Studio {
             let x = ctl(104).x;
             kids.push(head(x, ctl(104).y - 32.0, "Display"));
             kids.push(cap(x, ctl(104).y - 13.0, "TARGET"));
-            kids.push(combo(ctl(104), "Primary display"));
+            let target_label = if self.settings.target == "primary" {
+                "Primary display"
+            } else {
+                "All displays"
+            };
+            kids.push(
+                at(ctl(104))
+                    .id("target-combo")
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(hover)
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_sm()
+                    .hover(|s| s.bg(sel))
+                    .child(target_label)
+                    .child(div().text_xs().text_color(faint).child("⌄"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.settings.target = if this.settings.target == "primary" {
+                            "all".into()
+                        } else {
+                            "primary".into()
+                        };
+                        save_settings(&this.settings);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
             kids.push(cap(x, ctl(255).y - 13.0, "MONITOR MODE"));
-            kids.push(combo(ctl(255), "Per-Monitor (Independent)"));
+            let mode_label = if self.settings.monitor_mode == "span" {
+                "Span (one picture)"
+            } else {
+                "Per-Monitor (Independent)"
+            };
+            kids.push(
+                at(ctl(255))
+                    .id("monitor-mode-combo")
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(hover)
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_sm()
+                    .hover(|s| s.bg(sel))
+                    .child(mode_label)
+                    .child(div().text_xs().text_color(faint).child("⌄"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.settings.monitor_mode =
+                            if this.settings.monitor_mode == "span" {
+                                "per-monitor".into()
+                            } else {
+                                "span".into()
+                            };
+                        save_settings(&this.settings);
+                        let mode = this.settings.monitor_mode.clone();
+                        cx.spawn(async move |this, cx| {
+                            let _ = cx
+                                .background_executor()
+                                .spawn(async move { engine::set_monitor_mode(&mode) })
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.playing = engine::status();
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
             kids.push(cap(x, ctl(245).y - 12.0, "FRAMING"));
             for (k, name) in ["Fill", "Fit", "Stretch", "Center"].into_iter().enumerate() {
                 let r = ctl([245, 246, 247, 254][k]);
@@ -1434,6 +1922,7 @@ impl Render for Studio {
                     .into_any_element(),
             );
         }
+        } // wallpaper page body
 
         // ---------- footer ----------
         let fr = sc.footer;
@@ -1567,7 +2056,11 @@ impl Render for Studio {
                         .gap_2()
                         // the page title sits past the sidebar column, as in LiteWallpaper
                         .child(div().w(px(sc.sidebar.w)).flex_none())
-                        .child(div().text_sm().child("Wallpaper"))
+                        .child(div().text_sm().child(if self.page == layout::PAGE_PREFERENCES {
+                            "Preferences"
+                        } else {
+                            "Wallpaper"
+                        }))
                         .child(div().flex_1())
                         .child(div().text_xs().text_color(muted).child(state_short)),
                 ),
