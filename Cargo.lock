@@ -3705,6 +3705,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "litewall-core"
+version = "3.0.1"
+dependencies = [
+ "windows-core",
+]
+
+[[package]]
+name = "litewall-media"
+version = "3.0.1"
+dependencies = [
+ "litewall-core",
+ "litewall-win",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "litewall-runtime"
+version = "3.0.1"
+dependencies = [
+ "litewall-core",
+ "litewall-media",
+ "litewall-win",
+ "windows",
+]
+
+[[package]]
+name = "litewall-win"
+version = "3.0.1"
+dependencies = [
+ "litewall-core",
+ "windows",
+ "windows-numerics",
+]
+
+[[package]]
 name = "litrs"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,3 +1,22 @@
+[workspace]
+resolver = "2"
+members = [".", "vendor/litewall/core", "vendor/litewall/win", "vendor/litewall/media", "vendor/litewall/runtime"]
+
+[workspace.package]
+version = "3.0.1"
+edition = "2021"
+rust-version = "1.85"
+
+[workspace.dependencies]
+litewall-core = { path = "vendor/litewall/core" }
+litewall-win = { path = "vendor/litewall/win" }
+litewall-media = { path = "vendor/litewall/media" }
+windows = { version = "0.62.2", default-features = false }
+
+[workspace.lints.clippy]
+field_reassign_with_default = "allow"
+needless_range_loop = "allow"
+
 [package]
 name = "rustywallpaper"
 version = "0.1.0"
@@ -5,10 +24,6 @@ edition = "2024"
 license = "MIT"
 publish = false
 description = "RustyWallpaper — a live wallpaper engine for Windows and a rustyfiles add-on"
-
-[[bin]]
-name = "rustywallpaper-engine"
-path = "src/main.rs"
 
 [[bin]]
 name = "rustywallpaper"
