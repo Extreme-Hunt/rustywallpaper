@@ -160,6 +160,13 @@ pub(crate) struct Studio {
     /// handle in the view, overlay scrollbar as a sibling, never a child).
     library_scroll: ScrollHandle,
     selector_scroll: ScrollHandle,
+    /// Page scroll panes (Preferences / Playlists editor + rotation /
+    /// Performance stats + engine actions) — same contract, one handle each.
+    pub(crate) preferences_scroll: ScrollHandle,
+    pub(crate) playlists_scroll: ScrollHandle,
+    pub(crate) rotation_scroll: ScrollHandle,
+    pub(crate) performance_scroll: ScrollHandle,
+    pub(crate) engine_scroll: ScrollHandle,
     /// Inspector drawer: the open Target / Monitor-mode selector popup (its window)
     pub(crate) drawer: Option<AnyWindowHandle>,
     pub(crate) drawer_for: Option<usize>,
@@ -398,6 +405,11 @@ impl Studio {
             inspector_scroll: ScrollHandle::new(),
             library_scroll: ScrollHandle::new(),
             selector_scroll: ScrollHandle::new(),
+            preferences_scroll: ScrollHandle::new(),
+            playlists_scroll: ScrollHandle::new(),
+            rotation_scroll: ScrollHandle::new(),
+            performance_scroll: ScrollHandle::new(),
+            engine_scroll: ScrollHandle::new(),
             drawer: None,
             drawer_for: None,
             drawer_cell: Arc::new(std::sync::Mutex::new(None)),
@@ -1442,12 +1454,41 @@ impl Render for Studio {
         );
 
         // ---------- center + right: page bodies ----------
+        // Flow pages (Preferences/Playlists/Performance) fill the center+right
+        // area as flex panes; the Wallpaper page keeps its rect furniture below.
         if self.page == layout::PAGE_PREFERENCES {
-            kids.extend(self.render_preferences(&sc, &ctl, &at, &cap, &head, cx));
+            kids.push(
+                div()
+                    .absolute()
+                    .left(px(sc.center.x))
+                    .top(px(sc.center.y + TB))
+                    .w(px(sc.center.w + sc.right.w + 12.0))
+                    .h(px(sc.center.h))
+                    .child(self.render_preferences(cx))
+                    .into_any_element(),
+            );
         } else if self.page == layout::PAGE_PLAYLISTS {
-            kids.extend(self.render_playlists(&sc, &ctl, &at, &cap, &head, cx));
+            kids.push(
+                div()
+                    .absolute()
+                    .left(px(sc.center.x))
+                    .top(px(sc.center.y + TB))
+                    .w(px(sc.center.w + sc.right.w + 12.0))
+                    .h(px(sc.center.h))
+                    .child(self.render_playlists(&sc, cx))
+                    .into_any_element(),
+            );
         } else if self.page == layout::PAGE_DESKTOP {
-            kids.extend(self.render_performance(&sc, &ctl, &at, &cap, &head, cx));
+            kids.push(
+                div()
+                    .absolute()
+                    .left(px(sc.center.x))
+                    .top(px(sc.center.y + TB))
+                    .w(px(sc.center.w + sc.right.w + 12.0))
+                    .h(px(sc.center.h))
+                    .child(self.render_performance(&sc, cx))
+                    .into_any_element(),
+            );
         } else {
         let preview_r = layout::Rect::new(
             sc.center.x + sc.preview.x,
