@@ -190,6 +190,7 @@ pub fn status() -> Option<Now> {
         path: cfg_str("path"),
         fit: cfg_str("fit"),
         paused: v.get("paused_by_app_rule").and_then(Value::as_bool).unwrap_or(false)
+            || v.get("paused").and_then(Value::as_bool).unwrap_or(false)
             || v.get("gates").and_then(Value::as_f64).map(|g| g > 0.0).unwrap_or(false),
         blocker: s("blocker"),
         blocker_text: s("blocker_text"),
