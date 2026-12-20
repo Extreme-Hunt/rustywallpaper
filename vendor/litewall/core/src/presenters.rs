@@ -293,6 +293,12 @@ impl PresenterDispatcher {
         Busy::Waiting
     }
 
+    /// True when any presenter still has a due, capacity-ready frame waiting to be
+    /// presented — used to drain every ready consumer of a shared producer in one wake.
+    pub fn any_ready(&self, now: i64) -> bool {
+        self.records.iter().any(|record| record.ready(now))
+    }
+
     pub fn next(&mut self, now: i64) -> Option<&mut PresenterState> {
         let count = self.records.len();
         if count == 0 {

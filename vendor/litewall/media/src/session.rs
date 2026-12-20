@@ -1748,6 +1748,15 @@ impl MediaOwner {
                 .audio_muted_effective
                 .store(self.audio.effective_muted(), Ordering::Relaxed);
             self.present_next()?;
+            // Present every other consumer that is due in the same wake: one shared decoder
+            // feeding three outputs used to present round-robin, one output per decode —
+            // 10 fps per monitor for a 30 fps video. All due consumers get their frame now.
+            for _ in 1..self.presenters.len() {
+                if !self.dispatch.any_ready(now_ticks()) {
+                    break;
+                }
+                self.present_next()?;
+            }
             self.service_transitions(&mut content_deadline);
             self.settle_static_images();
             let mut motion_active = false;

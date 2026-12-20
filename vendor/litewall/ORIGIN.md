@@ -67,3 +67,10 @@ Local changes on top of upstream 3.0.1:
   leader replaces the producer/fanout on its old domain in place when only group members live
   there, followers attach to the shared fanout; vacated old domains are retired by the loop
   (`begin_empty`). `--set-video` round trip is 45–68 ms, decoders stay 1 after repeated swaps.
+- Shared-presenter cadence fix (2026-12-20): `media/src/session.rs` main loop called
+  `present_next()` once per loop wake; `dispatch.next()` returns ONE ready presenter, so a
+  shared producer feeding three outputs presented round-robin — one output per decoded
+  frame: 10 fps per monitor for a 30 fps video (visible: screen changed every ~100 ms,
+  `presents` 30/s total, `decoder_count 1`). Added `PresenterDispatcher::any_ready` (core)
+  and drain every ready presenter per wake. Measured on the left monitor: visible updates
+  ~10/s -> ~26.5-30/s.
