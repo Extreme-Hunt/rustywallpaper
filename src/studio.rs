@@ -1538,26 +1538,38 @@ impl Render for Studio {
         // clamp reads LAST frame's max_offset, so after a resize it pinned
         // the offset beyond the new (smaller) max and scrolled every card
         // out of the viewport, leaving a full panel of void.
+        // Scroll contract (same as rustyfiles' settings page): the scrollbar
+        // is an overlay SIBLING in a relative wrapper, never a child of the
+        // scroll container — as a child its full-height box inflated the
+        // measured content by ~one viewport (550px), so max_offset ran
+        // ~660px past the last card and the tail showed a panel of void.
+        // No manual offset math either: gpui clamps to this frame's real
+        // scroll_max at paint.
         let body = div()
-            .id("inspector-body")
+            .relative()
             .absolute()
             .left(px(sc.right.x + 2.0))
             .top(px(body_top))
             .w(px(sc.right.w - 4.0))
             .h(px((sc.right.y + sc.right.h - body_top).max(0.0)))
-            .overflow_y_scroll()
-            .track_scroll(&self.inspector_scroll)
             .child(
-                // Right inset clears the overlay scrollbar: with only px_2 the
-                // scrollbar sat on top of the cards' right borders and controls.
-                v_flex().w_full().pl_2().pr_4().pt_1().pb_2().gap_1().children({
-                    let monitors: Vec<(String, u32, u32, bool)> = self
-                        .playing
-                        .as_ref()
-                        .map(|n| n.monitors.clone())
-                        .unwrap_or_default();
-                    self.inspector_cards(&p, &monitors, drawer_open, cx)
-                }),
+                div()
+                    .id("inspector-body")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.inspector_scroll)
+                    .child(
+                        // Right inset clears the overlay scrollbar: with only px_2 the
+                        // scrollbar sat on top of the cards' right borders and controls.
+                        v_flex().w_full().pl_2().pr_4().pt_1().pb_2().gap_1().children({
+                            let monitors: Vec<(String, u32, u32, bool)> = self
+                                .playing
+                                .as_ref()
+                                .map(|n| n.monitors.clone())
+                                .unwrap_or_default();
+                            self.inspector_cards(&p, &monitors, drawer_open, cx)
+                        }),
+                    ),
             )
             .child(Scrollbar::vertical(&self.inspector_scroll).id("inspector-scrollbar").mode(ScrollbarMode::Always));
         kids.push(body.into_any_element());
