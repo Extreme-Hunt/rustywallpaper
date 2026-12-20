@@ -1639,6 +1639,9 @@ impl Studio {
             let (w, c) = glass_washes(self.p.dark, self.look.surface);
             self.p.window_bg.a = w;
             self.p.content_bg.a = c;
+            // Cards take a wash one step stronger than the content veil so
+            // they still read as raised surfaces over the live glass.
+            self.p.card_bg.a = (c + 0.18).min(0.92);
             self.p.sidebar_bg.a = 0.0;
             self.p.titlebar_bg.a = 0.0;
             window.set_background_appearance(WindowBackgroundAppearance::Transparent);
@@ -1704,6 +1707,7 @@ impl Studio {
             let (w, c) = glass_washes(dark, self.look.surface);
             self.p.window_bg.a = w;
             self.p.content_bg.a = c;
+            self.p.card_bg.a = (c + 0.18).min(0.92);
             self.p.sidebar_bg.a = 0.0;
             self.p.titlebar_bg.a = 0.0;
         }

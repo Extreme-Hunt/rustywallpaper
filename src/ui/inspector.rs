@@ -164,7 +164,11 @@ pub(crate) fn current_palette(cx: &mut App) -> Palette {
 
 impl Studio {
 fn settings_card(p: &Palette, title: &str, desc: &str, control: AnyElement) -> AnyElement {
-    v_flex()
+    // Entrance (rustyfiles settings-card choreography): 160 ms fade + rise
+    // on mount, keyed by title so re-renders don't replay it. GPUI renders
+    // the end state when reduce-motion is set (our AnimPref gate), so this
+    // is unconditional here.
+    let card = v_flex()
         .w_full()
         .px_4()
         .pt_3()
@@ -189,9 +193,21 @@ fn settings_card(p: &Palette, title: &str, desc: &str, control: AnyElement) -> A
                         .child(desc.to_string()),
                 ),
         )
-        .child(h_flex().w_full().justify_end().child(control))
+        .child(h_flex().w_full().justify_end().child(control));
+    div()
+        .child(card)
+        .with_animation(
+            ("card-in", Self::title_hash(title)),
+            Animation::new(Duration::from_millis(160)).with_easing(motion::ease_out_quint()),
+            |el, t| el.opacity(t).mt(px(6.0 * (1.0 - t))),
+        )
         .into_any_element()
 }
+
+    /// Stable small hash of a card title, for animation element ids.
+    fn title_hash(title: &str) -> usize {
+        title.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))
+    }
 
 /// Section heading inside the inspector body (small, semibold, above its cards).
 fn settings_section(p: &Palette, title: &str) -> AnyElement {

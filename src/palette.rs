@@ -98,7 +98,10 @@ impl Palette {
             titlebar_bg: hexa(0xEBEBEB, 0.0),
             sidebar_bg: hexa(0xFFFFFF, 0.0),
             content_bg: hexa(0xFFFFFF, 0.50),
-            card_bg: hex(0xF9F9F9),
+            // card fill: a wash over the content wash (Fluent CardBackground
+            // Default is translucent too), so Mica/glass tints the card
+            // instead of the card painting over it flat.
+            card_bg: hexa(0xF9F9F9, 0.85),
             tile_bg: hexa(0xFFFFFF, 0.70),
             tile_hover: hexa(0xF9F9F9, 0.50),
             border: hexa(0x000000, 0.07),
@@ -134,7 +137,10 @@ impl Palette {
             // darker than Fluent's LayerFill, close to Explorer's content pane: calmer, less
             // desktop tint behind the content
             content_bg: hexa(0x141414, 0.45),
-            card_bg: hex(0x2C2C2C),
+            // translucent for the same reason as light: the card reads as
+            // a raised surface over the content wash, not a flat panel
+            // hiding the backdrop.
+            card_bg: hexa(0x2C2C2C, 0.85),
             tile_bg: hexa(0xFFFFFF, 0.0512),
             tile_hover: hexa(0xFFFFFF, 0.0837),
             border: hexa(0xFFFFFF, 0.08),

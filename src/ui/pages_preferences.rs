@@ -22,7 +22,9 @@ use crate::{glyph, Studio};
 impl Studio {
     /// One labelled control row: caption on top, control beneath.
     pub(crate) fn pref_row(p: &Palette, caption: &str, control: AnyElement) -> AnyElement {
-        v_flex()
+        // Entrance on mount (160 ms fade + rise), keyed by caption —
+        // GPUI skips it under reduce-motion (the AnimPref gate upstream).
+        let row = v_flex()
             .w_full()
             .gap_1()
             .child(
@@ -32,7 +34,20 @@ impl Studio {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(caption.to_string()),
             )
-            .child(control)
+            .child(control);
+        div()
+            .child(row)
+            .with_animation(
+                (
+                    "pref-row-in",
+                    caption
+                        .bytes()
+                        .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize)),
+                ),
+                Animation::new(std::time::Duration::from_millis(160))
+                    .with_easing(crate::motion::ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(6.0 * (1.0 - t))),
+            )
             .into_any_element()
     }
 
