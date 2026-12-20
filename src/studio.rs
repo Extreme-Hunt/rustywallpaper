@@ -89,6 +89,9 @@ struct Settings {
     speed: f64,
     #[serde(default = "half_second")]
     transition_ms: u64,
+    /// "fade" (engine crossfade) or "circle" (hyprpaper's circle reveal)
+    #[serde(default = "fade")]
+    transition: String,
     #[serde(default)]
     max_fps: Option<u32>,
     #[serde(default)]
@@ -103,6 +106,9 @@ fn one() -> f64 {
 fn half_second() -> u64 {
     500
 }
+fn fade() -> String {
+    "circle".into()
+}
 fn yes() -> bool {
     true
 }
@@ -112,6 +118,7 @@ impl Default for Settings {
         Settings {
             speed: 1.0,
             transition_ms: 500,
+            transition: "fade".into(),
             max_fps: None,
             pause_apps: Vec::new(),
             pause_fullscreen: true,
@@ -148,6 +155,7 @@ fn engine_settings(s: &Settings) -> serde_json::Value {
             "power": "reduce",
             "hotkeys": false,
             "transition_ms": s.transition_ms,
+            "transition": s.transition,
             "pause_apps": s.pause_apps,
             "adaptive_mode": "auto",
         },
@@ -531,6 +539,26 @@ impl Render for Studio {
                                                     .when(on, |b| b.primary())
                                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                                         this.settings.transition_ms = v;
+                                                        save_settings(&this.settings);
+                                                        cx.notify();
+                                                    }))
+                                            }),
+                                    )),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(div().text_sm().child("Transition"))
+                                    .child(h_flex().gap_2().children(
+                                        [("fade", "Fade"), ("circle", "Circle")]
+                                            .into_iter()
+                                            .map(|(v, label)| {
+                                                let on = self.settings.transition == v;
+                                                Button::new(format!("kind-{label}"))
+                                                    .label(label)
+                                                    .when(on, |b| b.primary())
+                                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                        this.settings.transition = v.to_string();
                                                         save_settings(&this.settings);
                                                         cx.notify();
                                                     }))

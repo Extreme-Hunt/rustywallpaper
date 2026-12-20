@@ -146,6 +146,21 @@ pub fn crossfade_eased_alpha(elapsed_ticks: i64, duration_ticks: i64) -> f32 {
     (t * t * t * (t * (t * 6.0 - 15.0) + 10.0)) as f32
 }
 
+/// Random point in 0..1 for the circle reveal, new for every transition (hyprpaper's `seed`).
+fn fresh_transition_seed() -> [f32; 2] {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    let mut x = nanos ^ ((std::process::id() as u64) << 32) | 1;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    let a = (x & 0xFF_FFFF) as f32 / 16_777_216.0;
+    let b = ((x >> 24) & 0xFF_FFFF) as f32 / 16_777_216.0;
+    [a, b]
+}
+
 mod shaders {
     #![allow(dead_code)]
     include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
@@ -1125,6 +1140,10 @@ struct ShaderParams {
     color_params: [f32; 4],
     extra: [f32; 4],
     mode: [f32; 4],
+    /// transition progress [0,1], circle seed x, seed y, mode (0 fade, 1 circle)
+    transition: [f32; 4],
+    /// output (swap chain) size in pixels, for the aspect-correct circle mask
+    frame: [f32; 4],
 }
 
 struct ShaderPipeline {
@@ -1541,6 +1560,8 @@ pub struct VideoPresenter {
     transition_start_ticks: Option<i64>,
     transition_duration_ticks: i64,
     transition_alpha: f32,
+    transition_circle: bool,
+    transition_seed: [f32; 2],
     pub completion_query: ID3D11Query,
     pub width: u32,
     pub height: u32,
@@ -1623,6 +1644,8 @@ impl VideoPresenter {
             transition_start_ticks: None,
             transition_duration_ticks: 0,
             transition_alpha: 1.0,
+            transition_circle: false,
+            transition_seed: [0.5, 0.5],
             completion_query,
             width,
             height,
@@ -1687,8 +1710,15 @@ impl VideoPresenter {
         }
     }
 
+    /// Picks the blend style of the next transition: false = built-in crossfade, true =
+    /// hyprpaper's circle reveal (`transition_mix` in the shader).
+    pub fn set_transition_circle(&mut self, circle: bool) {
+        self.transition_circle = circle;
+    }
+
     pub fn capture_transition_snapshot(&mut self, duration_ms: u32) -> bool {
         self.clear_transition_state();
+        self.transition_seed = fresh_transition_seed();
         if duration_ms == 0 || self.swap_width == 0 || self.swap_height == 0 {
             return false;
         }
@@ -1862,6 +1892,8 @@ impl VideoPresenter {
                         1.0,
                     ],
                     mode: [0.0, bt601, full, 0.0],
+                    transition: [1.0, 0.5, 0.5, 0.0],
+                    frame: [snap_w as f32, snap_h as f32, 0.0, 0.0],
                 };
                 let shader = self.shader.as_mut().unwrap();
                 let ps = ShaderPipeline::ensure_ps(
@@ -3042,6 +3074,17 @@ impl VideoPresenter {
                 },
             ],
             mode: [rot_idx, bt601, full, 0.0],
+            transition: [
+                if self.transition_active() {
+                    self.transition_alpha
+                } else {
+                    1.0
+                },
+                self.transition_seed[0],
+                self.transition_seed[1],
+                if self.transition_circle { 1.0 } else { 0.0 },
+            ],
+            frame: [sw, sh, 0.0, 0.0],
         }
     }
 
@@ -4519,6 +4562,8 @@ mod tests {
             color_params: [0.0, 0.0, 0.0, 0.0],
             extra: [0.0, 1.0 / w as f32, 1.0 / h as f32, 1.0],
             mode: [0.0, 0.0, 0.0, 0.0],
+            transition: [1.0, 0.5, 0.5, 0.0],
+            frame: [w as f32, h as f32, 0.0, 0.0],
         };
         unsafe {
             context.UpdateSubresource(&pipe.cb, 0, None, (&params as *const super::ShaderParams).cast(), 0, 0);

@@ -540,6 +540,8 @@ pub struct MediaSwapRequest {
     pub fit: String,
     pub effective_rate: i32,
     pub transition_ms: u32,
+    /// circle reveal instead of the built-in crossfade for this swap
+    pub transition_circle: bool,
     pub preloaded: Option<crate::preloader::PreloadedAsset>,
 }
 
@@ -3085,10 +3087,22 @@ impl MediaOwner {
                             }
                         }
                     }
-                    let _ = native.capture_transition_snapshot(transition_ms);
+                    native.set_transition_circle(item.req.transition_circle);
+                    let snapped = native.capture_transition_snapshot(transition_ms);
+                    if std::env::var_os("RW_DEBUG").is_some() {
+                        eprintln!(
+                            "swap: transition_ms={transition_ms} circle={} snapshot={snapped}",
+                            item.req.transition_circle
+                        );
+                    }
                 }
-            } else if let Some(native) = self.presenters[p_idx].native.as_mut() {
-                native.clear_transition_state();
+            } else {
+                if std::env::var_os("RW_DEBUG").is_some() {
+                    eprintln!("swap: transition_ms=0 (no crossfade)");
+                }
+                if let Some(native) = self.presenters[p_idx].native.as_mut() {
+                    native.clear_transition_state();
+                }
             }
 
             let fit = if item.req.fit.is_empty() {

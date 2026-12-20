@@ -12,6 +12,8 @@ cbuffer Params : register(b0) {
     float4 color_params; // brightness [-1,1], contrast [-1,1], saturation [-1,1], hue_rad
     float4 extra;        // sharpness [-1,1], texel_x, texel_y, fade_alpha [0,1]
     float4 mode;         // rot (0/1/2/3), bt601 (0/1), full_range (0/1), 0.0
+    float4 transition;   // progress [0,1], circle seed x, seed y, mode (0 = fade, 1 = circle)
+    float4 frame;        // output size in pixels: width, height, 0, 0
 };
 
 struct VSIn {
@@ -176,6 +178,23 @@ float4 PS_BGRA_SHARP(PSIn input) : SV_TARGET {
     return float4(apply_visual(rgb), 1.0);
 }
 
+// hyprpaper's circle-reveal.frag (examples/transitions): a radial mask growing from a
+// random seed point across the outgoing frame; mask 0 inside the circle shows the new frame.
+float3 transition_mix(float3 prev_rgb, float3 next_rgb, float2 out_uv) {
+    float progress = saturate(transition.x);
+    if (transition.w < 0.5) {
+        return lerp(prev_rgb, next_rgb, progress);
+    }
+    float2 full = max(frame.xy, float2(1.0, 1.0));
+    float2 center = transition.yz * full;
+    float dist = distance(out_uv * full, center);
+    float maxDist = max(length(max(center, full - center)), 1.0);
+    const float EDGE = 0.02;
+    float radius = lerp(-EDGE, 1.0 + EDGE, progress);
+    float mask = smoothstep(radius - EDGE, radius + EDGE, dist / maxDist);
+    return lerp(next_rgb, prev_rgb, mask);
+}
+
 float4 PS_NV12_CROSSFADE(PSIn input) : SV_TARGET {
     float3 next_rgb = float3(0.0, 0.0, 0.0);
     float2 uv;
@@ -185,7 +204,7 @@ float4 PS_NV12_CROSSFADE(PSIn input) : SV_TARGET {
         next_rgb = apply_visual(yuv_to_rgb(y, c));
     }
     float3 prev_rgb = tex_prev.Sample(samp, input.uv).rgb;
-    return float4(lerp(prev_rgb, next_rgb, saturate(extra.w)), 1.0);
+    return float4(transition_mix(prev_rgb, next_rgb, input.uv), 1.0);
 }
 
 float4 PS_BGRA_CROSSFADE(PSIn input) : SV_TARGET {
@@ -195,7 +214,7 @@ float4 PS_BGRA_CROSSFADE(PSIn input) : SV_TARGET {
         next_rgb = apply_visual(tex_bgra.Sample(samp, uv).rgb);
     }
     float3 prev_rgb = tex_prev.Sample(samp, input.uv).rgb;
-    return float4(lerp(prev_rgb, next_rgb, saturate(extra.w)), 1.0);
+    return float4(transition_mix(prev_rgb, next_rgb, input.uv), 1.0);
 }
 "#;
 

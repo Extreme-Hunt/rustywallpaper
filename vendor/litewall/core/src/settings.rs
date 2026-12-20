@@ -38,6 +38,8 @@ pub struct BehaviorSettings {
     pub day_hour: u8,
     pub night_hour: u8,
     pub transition_ms: u32,
+    /// "fade" (built-in crossfade) or "circle" (hyprpaper's circle reveal)
+    pub transition: String,
     pub adaptive_mode: String,
 }
 
@@ -66,6 +68,7 @@ impl Default for BehaviorSettings {
             day_hour: 6,
             night_hour: 18,
             transition_ms: DEFAULT_TRANSITION_MS,
+            transition: "fade".into(),
             adaptive_mode: "auto".into(),
         }
     }
@@ -206,6 +209,7 @@ pub fn sync_global_behavior(dst: &mut BehaviorSettings, src: &BehaviorSettings) 
     dst.day_hour = src.day_hour;
     dst.night_hour = src.night_hour;
     dst.transition_ms = src.transition_ms;
+    dst.transition = src.transition.clone();
     dst.adaptive_mode = src.adaptive_mode.clone();
 }
 
@@ -417,7 +421,8 @@ impl PlaybackSettings {
             .set("covered", self.behavior.covered.clone())
             .set("power", self.behavior.power.clone())
             .set("hotkeys", self.behavior.hotkeys)
-            .set("transition_ms", f64::from(self.behavior.transition_ms));
+            .set("transition_ms", f64::from(self.behavior.transition_ms))
+            .set("transition", self.behavior.transition.clone());
         if self.behavior.adaptive_mode != "auto" {
             behavior.set("adaptive_mode", self.behavior.adaptive_mode.clone());
         }
@@ -542,6 +547,7 @@ impl PlaybackSettings {
                     "day_hour",
                     "night_hour",
                     "transition_ms",
+                    "transition",
                     "adaptive_mode",
                 ],
             )?;
@@ -621,6 +627,13 @@ impl PlaybackSettings {
                 }
                 settings.behavior.transition_ms = x as u32;
             }
+            let transition = field(behavior, "transition", "fade")?;
+            if !matches!(transition.as_str(), "fade" | "circle") {
+                return Err(crate::Error::new(
+                    "transition must be fade or circle",
+                ));
+            }
+            settings.behavior.transition = transition;
             if !matches!(
                 settings.behavior.fullscreen.as_str(),
                 "pause" | "keep" | "release"

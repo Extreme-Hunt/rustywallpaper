@@ -2028,6 +2028,7 @@ impl Controller {
                     fit: assignment.fit.clone(),
                     effective_rate: assignment.settings.effective_rate(conserving),
                     transition_ms,
+                    transition_circle: assignment.settings.behavior.transition == "circle",
                     preloaded,
                 });
             }
