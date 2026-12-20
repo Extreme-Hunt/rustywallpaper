@@ -224,6 +224,23 @@ pub fn file_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// Middle-truncates a long file name to `max` chars, keeping the head and
+/// the tail (extension + resolution suffix) visible: WE/frame-rust
+/// head-truncate (`anime-girl-by-the…`), which hides exactly the part
+/// that distinguishes same-prefixed downloads.
+pub fn middle_truncate(name: &str, max: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max || max < 8 {
+        return name.to_string();
+    }
+    let head = (max - 1) / 2;
+    let tail = max - 1 - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
 /// The studio's own settings (`%LOCALAPPDATA%\RustyWallpaper\settings.json`), handed to the
 /// engine on Apply: LiteWallpaper's speed, transition, fps cap and pause rules.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -653,6 +670,17 @@ mod settings_tests {
     #[test]
     fn animations_default_to_system() {
         assert_eq!(Settings::default().animations, "system");
+    }
+
+    #[test]
+    fn middle_truncate_keeps_head_and_tail() {
+        let long = "anime-girl-by-the-sunset-window.3840x2160.mp4";
+        let out = middle_truncate(long, 24);
+        // head 11 + "…" + tail 12 = 24 chars
+        assert_eq!(out, "anime-girl-…840x2160.mp4");
+        assert_eq!(out.chars().count(), 24);
+        assert_eq!(middle_truncate("short.mp4", 24), "short.mp4");
+        assert_eq!(middle_truncate("x.mp4", 4), "x.mp4");
     }
 
     #[test]

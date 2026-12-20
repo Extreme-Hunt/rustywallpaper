@@ -169,6 +169,7 @@ fn settings_card(p: &Palette, title: &str, desc: &str, control: AnyElement) -> A
     // the end state when reduce-motion is set (our AnimPref gate), so this
     // is unconditional here.
     let card = v_flex()
+        .relative()
         .w_full()
         .px_4()
         .pt_3()
@@ -179,6 +180,19 @@ fn settings_card(p: &Palette, title: &str, desc: &str, control: AnyElement) -> A
         .border_1()
         .border_color(p.border)
         .hover(|s| s.bg(p.tile_hover))
+        .child(
+            // edge light: rustyfiles cards catch light on their top edge;
+            // a 1 px inset strip at low alpha reads as that bevel without
+            // a second material pass.
+            div()
+                .absolute()
+                .top(px(1.))
+                .left(px(8.))
+                .right(px(8.))
+                .h(px(1.))
+                .rounded_full()
+                .bg(Hsla { a: 0.10, ..p.text }),
+        )
         .child(
             v_flex()
                 .w_full()

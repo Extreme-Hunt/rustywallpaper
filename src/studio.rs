@@ -2725,7 +2725,7 @@ impl Render for Studio {
                                                 .text_xs()
                                                 .text_color(p.text)
                                                 .truncate()
-                                                .child(name.clone()),
+                                                .child(crate::state::middle_truncate(&name, 26)),
                                         ),
                                 ),
                         )
@@ -2774,7 +2774,7 @@ impl Render for Studio {
                             .min_w_0()
                             .gap_1()
                             .overflow_hidden()
-                            .child(div().text_sm().truncate().child(name.clone()))
+                            .child(div().text_sm().truncate().child(crate::state::middle_truncate(&name, 36)))
                             .child(
                                 div()
                                     .text_xs()
@@ -3245,7 +3245,7 @@ impl Render for Studio {
                 .child(div().text_sm().truncate().child(if sel_name.is_empty() {
                     "No wallpaper selected".to_string()
                 } else {
-                    sel_name.clone()
+                    crate::state::middle_truncate(&sel_name, 34)
                 }))
                 .child(
                     div()
