@@ -442,7 +442,7 @@ impl Default for Settings {
             show_hud: true,
             monitor_assignments: Default::default(),
             audio_muted: true,
-            library_grid: false,
+            library_grid: true,
             audio_volume: 50,
         }
     }

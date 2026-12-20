@@ -2668,8 +2668,10 @@ impl Render for Studio {
                     .map(|m| format!("{:.1} MB", m.len() as f64 / 1_048_576.0))
                     .unwrap_or_default();
                 let chosen = self.selected == Some(i);
-                // WE-shaped grid tile: poster on top, name + size below.
-                // Selected tile carries its own bg (no glide capsule here).
+                // WE/frame-rust grid tile: poster with the name scrimmed
+                // over its bottom edge (white on a black gradient, legible
+                // on any poster), size as a tiny caption beneath. Selected
+                // tile carries its own bg (no glide capsule here).
                 if self.settings.library_grid {
                     let tile = v_flex()
                         .id(("libtile", i))
@@ -2681,8 +2683,9 @@ impl Render for Studio {
                         .when(!chosen, |d| d.border_1().border_color(border).hover(|s| s.bg(hover)))
                         .child(
                             div()
+                                .relative()
                                 .w_full()
-                                .h(px(72.))
+                                .h(px(64.))
                                 .rounded(px(4.))
                                 .overflow_hidden()
                                 .bg(hover)
@@ -2693,20 +2696,43 @@ impl Render for Studio {
                                             .h_full()
                                             .object_fit(ObjectFit::Cover),
                                     )
-                                }),
+                                })
+                                .child(
+                                    // bottom scrim + name (WE tile label)
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .h(px(26.))
+                                        .bg(linear_gradient(
+                                            180.,
+                                            linear_color_stop(
+                                                Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 },
+                                                0.,
+                                            ),
+                                            linear_color_stop(
+                                                Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.78 },
+                                                1.,
+                                            ),
+                                        ))
+                                        .flex()
+                                        .items_end()
+                                        .px_1()
+                                        .pb_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.text)
+                                                .truncate()
+                                                .child(name.clone()),
+                                        ),
+                                ),
                         )
-                        .child(div().text_xs().truncate().text_color(if chosen { fg } else { muted }).child(name.clone()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(faint)
-                                .truncate()
-                                .child(if size.is_empty() {
-                                    "Video".to_string()
-                                } else {
-                                    format!("Video · {size}")
-                                }),
-                        )
+                        // No caption under the poster: the name is scrimmed
+                        // on it, and the size lives in the info strip — the
+                        // tile stays poster-dominant like WE's, so more
+                        // wallpapers fit the sidebar.
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.selected = Some(i);
                             cx.notify();
@@ -3390,15 +3416,65 @@ impl Render for Studio {
                     ),
             );
 
-        let state_short = match &self.playing {
+        // Live status pill (frame-rust's top-center pill): green dot +
+        // playing wallpaper + fit, with a pause/resume glyph. Replaces the
+        // bare state text; the footer keeps the long-form status line.
+        let live_pill: AnyElement = match &self.playing {
             Some(pl) if pl.active() => {
-                if pl.paused {
-                    "Paused".to_string()
+                let dot_color = if pl.paused {
+                    Hsla { h: 0.11, s: 0.85, l: 0.55, a: 1.0 }
                 } else {
-                    format!("Playing · {} display{}", pl.outputs, if pl.outputs == 1 { "" } else { "s" })
-                }
+                    Hsla { h: 0.38, s: 0.70, l: 0.50, a: 1.0 }
+                };
+                let name = crate::file_name(&pl.path);
+                let paused_now = pl.paused;
+                div()
+                    .id("live-pill")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(24.))
+                    .px_2()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(p.tile_bg)
+                    .child(div().w(px(7.)).h(px(7.)).flex_none().rounded_full().bg(dot_color))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(fg)
+                            .truncate()
+                            .child(if pl.paused {
+                                format!("Paused · {name}")
+                            } else {
+                                format!("{name} · {}", pl.fit)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("live-pill-toggle")
+                            .w(px(22.))
+                            .h(px(18.))
+                            .flex_none()
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(muted)
+                            .hover(|s| s.bg(hover).text_color(fg))
+                            .child(glyph(
+                                if paused_now { '\u{E768}' } else { '\u{E769}' },
+                                11.,
+                                muted,
+                            ))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_pause(cx);
+                            })),
+                    )
+                    .into_any_element()
             }
-            _ => "Idle".to_string(),
+            _ => div().into_any_element(),
         };
 
         v_flex()
@@ -3484,8 +3560,7 @@ impl Render for Studio {
                             })
                             .collect::<Vec<_>>(),
                         )
-                        .child(div().flex_1())
-                        .child(div().text_xs().text_color(muted).child(state_short)),
+                        .child(div().flex_1().flex().justify_center().child(live_pill)),
                 ),
             )
             .child(
