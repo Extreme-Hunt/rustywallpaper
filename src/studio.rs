@@ -8,15 +8,17 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod engine;
 #[allow(dead_code)]
 mod fit;
 mod glass;
+mod media_jobs;
 mod palette;
 #[allow(dead_code)]
 mod state;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -54,40 +56,6 @@ fn scan_library() -> Vec<PathBuf> {
         .unwrap_or_default();
     videos.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
     videos
-}
-
-fn engine_path() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let exe = dir.join("rustywallpaper-engine.exe");
-    exe.is_file().then_some(exe)
-}
-
-fn hidden(cmd: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-}
-
-fn spawn_engine(args: &[&str]) -> Result<(), String> {
-    let exe = engine_path().ok_or("rustywallpaper-engine.exe is not next to the studio")?;
-    let mut cmd = Command::new(exe);
-    cmd.args(args);
-    hidden(&mut cmd);
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
-}
-
-/// Runs `--stop` to completion: the engine removes its state file on the way out, and the
-/// studio's status poll reads that file.
-fn stop_engine() {
-    if let Some(exe) = engine_path() {
-        let mut cmd = Command::new(exe);
-        cmd.arg("--stop");
-        hidden(&mut cmd);
-        let _ = cmd.status();
-    }
 }
 
 fn open_folder(path: &Path) {
@@ -166,6 +134,52 @@ fn save_settings(s: &Settings) {
     }
 }
 
+/// The runtime's `PlaybackSettings` document, built from the studio's settings: the runtime
+/// replaces all of its settings with this document on every Apply.
+fn engine_settings(s: &Settings) -> serde_json::Value {
+    serde_json::json!({
+        "speed": s.speed,
+        "fps_cap": s.max_fps.unwrap_or(0),
+        "visual": {"brightness": 0, "contrast": 0, "saturation": 0, "hue": 0, "sharpness": 0},
+        "behavior": {
+            "fullscreen": if s.pause_fullscreen { "pause" } else { "keep" },
+            "focus": "keep",
+            "covered": "keep",
+            "power": "reduce",
+            "hotkeys": false,
+            "transition_ms": s.transition_ms,
+            "pause_apps": s.pause_apps,
+            "adaptive_mode": "auto",
+        },
+        "audio": {"muted": true, "volume": 50, "auto_mute_other_audio": true, "auto_mute_fullscreen": true},
+    })
+}
+
+/// The frame-0 poster the runtime requires for a video, made with the vendored LiteWallpaper
+/// codec path (`make_preview`: Media Foundation frame 0 → PNG, at most 1280×720).
+fn poster_for(video: &Path) -> Result<String, String> {
+    let dir = state::dir().join("posters");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stem = video
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "wallpaper".into());
+    let poster = dir.join(format!("{stem}.png"));
+    let fresh = |poster: &Path| -> bool {
+        match (poster.metadata(), video.metadata()) {
+            (Ok(p), Ok(v)) => match (p.modified(), v.modified()) {
+                (Ok(pm), Ok(vm)) => pm >= vm && p.len() > 0,
+                _ => p.len() > 0,
+            },
+            _ => false,
+        }
+    };
+    if !fresh(&poster) {
+        media_jobs::make_preview(video, &poster).map_err(|e| e.to_string())?;
+    }
+    Ok(poster.to_string_lossy().into_owned())
+}
+
 struct Studio {
     look: Look,
     settings: Settings,
@@ -176,7 +190,7 @@ struct Studio {
     videos: Vec<PathBuf>,
     selected: Option<usize>,
     fit: Fit,
-    playing: Option<state::State>,
+    playing: Option<engine::Now>,
     note: Option<String>,
 }
 
@@ -184,15 +198,10 @@ impl Studio {
     fn new(look: Look, cx: &mut Context<Self>) -> Self {
         // the status poll: state.json is written by the engine, not by this process
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(800)).await;
+            cx.background_executor().timer(Duration::from_millis(1200)).await;
+            let now = cx.background_executor().spawn(async { engine::status() }).await;
             let alive = this.update(cx, |this, cx| {
-                let now = state::read();
-                let changed = match (&this.playing, &now) {
-                    (None, None) => false,
-                    (Some(a), Some(b)) => a.pid != b.pid || a.path != b.path || a.fit != b.fit,
-                    _ => true,
-                };
-                if changed {
+                if this.playing != now {
                     this.playing = now;
                     cx.notify();
                 }
@@ -215,7 +224,7 @@ impl Studio {
             videos,
             selected,
             fit: Fit::Fill,
-            playing: state::read(),
+            playing: engine::status(),
             note: None,
         }
     }
@@ -290,57 +299,49 @@ impl Studio {
             cx.notify();
             return;
         };
-        let path = self.videos[i].to_string_lossy().into_owned();
-        let s = self.settings.clone();
-        let speed = format!("{}", s.speed);
-        let transition = s.transition_ms.to_string();
-        let r = if self.playing.is_some() {
-            // already playing: the running engine crossfades to the new video, no restart
-            spawn_engine(&[
-                "--switch",
-                &path,
-                "--fit",
-                self.fit.name(),
-                "--speed",
-                &speed,
-                "--transition-ms",
-                &transition,
-            ])
-        } else {
-            let mut args: Vec<String> = vec![
-                "--apply".into(),
-                path.clone(),
-                "--fit".into(),
-                self.fit.name().into(),
-                "--speed".into(),
-                speed.clone(),
-                "--transition-ms".into(),
-                transition.clone(),
-            ];
-            if let Some(n) = s.max_fps {
-                args.push("--max-fps".into());
-                args.push(n.to_string());
-            }
-            if !s.pause_apps.is_empty() {
-                args.push("--pause-apps".into());
-                args.push(s.pause_apps.join(","));
-            }
-            if !s.pause_fullscreen {
-                args.push("--no-pause-fullscreen".into());
-            }
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            spawn_engine(&refs)
-        };
-        self.note = r.err();
-        self.playing = state::read();
+        let video = self.videos[i].clone();
+        let path = video.to_string_lossy().into_owned();
+        let settings = engine_settings(&self.settings);
+        let fit = self.fit.name().to_string();
+        self.note = None;
         cx.notify();
+        // Poster decode and the engine call block for seconds: keep them off the UI thread.
+        cx.spawn(async move |this, cx| {
+            let (result, now) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = poster_for(&video)
+                        .and_then(|poster| engine::play(&path, &poster, &fit, &settings))
+                        .map(|_| ());
+                    (result, engine::status())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.note = result.err();
+                this.playing = now;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
-        stop_engine();
-        self.playing = state::read();
         self.note = None;
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let now = cx
+                .background_executor()
+                .spawn(async {
+                    let _ = engine::stop();
+                    engine::status()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.playing = now;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -371,14 +372,8 @@ impl Render for Studio {
         let hover = p.hover;
 
         let status_line = match &self.playing {
-            Some(p) => format!(
-                "Playing {}  ·  {}×{}  ·  fit {}",
-                file_name(&p.path),
-                p.width,
-                p.height,
-                p.fit
-            ),
-            None => "Nothing playing — the static wallpaper shows".to_string(),
+            Some(p) if p.active() => p.status_text(),
+            _ => "Nothing playing — the static wallpaper shows".to_string(),
         };
 
         v_flex()

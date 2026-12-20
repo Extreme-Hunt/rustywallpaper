@@ -30,6 +30,10 @@ name = "rustywallpaper"
 path = "src/studio.rs"
 
 [dependencies]
+# the vendored LiteWallpaper crates: the engine, and their poster/preview codec path
+litewall-core = { workspace = true }
+litewall-win = { workspace = true }
+litewall-media = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # the studio window: the same kit rustyfiles draws its own windows with
@@ -49,6 +53,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Media_MediaFoundation",

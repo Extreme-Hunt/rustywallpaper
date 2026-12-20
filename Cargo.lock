@@ -5741,6 +5741,9 @@ name = "rustywallpaper"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "litewall-core",
+ "litewall-media",
+ "litewall-win",
  "raw-window-handle",
  "rf-glass",
  "serde",

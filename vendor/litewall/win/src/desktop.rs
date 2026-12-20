@@ -770,18 +770,21 @@ impl DesktopHost {
             lpszClassName: PCWSTR(class.as_ptr()),
             ..Default::default()
         };
-        let atom = unsafe { RegisterClassW(&window_class) };
-        if std::env::var_os("RW_DEBUG").is_some() {
-            eprintln!(
-                "desktop: RegisterClassW atom={atom} last_error={}",
-                crate::error::last_error()
-            );
-        }
-        if atom == 0 && crate::error::last_error() != 1410 {
-            return Err(crate::error::win32_error(
-                "host class",
-                crate::error::last_error(),
-            ));
+        // Register the host class once per process. A second RegisterClassW for the same
+        // name fails (and its error code is unreliable here: seen as 0 and as 6, not the
+        // 1410 the old check expected), which broke every host rebuild after a wallpaper
+        // switch and dropped the runtime to the static fallback.
+        static HOST_CLASS_READY: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !HOST_CLASS_READY.load(Ordering::SeqCst) {
+            let atom = unsafe { RegisterClassW(&window_class) };
+            if atom == 0 {
+                let error = crate::error::last_error();
+                if error != 1410 {
+                    return Err(crate::error::win32_error("host class", error));
+                }
+            }
+            HOST_CLASS_READY.store(true, Ordering::SeqCst);
         }
         let window = {
             let _dpi_guard = DpiContextGuard::push(window_dpi_awareness_context(topology.host_parent));

@@ -15,7 +15,9 @@ Local changes on top of upstream 3.0.1:
 - `win/src/desktop.rs`: only a *visible* Progman counts as a shell (RustyFiles' shell
   leaves a hidden Progman behind, which upstream reports as "ambiguous shell"); a
   layered host child is refused there, so the host falls back to a plain `WS_CHILD`
-  (the flip-model swap chain works on it).
+  (the flip-model swap chain works on it); the host window class is registered once per
+  process — re-registering it on host rebuilds after a switch failed with error 0/6
+  instead of 1410 and dropped the runtime to the static fallback.
 - `win/src/mapping.rs`: when the Desktop Wallpaper COM class is missing (not registered
   under a non-Explorer shell), outputs are identified by their DisplayConfig target
   device path instead of failing with "display output mapping is not ready yet".
