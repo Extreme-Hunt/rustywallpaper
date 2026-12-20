@@ -113,8 +113,62 @@ struct Look {
     surface: u8,
 }
 
+/// The studio's own settings (`%LOCALAPPDATA%\RustyWallpaper\settings.json`), handed to the
+/// engine on Apply: LiteWallpaper's speed, transition, fps cap and pause rules.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Settings {
+    #[serde(default = "one")]
+    speed: f64,
+    #[serde(default = "half_second")]
+    transition_ms: u64,
+    #[serde(default)]
+    max_fps: Option<u32>,
+    #[serde(default)]
+    pause_apps: Vec<String>,
+    #[serde(default = "yes")]
+    pause_fullscreen: bool,
+}
+
+fn one() -> f64 {
+    1.0
+}
+fn half_second() -> u64 {
+    500
+}
+fn yes() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            speed: 1.0,
+            transition_ms: 500,
+            max_fps: None,
+            pause_apps: Vec::new(),
+            pause_fullscreen: true,
+        }
+    }
+}
+
+fn load_settings() -> Settings {
+    std::fs::read_to_string(state::dir().join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(s: &Settings) {
+    let dir = state::dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(t) = serde_json::to_string_pretty(s) {
+        let _ = std::fs::write(dir.join("settings.json"), t);
+    }
+}
+
 struct Studio {
     look: Look,
+    settings: Settings,
     p: Palette,
     glass: Glass,
     glass_started: bool,
@@ -153,6 +207,7 @@ impl Studio {
         let selected = (!videos.is_empty()).then_some(0);
         Studio {
             look,
+            settings: load_settings(),
             p: look.palette,
             glass: Glass::default(),
             glass_started: false,
@@ -236,8 +291,46 @@ impl Studio {
             return;
         };
         let path = self.videos[i].to_string_lossy().into_owned();
-        stop_engine();
-        let r = spawn_engine(&["--apply", &path, "--fit", self.fit.name()]);
+        let s = self.settings.clone();
+        let speed = format!("{}", s.speed);
+        let transition = s.transition_ms.to_string();
+        let r = if self.playing.is_some() {
+            // already playing: the running engine crossfades to the new video, no restart
+            spawn_engine(&[
+                "--switch",
+                &path,
+                "--fit",
+                self.fit.name(),
+                "--speed",
+                &speed,
+                "--transition-ms",
+                &transition,
+            ])
+        } else {
+            let mut args: Vec<String> = vec![
+                "--apply".into(),
+                path.clone(),
+                "--fit".into(),
+                self.fit.name().into(),
+                "--speed".into(),
+                speed.clone(),
+                "--transition-ms".into(),
+                transition.clone(),
+            ];
+            if let Some(n) = s.max_fps {
+                args.push("--max-fps".into());
+                args.push(n.to_string());
+            }
+            if !s.pause_apps.is_empty() {
+                args.push("--pause-apps".into());
+                args.push(s.pause_apps.join(","));
+            }
+            if !s.pause_fullscreen {
+                args.push("--no-pause-fullscreen".into());
+            }
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            spawn_engine(&refs)
+        };
         self.note = r.err();
         self.playing = state::read();
         cx.notify();
@@ -408,6 +501,117 @@ impl Render for Studio {
                                                 cx.notify();
                                             }))
                                     }))),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(div().text_sm().child("Speed"))
+                                    .child(h_flex().gap_2().children(
+                                        [(0.5f64, "0.5×"), (1.0, "1×"), (2.0, "2×")]
+                                            .into_iter()
+                                            .map(|(v, label)| {
+                                                let on = (self.settings.speed - v).abs() < 0.01;
+                                                Button::new(format!("speed-{label}"))
+                                                    .label(label)
+                                                    .when(on, |b| b.primary())
+                                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                        this.settings.speed = v;
+                                                        save_settings(&this.settings);
+                                                        cx.notify();
+                                                    }))
+                                            }),
+                                    )),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(div().text_sm().child("Crossfade"))
+                                    .child(h_flex().gap_2().children(
+                                        [(0u64, "Off"), (300, "300 ms"), (500, "500 ms"), (1000, "1 s")]
+                                            .into_iter()
+                                            .map(|(v, label)| {
+                                                let on = self.settings.transition_ms == v;
+                                                Button::new(format!("trans-{label}"))
+                                                    .label(label)
+                                                    .when(on, |b| b.primary())
+                                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                        this.settings.transition_ms = v;
+                                                        save_settings(&this.settings);
+                                                        cx.notify();
+                                                    }))
+                                            }),
+                                    )),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(div().text_sm().child("FPS cap"))
+                                    .child(h_flex().gap_2().children(
+                                        [(0u32, "Native"), (30, "30"), (60, "60"), (120, "120")]
+                                            .into_iter()
+                                            .map(|(v, label)| {
+                                                let on = self.settings.max_fps.unwrap_or(0) == v;
+                                                Button::new(format!("fps-{label}"))
+                                                    .label(label)
+                                                    .when(on, |b| b.primary())
+                                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                        this.settings.max_fps = (v > 0).then_some(v);
+                                                        save_settings(&this.settings);
+                                                        cx.notify();
+                                                    }))
+                                            }),
+                                    )),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(div().text_sm().child("Pause"))
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .flex_wrap()
+                                            .child({
+                                                let on = self.settings.pause_fullscreen;
+                                                Button::new("pause-fullscreen")
+                                                    .label("Fullscreen")
+                                                    .when(on, |b| b.primary())
+                                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                        this.settings.pause_fullscreen =
+                                                            !this.settings.pause_fullscreen;
+                                                        save_settings(&this.settings);
+                                                        cx.notify();
+                                                    }))
+                                            })
+                                            .children(["code.exe", "devenv.exe", "obs64.exe"].into_iter().map(
+                                                |app| {
+                                                    let on = self
+                                                        .settings
+                                                        .pause_apps
+                                                        .iter()
+                                                        .any(|a| a.eq_ignore_ascii_case(app));
+                                                    let label = app.trim_end_matches(".exe");
+                                                    Button::new(format!("pause-{app}"))
+                                                        .label(label)
+                                                        .when(on, |b| b.primary())
+                                                        .on_click(cx.listener(
+                                                            move |this, _: &ClickEvent, _, cx| {
+                                                                let apps = &mut this.settings.pause_apps;
+                                                                match apps
+                                                                    .iter()
+                                                                    .position(|a| a.eq_ignore_ascii_case(app))
+                                                                {
+                                                                    Some(i) => {
+                                                                        apps.remove(i);
+                                                                    }
+                                                                    None => apps.push(app.to_string()),
+                                                                }
+                                                                save_settings(&this.settings);
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                },
+                                            )),
+                                    ),
                             )
                             .child(
                                 h_flex()

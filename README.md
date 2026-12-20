@@ -74,6 +74,14 @@ Run `rustywallpaper.exe` (beside the engine). It reads rustyfiles' own
 - `hg_frost`, `hg_tint`, `hg_refraction`, `hg_saturation`, `hg_freeze_behind` go to
   `rf_glass::set_look` as rustyfiles sends them.
 
+Studio settings (`%LOCALAPPDATA%\RustyWallpaper\settings.json`): **Speed** 0.5× / 1× / 2×,
+**Crossfade** Off / 300 ms / 500 ms / 1 s, **FPS cap** Native / 30 / 60 / 120, **Pause**
+fullscreen + `code` / `devenv` / `obs64`. Apply hands them to the engine (`--speed`,
+`--transition-ms`, `--max-fps`, `--pause-apps`, `--no-pause-fullscreen`); while a wallpaper is
+playing, Apply is a `--switch` so the engine crossfades instead of restarting (speed and
+crossfade changes take effect on the next Apply; fps cap and pause rules are read when the
+engine starts).
+
 ## Build
 
 ```
