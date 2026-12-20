@@ -1,6 +1,9 @@
-//! Preferences page: a flow column of cards (no `ctl()` rects).
-//! Every click writes `settings.json` at once; the footer Apply sends them
-//! to the engine. The body scrolls as one pane (scroll contract: view-owned
+//! Preferences page, in the shape of LiteWallpaper's dashboard:
+//! Behavior & Startup (preset, startup task, pause rules), Smart
+//! Automation (hotkeys, day/night), Desktop visibility (hide any surface),
+//! and a Links card (creator profiles + wallpaper sources). Every click
+//! writes `settings.json` at once; the footer Apply sends them to the
+//! engine. The body scrolls as one pane (scroll contract: view-owned
 //! handle + sibling overlay scrollbar, see `Studio::preferences_scroll`).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -13,7 +16,7 @@ use gpui_kit::*;
 
 use crate::engine;
 use crate::palette::Palette;
-use crate::state::{load_settings, save_settings, Settings};
+use crate::state::{automation_summary, load_settings, save_settings, Settings};
 use crate::{glyph, Studio};
 
 impl Studio {
@@ -136,7 +139,62 @@ impl Studio {
             .into_any_element()
     }
 
-    pub(crate) fn render_preferences(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// A bordered card: bold title, muted description, then controls.
+    pub(crate) fn pref_card(p: &Palette, title: &str, desc: &str, body: Vec<AnyElement>) -> AnyElement {
+        let mut kids: Vec<AnyElement> = vec![
+            div()
+                .text_base()
+                .text_color(p.text)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title.to_string())
+                .into_any_element(),
+        ];
+        if !desc.is_empty() {
+            kids.push(
+                div()
+                    .text_xs()
+                    .text_color(p.text_secondary)
+                    .child(desc.to_string())
+                    .into_any_element(),
+            );
+        }
+        kids.extend(body);
+        v_flex()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.content_bg)
+            .children(kids)
+            .into_any_element()
+    }
+
+    /// One caption + control pair inside a card (label over control).
+    pub(crate) fn pref_card_row(p: &Palette, caption: &str, control: AnyElement) -> AnyElement {
+        v_flex()
+            .w_full()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.text_secondary)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(caption.to_string()),
+            )
+            .child(control)
+            .into_any_element()
+    }
+
+    /// Opens a URL in the default browser (best effort; never blocks).
+    pub(crate) fn open_url(url: &str) {
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn();
+    }
+
+    pub(crate) fn render_preferences(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let fg = p.text;
         let muted = p.text_secondary;
@@ -324,8 +382,40 @@ impl Studio {
             );
         }
 
+        // Desktop visibility: each switch hides one whole surface via
+        // apply_desktop_visibility (engine documents, sent live).
+        let mut vis_rows: Vec<AnyElement> = Vec::new();
+        for (id, label, on) in [
+            ("pref-vis-taskbar", "Taskbar styling", self.settings.show_taskbar),
+            ("pref-vis-widgets", "Desktop widgets", self.settings.show_widgets),
+            ("pref-vis-startmenu", "Start Menu styling", self.settings.show_start_menu),
+            ("pref-vis-radial", "Radial wheel", self.settings.show_radial),
+            ("pref-vis-hud", "Taskbar HUD stats", self.settings.show_hud),
+        ] {
+            let label = label.to_string();
+            vis_rows.push(Self::pref_button(
+                &p,
+                id,
+                format!("{}: {}", label, if on { "On" } else { "Off" }),
+                on,
+                cx,
+                move |this, cx| {
+                    match id {
+                        "pref-vis-taskbar" => this.settings.show_taskbar = !this.settings.show_taskbar,
+                        "pref-vis-widgets" => this.settings.show_widgets = !this.settings.show_widgets,
+                        "pref-vis-startmenu" => this.settings.show_start_menu = !this.settings.show_start_menu,
+                        "pref-vis-radial" => this.settings.show_radial = !this.settings.show_radial,
+                        _ => this.settings.show_hud = !this.settings.show_hud,
+                    }
+                    save_settings(&this.settings);
+                    this.apply_desktop_visibility(cx);
+                    cx.notify();
+                },
+            ));
+        }
+
         let summary = format!(
-            "Transition: {} ({} ms)\nPause fullscreen: {} · Focus: {} · Covered: {} · Power: {} · Adaptive: {}\nPause apps: {}\nSpeed: {:.2}× · FPS cap: {}\nHotkeys: {} · Auto-switch: {}\nAudio: muted {} · volume {}%",
+            "Transition: {} ({} ms)\nPause fullscreen: {} - Focus: {} - Covered: {} - Power: {} - Adaptive: {}\nPause apps: {}\nSpeed: {:.2}x - FPS cap: {}\nHotkeys: {} - Auto-switch: {}\nAudio: muted {} - volume {}%",
             self.settings.transition,
             self.settings.transition_ms,
             if self.settings.pause_fullscreen { "on" } else { "off" },
@@ -348,6 +438,31 @@ impl Studio {
             if self.settings.audio_muted { "on" } else { "off" },
             self.settings.audio_volume,
         );
+
+        if self.startup_known.is_none() {
+            cx.spawn(async move |this, cx| {
+                let got = cx
+                    .background_executor()
+                    .spawn(async { engine::query_startup().ok() })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(v) = got {
+                        this.startup_known =
+                            Some(v.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false));
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        // Startup row state: known flips after the engine answers; unknown
+        // shows the stored setting so the page never blanks on it.
+        let startup_on = self.startup_known.unwrap_or(self.settings.start_with_windows);
+        let startup_note = match self.startup_known {
+            Some(true) => "Registered — the engine starts with Windows.",
+            Some(false) => "Not registered.",
+            None => "Asking the engine…",
+        };
 
         let heading = |text: &str| {
             div()
@@ -376,6 +491,26 @@ impl Studio {
                             .px_4()
                             .py_3()
                             .gap_3()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .children([
+                                        Self::pref_button(&p, "pref-tab-behavior", "Behavior & Startup".into(), self.preferences_tab == 0, cx, |this, cx| {
+                                            this.preferences_tab = 0;
+                                            cx.notify();
+                                        }).into_any_element(),
+                                        Self::pref_button(&p, "pref-tab-automation", "Smart Automation".into(), self.preferences_tab == 1, cx, |this, cx| {
+                                            this.preferences_tab = 1;
+                                            cx.notify();
+                                        }).into_any_element(),
+                                        Self::pref_button(&p, "pref-tab-links", "Links".into(), self.preferences_tab == 2, cx, |this, cx| {
+                                            this.preferences_tab = 2;
+                                            cx.notify();
+                                        }).into_any_element(),
+                                    ])
+                                    .into_any_element(),
+                            )
                             .child(heading("Behavior"))
                             .child(Self::pref_row(&p, "TRANSITION TYPE", transition_row))
                             .child(Self::pref_row(&p, "FULLSCREEN", fullscreen_row))
@@ -388,6 +523,33 @@ impl Studio {
                                 h_flex()
                                     .w_full()
                                     .gap_1()
+                                    .child(Self::pref_button(
+                                        &p,
+                                        "pref-startup",
+                                        format!("Start with Windows: {}", if startup_on { "On" } else { "Off" }),
+                                        startup_on,
+                                        cx,
+                                        |this, cx| {
+                                            let next = !this
+                                                .startup_known
+                                                .unwrap_or(this.settings.start_with_windows);
+                                            this.settings.start_with_windows = next;
+                                            this.startup_known = Some(next);
+                                            save_settings(&this.settings);
+                                            cx.spawn(async move |this, cx| {
+                                                let _ = cx
+                                                    .background_executor()
+                                                    .spawn(async move { engine::set_startup(next) })
+                                                    .await;
+                                                let _ = this.update(cx, |this, cx| {
+                                                    this.playing = engine::status();
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                            cx.notify();
+                                        },
+                                    ))
                                     .child(
                                         Button::new("pref-reset")
                                             .label("Reset defaults")
@@ -543,6 +705,61 @@ impl Studio {
                                         },
                                     ))
                                     .into_any_element(),
+                            ))
+                            .child(Self::pref_card(
+                                &p,
+                                "Smart Automation",
+                                "Hotkeys and day/night switching, in one place.",
+                                vec![
+                                    Self::pref_card_row(&p, "STATUS", div().text_xs().text_color(muted).child(format!(
+                                        "{}\n{}",
+                                        automation_summary(&self.settings),
+                                        startup_note
+                                    )).into_any_element()),
+                                ],
+                            ))
+                            .child(Self::pref_card(
+                                &p,
+                                "Desktop visibility",
+                                "Hide any surface from the desktop. Takes effect at once.",
+                                vis_rows,
+                            ))
+                            .child(Self::pref_card(
+                                &p,
+                                "Creator Links",
+                                "LiteWallpaper's profiles and wallpaper sources.",
+                                {
+                                    let mut rows: Vec<AnyElement> = Vec::new();
+                                    for link in crate::social_links::SocialLinks::all {
+                                        let url = link.url.to_string();
+                                        rows.push(Self::pref_button(
+                                            &p,
+                                            format!("pref-link-{}", link.name),
+                                            format!("{} · {}", link.name, link.subtitle),
+                                            false,
+                                            cx,
+                                            move |this, cx| {
+                                                Self::open_url(&url);
+                                                cx.notify();
+                                            },
+                                        ));
+                                    }
+                                    for src in crate::social_links::WallpaperSources::all {
+                                        let url = src.url.to_string();
+                                        rows.push(Self::pref_button(
+                                            &p,
+                                            format!("pref-src-{}", src.name),
+                                            format!("Get wallpapers · {}", src.name),
+                                            false,
+                                            cx,
+                                            move |this, cx| {
+                                                Self::open_url(&url);
+                                                cx.notify();
+                                            },
+                                        ));
+                                    }
+                                    rows
+                                },
                             ))
                             .child(heading("Engine settings"))
                             .child(

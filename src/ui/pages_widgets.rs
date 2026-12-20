@@ -1,7 +1,9 @@
-//! Widgets page: master toggle/lock, the engine's 31-widget catalog (add),
-//! active instances (show/hide/lock/remove/select), and the selected
-//! instance's surface/accent/text/param/scale/opacity. Flow layout; every
-//! edit sends the whole `WidgetsSettings` document. `sc` is only consulted
+//! Widgets page: layout picker (General / per-wallpaper), master
+//! toggle/lock, the engine's 31-widget catalog (add), active instances
+//! (show/hide/lock/remove/select), and the selected instance's
+//! surface/accent/text/param/scale/opacity. Flow layout; every edit saves
+//! the edited layout's profile and sends the whole `WidgetsSettings`
+//! document only when that layout is the live one. `sc` is only consulted
 //! for the right pane's width.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -16,7 +18,7 @@ use crate::engine;
 use crate::layout;
 use crate::palette::Palette;
 use crate::state;
-use crate::{glyph, Studio};
+use crate::{canon_wallpaper_key, glyph, Studio, WidgetLayoutKey};
 
 /// Renders a widget preview PNG for `key` (catalog slug or instance uid),
 /// using the engine's own preview renderer — the same code the desktop
@@ -29,6 +31,45 @@ fn widget_preview_png(key: &str, entry: &litewall_core::widgets::WidgetCatalogEn
     let path = dir.join(format!("{key}.png"));
     litewall_win::imaging::save_png_from_bgra(&still.pixels, still.width, still.height, &path, 480, 480).ok()?;
     Some(path)
+}
+
+/// The widget's native render size in px at its chosen scale — the big
+/// preview must show the widget at print size, not thumbnailed down.
+pub(crate) fn widget_native_px(
+    entry: &litewall_core::widgets::WidgetCatalogEntry,
+    inst: &litewall_core::widgets::WidgetInstance,
+) -> (u32, u32) {
+    let (w, h) = inst.scaled_size();
+    let _ = entry;
+    (u32::from(w), u32::from(h))
+}
+
+/// Hi-res still for the big Preview tab: renders at native size with no
+/// downscale cap, keeping the premultiplied BGRA so text stays crisp.
+/// Falls back to a capped-downscale save when the native canvas fails.
+pub(crate) fn widget_preview_png_hires(
+    key: &str,
+    entry: &litewall_core::widgets::WidgetCatalogEntry,
+    inst: Option<&litewall_core::widgets::WidgetInstance>,
+) -> Option<std::path::PathBuf> {
+    let dir = state::dir().join("widget-previews");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{key}-hires.png"));
+    if let Some(still) = litewall_win::widgets::render_widget_preview_still(entry, inst) {
+        if litewall_win::imaging::save_png_from_bgra(
+            &still.pixels,
+            still.width,
+            still.height,
+            &path,
+            4096,
+            4096,
+        )
+        .is_ok()
+        {
+            return Some(path);
+        }
+    }
+    widget_preview_png(&format!("{key}-hires"), entry, inst)
 }
 
 /// Preview PNG for a catalog entry (cached in `widget_previews` after
@@ -111,6 +152,134 @@ impl Studio {
         // ---- left column: master, catalog, active ----
         let mut left_kids: Vec<AnyElement> = Vec::new();
         left_kids.push(Self::wgt_heading(&p, "Desktop widgets"));
+        {
+            let mut tab_row: Vec<AnyElement> = Vec::new();
+            for (id, label) in [(0, "Widgets"), (1, "Preview")] {
+                let on = self.widgets_tab == id;
+                tab_row.push(Self::wgt_button(&p, format!("wgt-tab-{id}"), label.into(), on, cx, move |this, cx| {
+                    this.widgets_tab = id;
+                    cx.notify();
+                }));
+            }
+            left_kids.push(h_flex().w_full().gap_1().children(tab_row).into_any_element());
+        }
+        // Layout picker: General (every wallpaper) or a per-wallpaper
+        // layout. Picking a by-hand layout stops auto-following the
+        // playing wallpaper until "Follow playing" is clicked.
+        {
+            let playing_path = self.playing.as_ref().map(|n| n.path.clone()).unwrap_or_default();
+            let live = self.live_layout_key(&playing_path);
+            let edit_label = match &self.widget_edit {
+                WidgetLayoutKey::General => "Layout: General".to_string(),
+                WidgetLayoutKey::Wallpaper(k) => {
+                    let name = std::path::Path::new(k)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| k.clone());
+                    format!("Layout: {name}")
+                }
+            };
+            let is_live = self.widget_edit == live;
+            left_kids.push(
+                div()
+                    .text_sm()
+                    .text_color(p.text)
+                    .child(format!(
+                        "{}{}",
+                        edit_label,
+                        if is_live { " · live" } else { " · not live" }
+                    ))
+                    .into_any_element(),
+            );
+            if !playing_path.is_empty() {
+                let key = canon_wallpaper_key(&playing_path);
+                let playing_path_for_layout = playing_path.clone();
+                let has_specific = self.widget_profiles.wallpapers.contains_key(&key);
+                let pname = std::path::Path::new(&playing_path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| playing_path.clone());
+                let mut layout_row: Vec<AnyElement> = Vec::new();
+                let on_general = self.widget_edit == WidgetLayoutKey::General;
+                let on_specific = self.widget_edit == WidgetLayoutKey::Wallpaper(key.clone());
+                layout_row.push(Self::wgt_button(
+                    &p,
+                    "wgt-layout-general",
+                    "General".into(),
+                    on_general,
+                    cx,
+                    |this, cx| {
+                        this.widget_switch_edit(WidgetLayoutKey::General, true, cx);
+                    },
+                ));
+                layout_row.push(Self::wgt_button(
+                    &p,
+                    "wgt-layout-playing",
+                    if has_specific {
+                        format!("{pname}")
+                    } else {
+                        format!("+ New for {pname}")
+                    },
+                    on_specific,
+                    cx,
+                    move |this, cx| {
+                        let key = canon_wallpaper_key(&playing_path_for_layout);
+                        let doc = if let Some(d) = this.widget_profiles.wallpapers.get(&key) {
+                            d.clone()
+                        } else {
+                            let g = this.widget_profiles.general.clone();
+                            this.widget_profiles.wallpapers.insert(key.clone(), g.clone());
+                            g
+                        };
+                        this.widget_switch_edit(WidgetLayoutKey::Wallpaper(key), true, cx);
+                        let _ = doc;
+                    },
+                ));
+                if self.widget_edit_manual {
+                    layout_row.push(Self::wgt_button(
+                        &p,
+                        "wgt-layout-follow",
+                        "Follow playing".into(),
+                        false,
+                        cx,
+                        |this, cx| {
+                            this.widget_edit_manual = false;
+                            let path = this
+                                .playing
+                                .as_ref()
+                                .map(|n| n.path.clone())
+                                .unwrap_or_default();
+                            let live = this.live_layout_key(&path);
+                            this.widget_switch_edit(live, false, cx);
+                        },
+                    ));
+                }
+                left_kids.push(
+                    h_flex().w_full().gap_1().children(layout_row).into_any_element(),
+                );
+                if matches!(self.widget_edit, WidgetLayoutKey::General) && has_specific {
+                    left_kids.push(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!(
+                                "{pname} has its own layout — General edits do not affect it."
+                            ))
+                            .into_any_element(),
+                    );
+                }
+                if matches!(self.widget_edit, WidgetLayoutKey::Wallpaper(_)) && !is_live {
+                    left_kids.push(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Saved to this wallpaper's layout; it goes live when that wallpaper plays.")
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+
         left_kids.push(
             Self::wgt_button(
                 &p,
@@ -120,7 +289,7 @@ impl Studio {
                 cx,
                 |this, cx| {
                     if let Some(c) = this.widgets_cfg.as_mut() { c.enabled = !c.enabled; }
-                    this.send_tool_config("widgets-config", cx);
+                    this.send_widgets_config(cx);
                     cx.notify();
                 },
             ),
@@ -134,7 +303,7 @@ impl Studio {
                 cx,
                 |this, cx| {
                     if let Some(c) = this.widgets_cfg.as_mut() { c.global_locked = !c.global_locked; }
-                    this.send_tool_config("widgets-config", cx);
+                    this.send_widgets_config(cx);
                     cx.notify();
                 },
             ),
@@ -233,7 +402,7 @@ impl Studio {
                                 y,
                             ));
                         }
-                        this.send_tool_config("widgets-config", cx);
+                        this.send_widgets_config(cx);
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -255,7 +424,7 @@ impl Studio {
                             }
                         }
                     }
-                    this.send_tool_config("widgets-config", cx);
+                    this.send_widgets_config(cx);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -323,7 +492,7 @@ impl Studio {
                                         inst.enabled = !inst.enabled;
                                     }
                                 }
-                                this.send_tool_config("widgets-config", cx);
+                                this.send_widgets_config(cx);
                                 cx.notify();
                             })),
                     )
@@ -345,7 +514,7 @@ impl Studio {
                                         inst.locked = !inst.locked;
                                     }
                                 }
-                                this.send_tool_config("widgets-config", cx);
+                                this.send_widgets_config(cx);
                                 cx.notify();
                             })),
                     )
@@ -368,7 +537,7 @@ impl Studio {
                                 if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
                                     this.widget_sel = None;
                                 }
-                                this.send_tool_config("widgets-config", cx);
+                                this.send_widgets_config(cx);
                                 cx.notify();
                             })),
                     )
@@ -428,7 +597,7 @@ impl Studio {
                             if let Some(c) = this.widgets_cfg.as_mut() {
                                 for w in &mut c.widgets { w.enabled = true; }
                             }
-                            this.send_tool_config("widgets-config", cx);
+                            this.send_widgets_config(cx);
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -438,7 +607,7 @@ impl Studio {
                             if let Some(c) = this.widgets_cfg.as_mut() {
                                 for w in &mut c.widgets { w.enabled = false; }
                             }
-                            this.send_tool_config("widgets-config", cx);
+                            this.send_widgets_config(cx);
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -447,13 +616,132 @@ impl Studio {
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let Some(c) = this.widgets_cfg.as_mut() { c.widgets.clear(); }
                             this.widget_sel = None;
-                            this.send_tool_config("widgets-config", cx);
+                            this.send_widgets_config(cx);
                             cx.notify();
                         }))
                         .into_any_element(),
                 ])
                 .into_any_element(),
         );
+
+        // ---- Preview tab: the selected widget big, at native size ----
+        let preview_pane = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .min_h_0()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(border)
+            .bg(p.content_bg)
+            .child({
+                let sel_inst = self
+                    .widget_sel
+                    .clone()
+                    .and_then(|uid| cfg.widgets.iter().find(|w| w.uid == uid).cloned());
+                let mut pk: Vec<AnyElement> = Vec::new();
+                match &sel_inst {
+                    None => {
+                        pk.push(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child("No widget selected — pick one in the Active list, then its preview shows here at full size.")
+                                .into_any_element(),
+                        );
+                    }
+                    Some(w) => {
+                        let entry = litewall_core::widgets::find_catalog(&w.kind);
+                        let stamp = format!(
+                            "prev|{}|{}|{}|{}|{}|{}|{}",
+                            w.uid, w.surface, w.accent_rgb, w.text_mode, w.scale_pct, w.opacity_pct, w.param
+                        );
+                        let hires_path = if self.widget_preview_stamp != stamp {
+                            let rendered = entry.and_then(|e| {
+                                widget_preview_png_hires(&format!("sel-{}", w.uid), e, Some(w))
+                            });
+                            if let Some(pp) = &rendered {
+                                self.widget_previews.insert(w.uid.clone(), pp.clone());
+                            }
+                            self.widget_preview_stamp = stamp.clone();
+                            rendered
+                        } else {
+                            self.widget_preview_stamp = stamp;
+                            self.widget_previews.get(&w.uid).cloned()
+                        };
+                        let (nw, nh) = entry
+                            .map(|e| widget_native_px(e, w))
+                            .unwrap_or((240, 120));
+                        pk.push(
+                            div()
+                                .text_sm()
+                                .text_color(p.text)
+                                .child(format!(
+                                    "{} · {} · native {}x{} px",
+                                    litewall_core::widgets::find_catalog(&w.kind)
+                                        .map(|e| e.name.to_string())
+                                        .unwrap_or_else(|| w.kind.clone()),
+                                    w.uid,
+                                    nw,
+                                    nh
+                                ))
+                                .into_any_element(),
+                        );
+                        if let Some(path) = hires_path {
+                            pk.push(
+                                div()
+                                    .w_full()
+                                    .rounded(px(8.))
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(p.tile_bg)
+                                    .child(img(path).w_auto().h_auto())
+                                    .into_any_element(),
+                            );
+                        } else {
+                            pk.push(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child("Preview render unavailable for this widget.")
+                                    .into_any_element(),
+                            );
+                        }
+                        // A delete here too: the row trash is 28px and easy
+                        // to miss when the list is scrolled away.
+                        let uid_del = w.uid.clone();
+                        pk.push(
+                            Button::new("wgt-delete")
+                                .label("Delete this widget")
+                                .w_full()
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if let Some(c) = this.widgets_cfg.as_mut() {
+                                        c.widgets.retain(|x| x.uid != uid_del);
+                                    }
+                                    if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
+                                        this.widget_sel = None;
+                                    }
+                                    this.send_widgets_config(cx);
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                }
+                v_flex()
+                    .id("widget-preview-body")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.widgets_scroll)
+                    .px_4()
+                    .py_3()
+                    .gap_2()
+                    .children(pk)
+                    .into_any_element()
+            })
+            .into_any_element();
 
         let left_pane = div()
             .relative()
@@ -489,13 +777,13 @@ impl Studio {
             .as_ref()
             .and_then(|uid| cfg.widgets.iter().find(|w| &w.uid == uid).cloned());
         let mut rk: Vec<AnyElement> = Vec::new();
-        rk.push(Self::wgt_heading(&p, "Selected widget"));
+        rk.push(Self::wgt_heading(&p, "Widget editor"));
         match &sel_inst {
             None => rk.push(
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Click an active widget to edit it here.")
+                    .child("Click an active widget to edit it here. The Preview tab shows it big.")
                     .into_any_element(),
             ),
             Some(w) => {
@@ -650,7 +938,7 @@ impl Studio {
                                 }
                             }
                         }
-                        this.send_tool_config("widgets-config", cx);
+                        this.send_widgets_config(cx);
                         cx.notify();
                     },
                 ));
@@ -695,7 +983,7 @@ impl Studio {
                                         inst.surface = id_s.clone();
                                     }
                                 }
-                                this.send_tool_config("widgets-config", cx);
+                                this.send_widgets_config(cx);
                                 cx.notify();
                             }))
                             .into_any_element(),
@@ -732,7 +1020,7 @@ impl Studio {
                                         inst.accent_rgb = rgb;
                                     }
                                 }
-                                this.send_tool_config("widgets-config", cx);
+                                this.send_widgets_config(cx);
                                 cx.notify();
                             }))
                             .into_any_element(),
@@ -768,7 +1056,7 @@ impl Studio {
                                         inst.text_mode = id.to_string();
                                     }
                                 }
-                                this.send_tool_config("widgets-config", cx);
+                                this.send_widgets_config(cx);
                                 cx.notify();
                             }))
                             .into_any_element(),
@@ -828,7 +1116,7 @@ impl Studio {
                                         }
                                     }
                                 }
-                                this.send_tool_config("widgets-config", cx);
+                                this.send_widgets_config(cx);
                                 cx.notify();
                             }))
                             .into_any_element(),
@@ -894,9 +1182,7 @@ impl Studio {
                 .label("Restore (widgets off)")
                 .w_full()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.send_tool_config("widgets-restore", cx);
-                    if let Some(c) = this.widgets_cfg.as_mut() { c.enabled = false; }
-                    cx.notify();
+                    this.send_widgets_restore(cx);
                 }))
                 .into_any_element(),
         );
@@ -933,7 +1219,11 @@ impl Studio {
             .w_full()
             .h_full()
             .gap(px(12.))
-            .child(left_pane)
+            .child(if self.widgets_tab == 1 {
+                preview_pane
+            } else {
+                left_pane
+            })
             .child(right_pane)
             .into_any_element()
     }

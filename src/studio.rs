@@ -230,8 +230,36 @@ pub(crate) struct Studio {
     pub(crate) radial_args_state: Entity<InputState>,
     pub(crate) radial_sel: Option<usize>,
     _radial_field_subs: Vec<Subscription>,
-    /// Widgets page: the engine's WidgetsSettings (edited in memory, sent whole).
+    /// Widgets page: the engine's WidgetsSettings for the layout being
+    /// edited (edited in memory, sent whole when that layout is live).
     pub(crate) widgets_cfg: Option<litewall_core::widgets::WidgetsSettings>,
+    /// Studio-owned widget layouts: one General document plus optional
+    /// per-wallpaper documents (`widget-profiles.json`). The engine's
+    /// `widgets.json` stays its live document; these are the switch source.
+    pub(crate) widget_profiles: WidgetProfiles,
+    /// Which layout `widgets_cfg` currently edits.
+    pub(crate) widget_edit: WidgetLayoutKey,
+    /// Last widgets document known to match the engine's `widgets.json`
+    /// (what we sent, or adopted). A differing file means an engine-side
+    /// change (desktop drag) to adopt into the active layout.
+    pub(crate) last_engine_doc: Option<litewall_core::widgets::WidgetsSettings>,
+    /// Next adoption poll only re-baselines (set right after a wallpaper
+    /// switch / apply, while the engine may still hold the old document).
+    pub(crate) widget_baseline_pending: bool,
+    /// Adopted (old x, old y, new x, new y) awaiting the render-time input
+    /// sync; set_value needs a Window, which the poll loop does not have.
+    pub(crate) widget_field_sync: Option<(i32, i32, i32, i32)>,
+    /// Widgets page tabs: 0 catalog/active list, 1 preview (big) + editor.
+    pub(crate) widgets_tab: i32,
+    /// Preferences page tabs: 0 behavior, 1 automation, 2 links.
+    pub(crate) preferences_tab: i32,
+    /// Startup-task state as last answered by the engine (`None` = unknown).
+    pub(crate) startup_known: Option<bool>,
+    /// The user picked a layout by hand this session (the editor no
+    /// longer auto-follows the playing wallpaper's layout).
+    pub(crate) widget_edit_manual: bool,
+    /// Playing path seen by the last widget poll (change = re-resolve).
+    pub(crate) widget_prev_playing_path: String,
     /// Widgets sliders: selected instance scale (70..180) + opacity (0..100).
     pub(crate) widget_scale_slider: Entity<SliderState>,
     pub(crate) widget_opacity_slider: Entity<SliderState>,
@@ -256,6 +284,95 @@ pub(crate) fn load_tool_json<T: Default>(
         return T::default();
     };
     parse(&json).unwrap_or_default()
+}
+
+/// Which widget layout is being edited / is live: the single General
+/// layout, or the layout belonging to one wallpaper (canonical path key).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum WidgetLayoutKey {
+    General,
+    Wallpaper(String),
+}
+
+/// All widget layouts: General plus per-wallpaper documents, keyed by
+/// canonical wallpaper path (`canon_wallpaper_key`).
+#[derive(Clone, Default)]
+pub(crate) struct WidgetProfiles {
+    pub general: litewall_core::widgets::WidgetsSettings,
+    pub wallpapers: std::collections::BTreeMap<String, litewall_core::widgets::WidgetsSettings>,
+}
+
+/// Canonical key for a wallpaper path: `\\?\` stripped, backslashes,
+/// lowercased, so the studio, the selector and the engine's status path
+/// all key the same layout.
+pub(crate) fn canon_wallpaper_key(path: &str) -> String {
+    let p = Path::new(path);
+    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = c.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    s.replace('/', "\\").to_ascii_lowercase()
+}
+
+/// Parses a `widget-profiles.json` document (`general` + `wallpapers` map).
+pub(crate) fn parse_widget_profiles(doc: &litewall_core::Json) -> WidgetProfiles {
+    let mut out = WidgetProfiles::default();
+    if let Some(g) = doc.get("general") {
+        if let Ok(s) = litewall_core::widgets::WidgetsSettings::parse(g) {
+            out.general = s;
+        }
+    }
+    if let Some(wm) = doc.get("wallpapers").and_then(|w| w.as_object()) {
+        for (k, v) in wm {
+            if let Ok(s) = litewall_core::widgets::WidgetsSettings::parse(v) {
+                out.wallpapers.insert(k.clone(), s);
+            }
+        }
+    }
+    out
+}
+
+/// Loads the studio's widget layouts; first run migrates the engine's
+/// current `widgets.json` into General so nothing already placed is lost.
+pub(crate) fn load_widget_profiles() -> WidgetProfiles {
+    let migrate = || {
+        load_tool_json(
+            "widgets.json",
+            litewall_core::widgets::WidgetsSettings::parse,
+        )
+    };
+    let path = state::dir().join("widget-profiles.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return WidgetProfiles {
+            general: migrate(),
+            wallpapers: Default::default(),
+        };
+    };
+    let Ok(doc) = litewall_core::Json::parse(&text) else {
+        return WidgetProfiles {
+            general: migrate(),
+            wallpapers: Default::default(),
+        };
+    };
+    let mut out = parse_widget_profiles(&doc);
+    if doc.get("general").is_none() {
+        out.general = migrate();
+    }
+    out
+}
+
+/// Persists all layouts (the studio's source for switching).
+pub(crate) fn save_widget_profiles(p: &WidgetProfiles) {
+    let mut doc = litewall_core::Json::object();
+    doc.set("schema", 1);
+    doc.set("general", p.general.json());
+    let mut wm = litewall_core::Json::object();
+    for (k, v) in &p.wallpapers {
+        wm.set(k.clone(), v.json());
+    }
+    doc.set("wallpapers", wm);
+    let dir = state::dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("widget-profiles.json"), doc.dump());
 }
 
 /// Inspector drawer popup: a borderless little window on the studio window's monitor
@@ -365,8 +482,8 @@ impl Studio {
             "radial-wheel.json",
             litewall_core::radial::RadialSettings::parse,
         );
-        let widgets_cfg: litewall_core::widgets::WidgetsSettings =
-            load_tool_json("widgets.json", litewall_core::widgets::WidgetsSettings::parse);
+        let widget_profiles = load_widget_profiles();
+        let widgets_cfg = widget_profiles.general.clone();
         let hud_cfg: litewall_core::taskbar_hud::TaskbarHudSettings =
             load_tool_json("taskbar-hud.json", litewall_core::taskbar_hud::TaskbarHudSettings::parse);
         let tb_opacity_slider = cx.new(|_| {
@@ -497,13 +614,13 @@ impl Studio {
                         let typed = input.read(cx).value().trim().to_string();
                         if let Ok(v) = typed.parse::<i32>() {
                             if let (Some(uid), Some(cfg)) =
-                                (this.widget_sel.clone(), this.widgets_cfg.as_mut())
+                                (this.widget_sel.clone(), this.widget_cfg_mut())
                             {
                                 if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
                                     if i == 0 { w.x = v; } else { w.y = v; }
                                 }
                             }
-                            this.send_tool_config("widgets-config", cx);
+                            this.send_widgets_config(cx);
                         }
                         cx.notify();
                     }
@@ -519,11 +636,12 @@ impl Studio {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     let typed = input.read(cx).value().trim().to_string();
                     let sel = this.widget_sel.clone();
-                    if let (Some(uid), Some(cfg)) = (sel, this.widgets_cfg.as_mut()) {
+                    if let (Some(uid), Some(cfg)) = (sel, this.widget_cfg_mut()) {
                         if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
                             w.param = typed;
                         }
                     }
+                    this.send_widgets_config(cx);
                     cx.notify();
                 }
             },
@@ -549,6 +667,7 @@ impl Studio {
                         this.playing = now;
                         cx.notify();
                     }
+                    this.widget_on_poll(cx);
                     if changed {
                         this.refresh(cx);
                     }
@@ -747,7 +866,7 @@ impl Studio {
                     }
                     &SliderEvent::Release(SliderValue::Single(v)) => {
                         apply(this, v);
-                        this.send_tool_config("widgets-config", cx);
+                        this.send_widgets_config(cx);
                         cx.notify();
                     }
                     _ => {}
@@ -756,14 +875,14 @@ impl Studio {
             }};
         }
         widget_slider!(widget_scale_slider, |this: &mut Self, v: f32| {
-            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widgets_cfg.as_mut()) {
+            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
                 if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
                     w.scale_pct = v.round().clamp(70.0, 180.0) as u16;
                 }
             }
         });
         widget_slider!(widget_opacity_slider, |this: &mut Self, v: f32| {
-            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widgets_cfg.as_mut()) {
+            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
                 if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
                     w.opacity_pct = v.round().clamp(0.0, 100.0) as u8;
                 }
@@ -858,6 +977,16 @@ impl Studio {
             radial_sel: radial_has_items.then_some(0),
             _radial_field_subs: radial_field_subs,
             widgets_cfg: Some(widgets_cfg),
+            widget_profiles,
+            widget_edit: WidgetLayoutKey::General,
+            last_engine_doc: None,
+            widget_baseline_pending: false,
+            widget_field_sync: None,
+            widgets_tab: 0,
+            preferences_tab: 0,
+            startup_known: None,
+            widget_edit_manual: false,
+            widget_prev_playing_path: String::new(),
             widget_scale_slider,
             widget_opacity_slider,
             widget_sel: None,
@@ -887,6 +1016,9 @@ impl Studio {
                 .radial_cfg
                 .as_ref()
                 .and_then(|c| serde_json::from_str(&c.json().dump()).ok()),
+            // Real sends go through send_widgets_config (which knows
+            // whether the edited layout is the live one); this arm only
+            // snapshots the edited document for the restore path below.
             "widgets-config" => self
                 .widgets_cfg
                 .as_ref()
@@ -905,6 +1037,316 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    // ---- widget layouts (General + per-wallpaper) ----
+
+    /// The layout that must be live for the currently playing wallpaper:
+    /// its specific one if it exists, otherwise General.
+    fn live_layout_key(&self, playing_path: &str) -> WidgetLayoutKey {
+        if playing_path.is_empty() {
+            return WidgetLayoutKey::General;
+        }
+        let key = canon_wallpaper_key(playing_path);
+        if self.widget_profiles.wallpapers.contains_key(&key) {
+            WidgetLayoutKey::Wallpaper(key)
+        } else {
+            WidgetLayoutKey::General
+        }
+    }
+
+    /// Mutable access to the layout being edited, re-pointing the cached
+    /// `widgets_cfg` at the same document so existing edit sites keep working.
+    /// Mutable access to the layout being edited (the working copy;
+    /// `send_widgets_config` / layout switches sync it into its profile).
+    pub(crate) fn widget_cfg_mut(
+        &mut self,
+    ) -> Option<&mut litewall_core::widgets::WidgetsSettings> {
+        self.widgets_cfg.as_mut()
+    }
+
+    /// The stored document for a layout key (General fallback if a
+    /// specific layout vanished).
+    fn widget_doc_for(
+        &self,
+        key: &WidgetLayoutKey,
+    ) -> litewall_core::widgets::WidgetsSettings {
+        match key {
+            WidgetLayoutKey::General => self.widget_profiles.general.clone(),
+            WidgetLayoutKey::Wallpaper(k) => self
+                .widget_profiles
+                .wallpapers
+                .get(k)
+                .cloned()
+                .unwrap_or_else(|| self.widget_profiles.general.clone()),
+        }
+    }
+
+    /// Copies the working copy into its profile slot and persists profiles.
+    fn widget_sync_to_profile(&mut self) {
+        let Some(doc) = self.widgets_cfg.clone() else {
+            return;
+        };
+        match &self.widget_edit {
+            WidgetLayoutKey::General => self.widget_profiles.general = doc,
+            WidgetLayoutKey::Wallpaper(k) => {
+                self.widget_profiles.wallpapers.insert(k.clone(), doc);
+            }
+        }
+        save_widget_profiles(&self.widget_profiles);
+    }
+
+    /// Points the editor at another layout: the current working copy is
+    /// saved to its own slot first, so edits never leak across layouts.
+    fn widget_switch_edit(&mut self, key: WidgetLayoutKey, manual: bool, cx: &mut Context<Self>) {
+        if self.widget_edit_manual || manual {
+            self.widget_edit_manual = true;
+        }
+        if key == self.widget_edit {
+            cx.notify();
+            return;
+        }
+        self.widget_sync_to_profile();
+        self.widget_edit = key;
+        self.widgets_cfg = Some(self.widget_doc_for(&self.widget_edit.clone()));
+        self.widget_sel = None;
+        self.widget_field_sync = None;
+        cx.notify();
+    }
+
+    /// Sends the layout that must be live for the playing wallpaper to
+    /// the engine (specific if one exists, else General). No-op while
+    /// nothing is playing — a send would boot the engine for no reason.
+    fn widget_send_live_doc(&mut self, cx: &mut Context<Self>) {
+        let active = self.playing.as_ref().map(|n| n.active()).unwrap_or(false);
+        if !active {
+            return;
+        }
+        let path = self
+            .playing
+            .as_ref()
+            .map(|n| n.path.clone())
+            .unwrap_or_default();
+        let live = self.live_layout_key(&path);
+        let doc = self.widget_doc_for(&live);
+        self.last_engine_doc = Some(doc.clone());
+        self.widget_baseline_pending = true;
+        let Some(payload) = serde_json::from_str::<serde_json::Value>(&doc.json().dump()).ok()
+        else {
+            return;
+        };
+        let verb = "widgets-config".to_string();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { engine::send_config(&verb, Some(&payload)) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.playing = engine::status();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Saves the edited layout to its profile and, only when that layout
+    /// is the live one, sends it to the engine. Editing a layout for a
+    /// wallpaper that is not playing never forces it live.
+    pub(crate) fn send_widgets_config(&mut self, cx: &mut Context<Self>) {
+        // The send below ships the edited layout whole; the baseline flag
+        // stops the poll from adopting the engine's pre-send document
+        // (which would clobber this edit) on the next tick.
+        self.widget_sync_to_profile();
+        let path = self
+            .playing
+            .as_ref()
+            .map(|n| n.path.clone())
+            .unwrap_or_default();
+        if self.widget_edit != self.live_layout_key(&path) {
+            cx.notify();
+            return;
+        }
+        let Some(doc) = self.widgets_cfg.clone() else {
+            return;
+        };
+        self.last_engine_doc = Some(doc.clone());
+        self.widget_baseline_pending = true;
+        let payload: Option<serde_json::Value> =
+            serde_json::from_str(&doc.json().dump()).ok();
+        let verb = "widgets-config".to_string();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { engine::send_config(&verb, payload.as_ref()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.playing = engine::status();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Restore (widgets off) for the edited layout; the engine verb only
+    /// fires when that layout is the live one.
+    pub(crate) fn send_widgets_restore(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.widgets_cfg.as_mut() {
+            c.enabled = false;
+        }
+        self.widget_sync_to_profile();
+        let path = self
+            .playing
+            .as_ref()
+            .map(|n| n.path.clone())
+            .unwrap_or_default();
+        if self.widget_edit == self.live_layout_key(&path) {
+            if let Some(d) = self.widgets_cfg.clone() {
+                self.last_engine_doc = Some(d);
+            }
+            self.widget_baseline_pending = true;
+            self.send_tool_config("widgets-restore", cx);
+        }
+        cx.notify();
+    }
+
+    /// Wallpaper changed: the new live layout goes to the engine, and the
+    /// editor follows it unless the user picked a layout by hand.
+    fn widget_resolve_live(&mut self, cx: &mut Context<Self>) {
+        self.widget_send_live_doc(cx);
+        let path = self
+            .playing
+            .as_ref()
+            .map(|n| n.path.clone())
+            .unwrap_or_default();
+        let live = self.live_layout_key(&path);
+        if !self.widget_edit_manual && self.widget_edit != live {
+            self.widget_switch_edit(live, false, cx);
+        }
+    }
+
+    /// Adopts engine-side changes (desktop drags) from `widgets.json`
+    /// into the active layout. Conservative: positions merge for known
+    /// uids; params merge only when the param field is not mid-edit, so
+    /// unsaved typing is never clobbered.
+    fn widget_adopt_engine_doc(&mut self, cx: &mut Context<Self>) {
+        if self.widget_baseline_pending {
+            // The engine may still hold the pre-send document; re-baseline
+            // next tick instead of adopting a stale position.
+            self.widget_baseline_pending = false;
+            return;
+        }
+        let path = self
+            .playing
+            .as_ref()
+            .map(|n| n.path.clone())
+            .unwrap_or_default();
+        if self.widget_edit != self.live_layout_key(&path) {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(state::dir().join("widgets.json")) else {
+            return;
+        };
+        let Ok(json) = litewall_core::Json::parse(&text) else {
+            return;
+        };
+        let Ok(doc) = litewall_core::widgets::WidgetsSettings::parse(&json) else {
+            return;
+        };
+        if self.last_engine_doc.as_ref() == Some(&doc) {
+            return;
+        }
+        let Some(cur) = self.widgets_cfg.clone() else {
+            self.last_engine_doc = Some(doc);
+            return;
+        };
+        let sel_uid = self.widget_sel.clone();
+        let param_dirty = match &sel_uid {
+            Some(uid) => {
+                let cur_text = self.widget_param_state.read(cx).value().to_string();
+                cur.widgets
+                    .iter()
+                    .find(|w| &w.uid == uid)
+                    .map(|w| cur_text.trim() != w.param)
+                    .unwrap_or(false)
+            }
+            None => false,
+        };
+        let mut new_cfg = cur.clone();
+        let mut changed = false;
+        for w in new_cfg.widgets.iter_mut() {
+            let Some(ew) = doc.widgets.iter().find(|e| e.uid == w.uid) else {
+                continue;
+            };
+            if (w.x, w.y) != (ew.x, ew.y) {
+                if sel_uid.as_deref() == Some(w.uid.as_str()) {
+                    self.widget_field_sync = Some((w.x, w.y, ew.x, ew.y));
+                }
+                w.x = ew.x;
+                w.y = ew.y;
+                changed = true;
+            }
+            if w.param != ew.param {
+                let dirty = param_dirty && sel_uid.as_deref() == Some(w.uid.as_str());
+                if !dirty {
+                    w.param = ew.param.clone();
+                    changed = true;
+                }
+            }
+        }
+        self.last_engine_doc = Some(doc);
+        if changed {
+            self.widgets_cfg = Some(new_cfg);
+            self.widget_sync_to_profile();
+            cx.notify();
+        }
+    }
+
+    /// Poll hook: a playing-path change re-resolves the live layout;
+    /// otherwise engine-side drags are adopted into the active layout.
+    fn widget_on_poll(&mut self, cx: &mut Context<Self>) {
+        let path = self
+            .playing
+            .as_ref()
+            .map(|n| n.path.clone())
+            .unwrap_or_default();
+        if path != self.widget_prev_playing_path {
+            self.widget_prev_playing_path = path;
+            self.widget_resolve_live(cx);
+            return;
+        }
+        self.widget_adopt_engine_doc(cx);
+    }
+
+    /// Applies the Desktop-visibility switches: hides/shows each desktop
+    /// surface by flipping its engine document's `enabled` and sending it.
+    /// Called from Preferences when a switch changes.
+    pub(crate) fn apply_desktop_visibility(&mut self, cx: &mut Context<Self>) {
+        let s = self.settings.clone();
+        if let Some(c) = self.taskbar_cfg.as_mut() {
+            c.enabled = s.show_taskbar;
+        }
+        if let Some(c) = self.start_menu_cfg.as_mut() {
+            c.enabled = s.show_start_menu;
+        }
+        if let Some(c) = self.radial_cfg.as_mut() {
+            c.enabled = s.show_radial;
+        }
+        if let Some(c) = self.hud_cfg.as_mut() {
+            c.enabled = s.show_hud;
+        }
+        self.send_tool_config("taskbar-config", cx);
+        self.send_tool_config("start-menu-config", cx);
+        self.send_tool_config("radial-config", cx);
+        self.send_tool_config("taskbar-hud-config", cx);
+        // Widgets go through send_widgets_config (which syncs the profile
+        // and only sends when the edited layout is live); the enabled flag
+        // itself is applied to the edited layout here.
+        if let Some(c) = self.widgets_cfg.as_mut() {
+            if !s.show_widgets {
+                c.enabled = false;
+            }
+        }
+        self.send_widgets_config(cx);
     }
 
     /// Consume the drawer popup's picked value (written there while it was open).
@@ -1464,6 +1906,18 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((ox, oy, nx, ny)) = self.widget_field_sync.take() {
+            // Only overwrite a field the user is not mid-typing in: its
+            // text still equals the value adoption replaced.
+            if self.widget_x_state.read(cx).value() == ox.to_string() {
+                self.widget_x_state
+                    .update(cx, |st, cx| st.set_value(&nx.to_string(), window, cx));
+            }
+            if self.widget_y_state.read(cx).value() == oy.to_string() {
+                self.widget_y_state
+                    .update(cx, |st, cx| st.set_value(&ny.to_string(), window, cx));
+            }
+        }
         if self.look.glass && !self.glass_started {
             self.glass_started = true;
             self.start_glass(window, cx);

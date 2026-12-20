@@ -298,6 +298,21 @@ pub struct Settings {
     pub day_hour: u32,
     #[serde(default = "night_hour_default")]
     pub night_hour: u32,
+    /// Behavior: start with Windows (engine startup task, queried live)
+    #[serde(default)]
+    pub start_with_windows: bool,
+    /// Behavior: desktop chrome master switches — each defaults on; off
+    /// hides that whole surface from the desktop (see Desktop page).
+    #[serde(default = "yes")]
+    pub show_taskbar: bool,
+    #[serde(default = "yes")]
+    pub show_widgets: bool,
+    #[serde(default = "yes")]
+    pub show_start_menu: bool,
+    #[serde(default = "yes")]
+    pub show_radial: bool,
+    #[serde(default = "yes")]
+    pub show_hud: bool,
     /// Audio: master mute + volume (0..=100)
     #[serde(default = "yes")]
     pub audio_muted: bool,
@@ -379,10 +394,33 @@ impl Default for Settings {
             night_poster: String::new(),
             day_hour: 6,
             night_hour: 18,
+            start_with_windows: false,
+            show_taskbar: true,
+            show_widgets: true,
+            show_start_menu: true,
+            show_radial: true,
+            show_hud: true,
             audio_muted: true,
             audio_volume: 50,
         }
     }
+}
+
+/// Display label for a pause rule, e.g. `pause` -> "Pause wallpaper".
+pub fn behavior_label(mode: &str) -> &'static str {
+    match mode {
+        "pause" => "Pause wallpaper",
+        "release" => "Release wallpaper",
+        _ => "Keep running",
+    }
+}
+
+/// One line describing the effective automation state (Preferences footer).
+pub fn automation_summary(s: &Settings) -> String {
+    let hotkeys = if s.hotkeys { "On" } else { "Disabled" };
+    let day = if s.day_path.is_empty() { "Unassigned" } else { "Set" };
+    let night = if s.night_path.is_empty() { "Unassigned" } else { "Set" };
+    format!("Hotkeys: {hotkeys} · Day: {day} · Night: {night}")
 }
 
 pub fn load_settings() -> Settings {
@@ -410,6 +448,9 @@ pub fn engine_settings(s: &Settings) -> serde_json::Value {
     } else {
         "keep"
     };
+    // NOTE: no desktop-visibility keys here — PlaybackSettings::parse
+    // rejects unknown keys, so the studio sends those through the
+    // tool-config verbs instead (apply_desktop_visibility).
     let mut behavior = serde_json::json!({
         "fullscreen": fullscreen,
         "focus": s.focus_mode,
@@ -492,3 +533,40 @@ pub fn poster_for(video: &Path) -> Result<String, String> {
     Ok(poster.to_string_lossy().into_owned())
 }
 
+
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn new_switches_default_on_except_startup() {
+        let s = Settings::default();
+        assert!(s.show_taskbar && s.show_widgets && s.show_start_menu && s.show_radial && s.show_hud);
+        assert!(!s.start_with_windows);
+    }
+
+    #[test]
+    fn engine_document_has_only_the_accepted_keys() {
+        // The engine's strict parser (keys()) rejects anything extra, so
+        // the document must stay exactly speed/fps_cap/visual/behavior/audio.
+        let doc = engine_settings(&Settings::default());
+        let obj = doc.as_object().unwrap();
+        let mut keys: Vec<&str> = obj.keys().map(|k| k.as_str()).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["audio", "behavior", "fps_cap", "speed", "visual"]);
+    }
+
+    #[test]
+    fn behavior_labels_match_the_modes() {
+        assert_eq!(behavior_label("pause"), "Pause wallpaper");
+        assert_eq!(behavior_label("release"), "Release wallpaper");
+        assert_eq!(behavior_label("keep"), "Keep running");
+    }
+
+    #[test]
+    fn automation_summary_reflects_state() {
+        let s = Settings::default();
+        assert_eq!(automation_summary(&s), "Hotkeys: Disabled · Day: Unassigned · Night: Unassigned");
+    }
+}

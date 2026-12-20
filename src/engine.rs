@@ -472,3 +472,18 @@ pub fn stop() -> Result<Value, String> {
 pub fn set_monitor_mode(mode: &str) -> Result<Value, String> {
     call(&["--monitor-mode", mode])
 }
+
+/// Registers/removes the engine's Windows startup task (its own verb;
+/// never boots the runtime).
+pub fn set_startup(enabled: bool) -> Result<Value, String> {
+    if enabled {
+        call(&["--register-startup"])
+    } else {
+        call(&["--unregister-startup"])
+    }
+}
+
+/// Whether the engine's Windows startup task is registered.
+pub fn query_startup() -> Result<Value, String> {
+    call(&["--query-startup"])
+}
