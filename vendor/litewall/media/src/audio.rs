@@ -51,6 +51,15 @@ pub fn is_system_sounds_hr(hr: windows::core::HRESULT) -> bool {
 }
 
 struct AudioAtomics {
+    /// Spectrum analysis on/off (frame-rust port): when false the worker
+    /// publishes nothing and the snapshot reads as silence.
+    spectrum_enabled: AtomicBool,
+    /// Latest published stereo spectrum (frame-rust `AudioSpectrumSnapshot`).
+    /// Double-indirect so the session can point the publisher at its shared
+    /// cell: the outer `Mutex` guards which cell is current (swapped once at
+    /// ownerconstruction), the inner cell is the lock the worker writes and
+    /// readers copy. Exactly one cell is ever published to.
+    spectrum_cell: Mutex<Arc<Mutex<crate::fft::AudioSpectrumSnapshot>>>,
     muted: AtomicBool,
     volume: AtomicI32,
     auto_mute_fullscreen: AtomicBool,
@@ -69,6 +78,10 @@ impl AudioAtomics {
     fn new() -> Self {
         let def = AudioSettings::default();
         Self {
+            spectrum_enabled: AtomicBool::new(false),
+            spectrum_cell: Mutex::new(Arc::new(Mutex::new(
+                crate::fft::AudioSpectrumSnapshot::SILENT,
+            ))),
             muted: AtomicBool::new(def.muted),
             volume: AtomicI32::new(def.volume),
             auto_mute_fullscreen: AtomicBool::new(def.auto_mute_fullscreen),
@@ -83,6 +96,16 @@ impl AudioAtomics {
             current_pts_100ns: AtomicI64::new(0),
         }
     }
+}
+
+/// Publishes one spectrum snapshot into whichever cell is current (the
+/// worker calls this; the indirection lets the session share its cell).
+fn publish_spectrum(
+    cell_slot: &Mutex<Arc<Mutex<crate::fft::AudioSpectrumSnapshot>>>,
+    snap: crate::fft::AudioSpectrumSnapshot,
+) {
+    let cell = cell_slot.lock().unwrap().clone();
+    *cell.lock().unwrap() = snap;
 }
 
 pub struct AudioController {
@@ -136,6 +159,42 @@ impl AudioController {
             self.stop_worker();
         }
         self.reconcile_worker();
+    }
+
+    /// Enables/disables spectrum analysis (frame-rust port). Off by default;
+    /// enabling is inert until the audio worker republishes.
+    pub fn set_spectrum_enabled(&self, enabled: bool) {
+        let was = self.atomics.spectrum_enabled.swap(enabled, Ordering::AcqRel);
+        if was && !enabled {
+            let cell = self.atomics.spectrum_cell.lock().unwrap().clone();
+            *cell.lock().unwrap() = crate::fft::AudioSpectrumSnapshot::SILENT;
+        }
+        if let Some(wake) = &self.wake {
+            wake.set();
+        }
+    }
+
+    /// Latest published spectrum snapshot (all zeros while analysis is off,
+    /// while muted/volume==0, or before the worker starts).
+    #[must_use]
+    pub fn spectrum(&self) -> crate::fft::AudioSpectrumSnapshot {
+        let cell = self.atomics.spectrum_cell.lock().unwrap().clone();
+        let snap = *cell.lock().unwrap();
+        snap
+    }
+
+    /// Points the publisher at another cell (the session's shared snapshot,
+    /// single source for `VideoSession::audio_spectrum`). Called once at
+    /// owner construction, before the worker starts.
+    pub fn share_spectrum_cell(&mut self, cell: Arc<Mutex<crate::fft::AudioSpectrumSnapshot>>) {
+        *self.atomics.spectrum_cell.lock().unwrap() = cell;
+    }
+
+    /// The shared spectrum cell this controller publishes into (the session
+    /// reads the same `Arc`, single source of truth).
+    #[must_use]
+    pub fn spectrum_cell(&self) -> Arc<Mutex<crate::fft::AudioSpectrumSnapshot>> {
+        self.atomics.spectrum_cell.lock().unwrap().clone()
     }
 
     pub fn set_settings(&mut self, settings: &AudioSettings, rate_milli: i32) {
@@ -454,6 +513,7 @@ fn audio_thread_main(
         };
 
         let max_queue_floats = ((wasapi_sample_rate as usize) * (out_channels as usize)).max(4096);
+        let mut analyzer = crate::fft::SpectrumAnalyzer::new(wasapi_sample_rate);
         let mut pcm_queue: VecDeque<f32> = VecDeque::with_capacity(max_queue_floats);
         let mut silence_scratch = vec![0.0f32; (buffer_frames as usize) * (out_channels as usize)];
         let mut eos = false;
@@ -528,6 +588,11 @@ fn audio_thread_main(
                             eff_rate,
                             init_gain,
                         );
+                        if consumed > 0 && atomics.spectrum_enabled.load(Ordering::Acquire) {
+                            analyzer.push_stereo(&out[..consumed * (out_channels as usize)]);
+                            let snap = analyzer.compute_snapshot();
+                            publish_spectrum(&atomics.spectrum_cell, snap);
+                        }
                         if consumed > 0 {
                             let delta = (consumed as i64 * 10_000_000)
                                 / i64::from(src_sample_rate.max(1));
@@ -554,6 +619,7 @@ fn audio_thread_main(
                 seek_audio_reader(&reader, pts);
                 atomics.current_pts_100ns.store(pts, Ordering::Release);
                 pcm_queue.clear();
+                analyzer = crate::fft::SpectrumAnalyzer::new(wasapi_sample_rate);
                 resample_phase = 0.0;
                 eos = false;
             }
@@ -628,6 +694,13 @@ fn audio_thread_main(
                                     effective_rate,
                                     0.0,
                                 );
+                                if atomics.spectrum_enabled.load(Ordering::Acquire) {
+                                    if consumed > 0 {
+                                        analyzer.push_silence(consumed);
+                                    }
+                                    let snap = analyzer.decay_silence();
+                                    publish_spectrum(&atomics.spectrum_cell, snap);
+                                }
                                 if consumed > 0 {
                                     let delta =
                                         (consumed as i64 * 10_000_000) / i64::from(src_sample_rate.max(1));
@@ -654,6 +727,11 @@ fn audio_thread_main(
                                 effective_rate,
                                 gain,
                             );
+                            if consumed > 0 && atomics.spectrum_enabled.load(Ordering::Acquire) {
+                                analyzer.push_stereo(&out[..consumed * (out_channels as usize)]);
+                                let snap = analyzer.compute_snapshot();
+                                publish_spectrum(&atomics.spectrum_cell, snap);
+                            }
                             if consumed > 0 {
                                 let delta =
                                     (consumed as i64 * 10_000_000) / i64::from(src_sample_rate.max(1));

@@ -4580,6 +4580,22 @@ impl Controller {
             .as_ref()
             .map(|m| m.audio_muted_effective())
             .unwrap_or(self.config.settings.audio.muted);
+        // frame-rust spectrum port: 128-element WE-shaped array, present only
+        // while analysis runs (silent snapshot otherwise) so status polling
+        // stays cheap when audio is off.
+        let audio_spectrum_json = {
+            let snap = self
+                .media
+                .as_ref()
+                .map(|m| m.audio_spectrum())
+                .unwrap_or_default();
+            let mut arr = Json::array();
+            for v in snap.to_we_web_128() {
+                let v = if v.is_finite() { v } else { 0.0 };
+                arr.push(Json::Number(f64::from(v)));
+            }
+            arr
+        };
         let agg_cover = if self.targets.is_empty()
             || self
                 .targets
@@ -4625,6 +4641,7 @@ impl Controller {
             .set("monitor_mode", self.config.monitor_mode.clone())
             .set("fps_cap", f64::from(self.config.settings.fps_cap))
             .set("audio_muted", audio_muted)
+            .set("audio_spectrum", audio_spectrum_json)
             .set("audio_volume", f64::from(self.config.settings.audio.volume))
             .set("hotkeys_registered", self.hotkeys.active_count() as f64)
             .set("hotkeys", self.hotkeys.json())

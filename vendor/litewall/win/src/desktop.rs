@@ -298,12 +298,11 @@ pub fn foreground_process_name(window: HWND) -> Option<String> {
         .map(|s| s.to_ascii_lowercase())
 }
 
-/// True when Windows reports an exclusive D3D fullscreen app (e.g. non-native game res).
+/// True when Windows reports an exclusive D3D fullscreen app (e.g. non-native
+/// game res) or presentation mode. Delegates to the frame-rust pause probes
+/// (`pause_signals::query_exclusive_fullscreen`) so both signals are one read.
 pub fn exclusive_d3d_fullscreen_active() -> bool {
-    matches!(
-        unsafe { windows::Win32::UI::Shell::SHQueryUserNotificationState() },
-        Ok(windows::Win32::UI::Shell::QUNS_RUNNING_D3D_FULL_SCREEN)
-    )
+    crate::pause_signals::query_exclusive_fullscreen()
 }
 
 fn is_wallpaper_worker(window: HWND, shell: &Topology) -> (bool, bool) {

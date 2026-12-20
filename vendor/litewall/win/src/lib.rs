@@ -1,6 +1,7 @@
 //! Windows platform layer. Unsafe API calls stay here; callers receive RAII
 //! handles, checked results and plain data.
 
+pub mod app_embed;
 pub mod coverage;
 pub mod d2d_shared;
 pub mod desktop;
@@ -15,6 +16,7 @@ pub mod imaging;
 pub mod ipc;
 pub mod mapping;
 pub mod paths;
+pub mod pause_signals;
 pub mod process;
 pub mod qos;
 pub mod radial;

@@ -572,6 +572,9 @@ struct MediaShared {
     device_invalidation_requested: AtomicBool,
     fullscreen_active: AtomicBool,
     audio_muted_effective: AtomicBool,
+    /// Shared spectrum snapshot cell (frame-rust port): the owner thread's
+    /// `AudioController` publishes here; `VideoSession::audio_spectrum` reads.
+    spectrum: Arc<Mutex<crate::fft::AudioSpectrumSnapshot>>,
     ignore_dxgi_occlusion: AtomicBool,
     force_software_decode: AtomicBool,
     settings_dirty: AtomicBool,
@@ -741,6 +744,7 @@ impl VideoSession {
             device_invalidation_requested: AtomicBool::new(false),
             fullscreen_active: AtomicBool::new(false),
             audio_muted_effective: AtomicBool::new(config.settings.audio.muted),
+            spectrum: Arc::new(Mutex::new(crate::fft::AudioSpectrumSnapshot::SILENT)),
             ignore_dxgi_occlusion: AtomicBool::new(false),
             force_software_decode: AtomicBool::new(false),
             settings_dirty: AtomicBool::new(false),
@@ -1115,6 +1119,14 @@ impl VideoSession {
 
     pub fn audio_muted_effective(&self) -> bool {
         self.shared.audio_muted_effective.load(Ordering::Relaxed)
+    }
+
+    /// Latest published stereo spectrum (frame-rust port): `left_64`/`right_64`
+    /// bands + peak, silent while muted/paused/no-audio. The snapshot cell is
+    /// shared with the owner thread's `AudioController` (single source).
+    #[must_use]
+    pub fn audio_spectrum(&self) -> crate::fft::AudioSpectrumSnapshot {
+        *self.shared.spectrum.lock().unwrap()
     }
 
     pub fn set_ignore_dxgi_occlusion_for_harness(&self, ignore: bool) {
@@ -1558,6 +1570,11 @@ struct MediaOwner {
 impl MediaOwner {
     fn new(shared: Arc<MediaShared>) -> Self {
         let mut audio = crate::audio::AudioController::new();
+        // frame-rust spectrum: analysis runs whenever the audio worker does
+        // (it is inert while muted/volume==0 — the worker doesn't exist then).
+        // The controller publishes into the shared cell (single source).
+        audio.set_spectrum_enabled(true);
+        audio.share_spectrum_cell(shared.spectrum.clone());
         let cfg_audio = shared.config.settings.audio.clone();
         let cfg_rate = shared.config.settings.rate_milli;
         let fps_cap = shared.config.settings.fps_cap;

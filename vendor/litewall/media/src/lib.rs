@@ -2,6 +2,7 @@
 //! zero-copy presentation, bounded BGRA/GIF/image fallback, and WASAPI audio.
 
 pub mod audio;
+pub mod fft;
 pub mod capability;
 pub mod d3d;
 pub mod preloader;
