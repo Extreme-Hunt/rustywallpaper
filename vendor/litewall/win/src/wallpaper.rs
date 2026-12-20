@@ -379,6 +379,17 @@ pub fn poster_file_in_use(image: &str) -> bool {
     check().unwrap_or(true) // Uncertain ownership preserves the image.
 }
 
+/// Installs `image` as the static Windows wallpaper fallback (registry
+/// `Wallpaper` + profile), so a killed/crashed engine leaves the current
+/// frame on screen instead of a solid colour. Only called with a real,
+/// existing composed poster; never with an empty/missing path.
+pub fn set_desktop_wallpaper_fallback(image: &str) -> Result<()> {
+    if image.is_empty() || !std::path::Path::new(image).is_file() {
+        return Err(Error::new("static fallback poster missing"));
+    }
+    set_desktop_wallpaper_legacy(image)
+}
+
 /// Whole-desktop wallpaper through the legacy call, for shells where the Desktop Wallpaper
 /// COM class is not available (RustyFiles shell mode): no per-monitor posters, one image.
 fn set_desktop_wallpaper_legacy(image: &str) -> Result<()> {

@@ -2156,6 +2156,15 @@ impl Controller {
                 tp1.elapsed().as_millis()
             );
         }
+        // Static fallback for a dead engine: the live wallpaper renders through
+        // Explorer WorkerW hosts, so a kill/crash leaves whatever the registry
+        // `Wallpaper` points at. Install the composed beta-*.png there too —
+        // otherwise Windows shows its solid colour when the process dies (the
+        // COM path above is unavailable under a non-Explorer shell, and the
+        // cold-start skip means nothing was ever installed). Idempotent: the
+        // composed name is content-addressed, so repeats no-op.
+        let image_text = image.to_string_lossy().to_string();
+        let _ = wallpaper::set_desktop_wallpaper_fallback(&image_text);
         if !res? {
             return Err(Error::new(
                 "Windows did not verify the composed static wallpaper.",
@@ -2581,6 +2590,8 @@ impl Controller {
         let resolved = resolve_outputs(&self.config, &self.topology.outputs);
         self.unresolved_outputs = resolved.unresolved.clone();
         let global = self.global_mask();
+        // Dead-engine fallback, installed once per domain start (see below).
+        let mut fallback_installed = false;
         let mut dynamic = 0usize;
         let mut failures = Vec::new();
         for mapping in self.topology.outputs.clone().into_iter().take(8) {
@@ -2658,6 +2669,17 @@ impl Controller {
             // paths that actually need one (hibernation, static fallback,
             // release_target), which call poster_for themselves.
             target.poster_verified = true;
+            // Dead-engine fallback (cheap, once): point the registry wallpaper
+            // at the already-staged managed poster so a kill/crash leaves the
+            // current frame instead of a solid colour. The file is staged at
+            // Apply time, so this is just the legacy SPI call — no compose.
+            if !fallback_installed
+                && !assignment.poster.is_empty()
+                && std::path::Path::new(&assignment.poster).is_file()
+            {
+                fallback_installed =
+                    wallpaper::set_desktop_wallpaper_fallback(&assignment.poster).is_ok();
+            }
             if !mapping.supported {
                 failures.push("output unsupported".into());
             }
