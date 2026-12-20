@@ -12,6 +12,7 @@ mod engine;
 #[allow(dead_code)]
 mod fit;
 mod glass;
+mod hotkey;
 mod media_jobs;
 mod palette;
 #[allow(dead_code)]
@@ -118,7 +119,7 @@ impl Default for Settings {
         Settings {
             speed: 1.0,
             transition_ms: 500,
-            transition: "fade".into(),
+            transition: "circle".into(),
             max_fps: None,
             pause_apps: Vec::new(),
             pause_fullscreen: true,
@@ -165,14 +166,18 @@ fn engine_settings(s: &Settings) -> serde_json::Value {
 
 /// The frame-0 poster the runtime requires for a video, made with the vendored LiteWallpaper
 /// codec path (`make_preview`: Media Foundation frame 0 → PNG, at most 1280×720).
-fn poster_for(video: &Path) -> Result<String, String> {
-    let dir = state::dir().join("posters");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+fn poster_path(video: &Path) -> PathBuf {
     let stem = video
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "wallpaper".into());
-    let poster = dir.join(format!("{stem}.png"));
+    state::dir().join("posters").join(format!("{stem}.png"))
+}
+
+fn poster_for(video: &Path) -> Result<String, String> {
+    let dir = state::dir().join("posters");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let poster = poster_path(video);
     let fresh = |poster: &Path| -> bool {
         match (poster.metadata(), video.metadata()) {
             (Ok(p), Ok(v)) => match (p.modified(), v.modified()) {
@@ -191,6 +196,12 @@ fn poster_for(video: &Path) -> Result<String, String> {
 struct Studio {
     look: Look,
     settings: Settings,
+    /// focus for the wallpaper selector's key handling
+    focus: FocusHandle,
+    /// the selector overlay is up (hotkey or picker)
+    selector: bool,
+    /// highlighted tile in the selector
+    cursor: usize,
     p: Palette,
     glass: Glass,
     glass_started: bool,
@@ -203,7 +214,7 @@ struct Studio {
 }
 
 impl Studio {
-    fn new(look: Look, cx: &mut Context<Self>) -> Self {
+    fn new(look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // the status poll: state.json is written by the engine, not by this process
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(1200)).await;
@@ -220,11 +231,30 @@ impl Studio {
         })
         .detach();
 
+        // the selector's global hotkey (Ctrl+Alt+W): a small poll on the background timer
+        hotkey::start();
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            if !hotkey::take() {
+                continue;
+            }
+            if this
+                .update_in(cx, |this, window, cx| this.open_selector(window, cx))
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
+
         let videos = scan_library();
         let selected = (!videos.is_empty()).then_some(0);
         Studio {
             look,
             settings: load_settings(),
+            focus: cx.focus_handle(),
+            selector: false,
+            cursor: 0,
             p: look.palette,
             glass: Glass::default(),
             glass_started: false,
@@ -301,6 +331,83 @@ impl Studio {
         cx.notify();
     }
 
+    /// The wallpaper selector: the picker overlay comes up over the studio, the window is
+    /// brought to the front and owns the keyboard. Arrow keys/tab-less grid navigation,
+    /// Enter applies the highlighted tile, Esc dismisses.
+    fn open_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.videos = scan_library();
+        if self.videos.is_empty() {
+            return;
+        }
+        self.cursor = self.selected.unwrap_or(0).min(self.videos.len() - 1);
+        self.selector = true;
+        // posters (frame-0 previews) may not exist yet: make them off the UI thread
+        let missing: Vec<PathBuf> = self
+            .videos
+            .iter()
+            .filter(|v| !poster_path(v).exists())
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .spawn(async move {
+                        for v in missing {
+                            let _ = poster_for(&v);
+                        }
+                    })
+                    .await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        window.activate_window();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn close_selector(&mut self, cx: &mut Context<Self>) {
+        self.selector = false;
+        cx.notify();
+    }
+
+    /// Apply the tile at `i` and drop the selector (the switch happens behind it).
+    fn choose(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.videos.len() {
+            return;
+        }
+        self.selected = Some(i);
+        self.selector = false;
+        self.apply(cx);
+    }
+
+    fn move_cursor(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
+        let n = self.videos.len() as i32;
+        if n == 0 {
+            return;
+        }
+        const COLS: i32 = 3;
+        let cur = self.cursor as i32;
+        let next = if dx != 0 {
+            let row_start = (cur / COLS) * COLS;
+            let row_len = (n - row_start).min(COLS);
+            row_start + ((cur - row_start) + dx).rem_euclid(row_len)
+        } else {
+            let want = cur + dy * COLS;
+            if want < 0 {
+                let rows = (n + COLS - 1) / COLS;
+                let last = (rows - 1) * COLS;
+                last + (cur % COLS).min(n - 1 - last)
+            } else if want >= n {
+                cur % COLS
+            } else {
+                want
+            }
+        };
+        self.cursor = next as usize;
+        cx.notify();
+    }
+
     fn apply(&mut self, cx: &mut Context<Self>) {
         let Some(i) = self.selected else {
             self.note = Some("Pick a video from the library first".into());
@@ -362,6 +469,124 @@ impl Studio {
         }
         cx.notify();
     }
+    /// The selector view: a grid of poster previews, the highlighted tile ringed in the
+    /// accent colour, keys handled on the focused root.
+    fn render_selector(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.p;
+        let fg = p.text;
+        let muted = p.text_secondary;
+        let border = p.divider;
+        let accent = p.accent;
+        let hover = p.hover;
+
+        let n = self.videos.len();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut i = 0;
+        while i < n {
+            let row: Vec<AnyElement> = (i..(i + 3).min(n))
+                .map(|k| {
+                    let video = self.videos[k].clone();
+                    let name = video
+                        .file_name()
+                        .map(|x| x.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let poster = poster_path(&video);
+                    let has_poster = poster.exists();
+                    let picked = self.cursor == k;
+                    let playing = self.selected == Some(k);
+                    v_flex()
+                        .id(("tile", k))
+                        .w(px(228.))
+                        .gap_1()
+                        .child(
+                            div()
+                                .w(px(228.))
+                                .h(px(128.))
+                                .rounded(px(8.))
+                                .overflow_hidden()
+                                .border_2()
+                                .border_color(if picked { accent } else { border })
+                                .when(has_poster, |d| {
+                                    d.child(
+                                        img(poster.clone())
+                                            .w_full()
+                                            .h_full()
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                                })
+                                .when(!has_poster, |d| {
+                                    d.bg(hover).child(
+                                        div()
+                                            .p_2()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(name.clone()),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_1()
+                                .text_xs()
+                                .when(picked, |r| r.text_color(fg))
+                                .when(!picked, |r| r.text_color(muted))
+                                .child(div().flex_1().truncate().child(name))
+                                .when(playing, |r| {
+                                    r.child(div().text_color(accent).child("playing"))
+                                }),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.choose(k, cx)))
+                        .into_any_element()
+                })
+                .collect();
+            rows.push(h_flex().gap_3().children(row).into_any_element());
+            i += 3;
+        }
+
+        v_flex()
+            .size_full()
+            .bg(p.window_bg)
+            .text_color(fg)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(
+                |this, ev: &KeyDownEvent, _, cx| match ev.keystroke.key.as_str() {
+                    "escape" => this.close_selector(cx),
+                    "enter" => this.choose(this.cursor, cx),
+                    "left" => this.move_cursor(-1, 0, cx),
+                    "right" | "tab" => this.move_cursor(1, 0, cx),
+                    "up" => this.move_cursor(0, -1, cx),
+                    "down" => this.move_cursor(0, 1, cx),
+                    _ => {}
+                },
+            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_4()
+                    .py_3()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_base().child("Wallpapers"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("{} · Enter apply · Esc close", hotkey::LABEL)),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("selector-grid")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px_4()
+                    .pb_4()
+                    .gap_3()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for Studio {
@@ -369,6 +594,9 @@ impl Render for Studio {
         if self.look.glass && !self.glass_started {
             self.glass_started = true;
             self.start_glass(window, cx);
+        }
+        if self.selector {
+            return self.render_selector(cx);
         }
         let p = self.p;
         let bg = p.window_bg;
@@ -662,6 +890,7 @@ impl Render for Studio {
                             }),
                     ),
             )
+            .into_any_element()
     }
 }
 
@@ -801,7 +1030,9 @@ fn main() {
             let mut titlebar = options.titlebar.take().unwrap_or_default();
             titlebar.title = Some("RustyWallpaper".into());
             options.titlebar = Some(titlebar);
-            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|cx| Studio::new(look, cx)))
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| Studio::new(look, window, cx))
+            })
                 .detach_and_log_err(cx);
         });
 }

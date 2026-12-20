@@ -25,3 +25,11 @@ Local changes on top of upstream 3.0.1:
   `SPI_SETDESKWALLPAPER` call when that COM class is missing.
 - Runtime build script (resource embedding) removed; `RW_DEBUG=1` prints mapping/host
   diagnostics to stderr.
+- `core/src/settings.rs` + `runtime/src/controller.rs` + `media/src/session.rs`: new
+  `behavior.transition` setting, `"fade"` (upstream crossfade, default) or `"circle"`
+  (per-swap `transition_circle` flag on `MediaSwapRequest` → `set_transition_circle`).
+- `media/build.rs` + `media/src/d3d.rs`: `transition_mix()` in HLSL — hyprpaper's
+  `examples/transitions/circle-reveal.frag` from PR #371: a radial mask expanding from a
+  random seed point (`fresh_transition_seed()` per transition), 2 % soft edge, progress =
+  the existing eased crossfade alpha; new cbuffer fields `transition` (progress, seed x/y,
+  mode) and `frame` (swap size px) so the circle is round on any aspect.
