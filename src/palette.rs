@@ -25,6 +25,12 @@ pub struct Palette {
     pub accent_text: Hsla,
     pub hover: Hsla,
     pub pressed: Hsla,
+    /// Cards that sit on the content layer (tiles, preview boxes): Fluent's translucent
+    /// CardBackgroundFillColorDefault, so the backdrop tint shows through.
+    pub tile_bg: Hsla,
+    pub tile_hover: Hsla,
+    /// The active inspector tab's fill.
+    pub tab_active: Hsla,
     pub selection: Hsla,
     pub selection_border: Hsla,
     pub danger: Hsla,
@@ -42,7 +48,8 @@ fn hexa(c: u32, a: f32) -> Hsla {
 
 impl Palette {
     pub fn light() -> Self {
-        let accent = 0x005FB8;
+        // teal accent (Noah's colour), deepened for white text on light surfaces
+        let accent = 0x0F766E;
         Self {
             dark: false,
             window_bg: hexa(0xF3F3F3, 0.30),
@@ -50,6 +57,8 @@ impl Palette {
             sidebar_bg: hexa(0xFFFFFF, 0.0),
             content_bg: hexa(0xFFFFFF, 0.50),
             card_bg: hex(0xF9F9F9),
+            tile_bg: hexa(0xFFFFFF, 0.70),
+            tile_hover: hexa(0xF9F9F9, 0.50),
             border: hexa(0x000000, 0.07),
             divider: hexa(0x000000, 0.07),
             text: hexa(0x000000, 0.90),
@@ -59,6 +68,7 @@ impl Palette {
             accent_text: hex(0xFFFFFF),
             hover: hexa(0x000000, 0.04),
             pressed: hexa(0x000000, 0.07),
+            tab_active: hexa(0xFFFFFF, 0.70),
             selection: hexa(0x000000, 0.06),
             selection_border: hexa(accent, 0.55),
             danger: hex(0xC42B1C),
@@ -66,7 +76,8 @@ impl Palette {
     }
 
     pub fn dark() -> Self {
-        let accent = 0x60CDFF;
+        // teal accent, brightened for dark surfaces (mint family)
+        let accent = 0x2DD4BF;
         Self {
             dark: true,
             // a neutral wash over Mica: keeps its depth but tames a strongly colored wallpaper
@@ -77,6 +88,8 @@ impl Palette {
             // desktop tint behind the content
             content_bg: hexa(0x141414, 0.45),
             card_bg: hex(0x2C2C2C),
+            tile_bg: hexa(0xFFFFFF, 0.0512),
+            tile_hover: hexa(0xFFFFFF, 0.0837),
             border: hexa(0xFFFFFF, 0.08),
             divider: hexa(0xFFFFFF, 0.07),
             text: hexa(0xFFFFFF, 0.94),
@@ -87,6 +100,7 @@ impl Palette {
             accent_text: hexa(0x000000, 0.90),
             hover: hexa(0xFFFFFF, 0.06),
             pressed: hexa(0xFFFFFF, 0.10),
+            tab_active: hexa(0xFFFFFF, 0.06),
             selection: hexa(0xFFFFFF, 0.085),
             selection_border: hexa(accent, 0.55),
             danger: hex(0xFF99A4),

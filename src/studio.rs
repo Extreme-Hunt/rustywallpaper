@@ -8,6 +8,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod brand;
 mod engine;
 #[allow(dead_code)]
 mod fit;
@@ -62,6 +63,35 @@ fn scan_library() -> Vec<PathBuf> {
         .unwrap_or_default();
     videos.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
     videos
+}
+
+/// A Segoe Fluent glyph at `size` px (the font Windows ships; crisp at every size, no
+/// asset loading — the same zero-I/O approach rustyfiles uses for its symbols).
+fn glyph(code: char, size: f32, color: gpui::Hsla) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family("Segoe Fluent Icons")
+        .text_size(px(size))
+        .text_color(color)
+        .child(code.to_string())
+        .into_any_element()
+}
+
+/// The selection marker shared by every list: a short rounded accent bar on the left edge
+/// of a selected row (3 px wide, 8 px insets), over the row's quiet neutral fill — so the
+/// selected state never relies on colour alone. The row must be `relative()`.
+fn selection_pill(accent: gpui::Hsla) -> AnyElement {
+    div()
+        .absolute()
+        .left(px(2.))
+        .top(px(8.))
+        .bottom(px(8.))
+        .w(px(3.))
+        .rounded(px(1.5))
+        .bg(accent)
+        .into_any_element()
 }
 
 fn open_folder(path: &Path) {
@@ -608,9 +638,12 @@ impl Studio {
                     .child(
                         div()
                             .id(("pref-app-x", i))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .text_color(muted)
                             .hover(|s| s.text_color(fg))
-                            .child("✕")
+                            .child(glyph('\u{E711}', 10., muted))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if i < this.settings.pause_apps.len() {
                                     this.settings.pause_apps.remove(i);
@@ -1102,6 +1135,9 @@ impl Render for Studio {
                 .absolute()
                 .left(px(x))
                 .top(px(y))
+                .h(px(16.))
+                .flex()
+                .items_center()
                 .text_xs()
                 .text_color(muted)
                 .child(text.to_string())
@@ -1153,19 +1189,27 @@ impl Render for Studio {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(
-                    div()
-                        .w(px(24.))
-                        .h(px(24.))
-                        .rounded(px(6.))
-                        .bg(accent)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_xs()
-                        .text_color(p.accent_text)
-                        .child("R"),
-                )
+                .child({
+                    let tile = div()
+                        .w(px(32.))
+                        .h(px(32.))
+                        .flex_none()
+                        .rounded(px(8.))
+                        .overflow_hidden();
+                    match brand::mark() {
+                        Some(mark) => tile.child(
+                            img(mark).w_full().h_full().object_fit(ObjectFit::Contain),
+                        ),
+                        None => tile
+                            .bg(accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(p.accent_text)
+                            .child("R"),
+                    }
+                })
                 .child(div().text_sm().child("RustyWallpaper"))
                 .into_any_element(),
         );
@@ -1192,7 +1236,10 @@ impl Render for Studio {
                 .text_sm()
                 .child(name.to_string());
             row = if on {
-                row.bg(sel).text_color(fg)
+                row.relative()
+                    .bg(sel)
+                    .text_color(fg)
+                    .child(selection_pill(accent))
             } else if page_id >= 0 {
                 row.text_color(muted)
                     .hover(|s| s.bg(hover))
@@ -1250,7 +1297,7 @@ impl Render for Studio {
                 .text_xs()
                 .hover(|s| s.bg(sel))
                 .child(div().text_xs().text_color(muted).child(sort_label))
-                .child(div().text_xs().text_color(faint).child("⌄"))
+                .child(glyph('\u{E70D}', 12., muted))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.sort_mode = (this.sort_mode + 1) % 3;
                     cx.notify();
@@ -1358,6 +1405,7 @@ impl Render for Studio {
                 let chosen = self.selected == Some(i);
                 let row = h_flex()
                     .id(("librow", i))
+                    .relative()
                     .w_full()
                     .flex_none()
                     .h(px(layout::LIBRARY_ROW_HEIGHT))
@@ -1365,7 +1413,7 @@ impl Render for Studio {
                     .items_center()
                     .px_2()
                     .rounded(px(6.))
-                    .when(chosen, |d| d.bg(sel))
+                    .when(chosen, |d| d.bg(sel).child(selection_pill(accent)))
                     .when(!chosen, |d| d.hover(|s| s.bg(hover)))
                     .child(
                         div()
@@ -1400,8 +1448,7 @@ impl Render for Studio {
                                     } else {
                                         format!("Video · {size}")
                                     }),
-                            )
-                            .child(div().text_xs().text_color(faint).child("● Video")),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.selected = Some(i);
@@ -1424,9 +1471,16 @@ impl Render for Studio {
                 .into_any_element(),
         );
 
-        // library utility row + Add wallpaper
-        let util: [(i32, &str); 5] = [(142, "⟳"), (143, "⧉"), (144, "↑"), (145, "↓"), (111, "✕")];
-        for (k, (id, glyph)) in util.into_iter().enumerate() {
+        // library utility row + Add wallpaper (Segoe Fluent glyphs: refresh, open folder,
+        // chevron up/down, close)
+        let util: [(i32, char); 5] = [
+            (142, '\u{E72C}'),
+            (143, '\u{E8F4}'),
+            (144, '\u{E70E}'),
+            (145, '\u{E70D}'),
+            (111, '\u{E711}'),
+        ];
+        for (k, (id, code)) in util.into_iter().enumerate() {
             let r = ctl(id);
             kids.push(
                 div()
@@ -1442,10 +1496,9 @@ impl Render for Studio {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_xs()
                     .text_color(muted)
                     .hover(|s| s.bg(hover))
-                    .child(glyph)
+                    .child(glyph(code, 12., muted))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match k {
                         0 => this.refresh(cx),
                         1 => open_folder(&library_dir()),
@@ -1577,9 +1630,9 @@ impl Render for Studio {
                     cx.notify();
                 }));
             tab = if on {
-                tab.bg(p.card_bg).text_color(fg)
+                tab.bg(p.tab_active).text_color(fg)
             } else {
-                tab.text_color(muted)
+                tab.text_color(muted).hover(|s| s.bg(hover))
             };
             kids.push(tab.into_any_element());
         }
@@ -1607,7 +1660,7 @@ impl Render for Studio {
                     .text_sm()
                     .hover(|s| s.bg(sel))
                     .child(target_label)
-                    .child(div().text_xs().text_color(faint).child("⌄"))
+                    .child(glyph('\u{E70D}', 12., muted))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.settings.target = if this.settings.target == "primary" {
                             "all".into()
@@ -1639,7 +1692,7 @@ impl Render for Studio {
                     .text_sm()
                     .hover(|s| s.bg(sel))
                     .child(mode_label)
-                    .child(div().text_xs().text_color(faint).child("⌄"))
+                    .child(glyph('\u{E70D}', 12., muted))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.settings.monitor_mode =
                             if this.settings.monitor_mode == "span" {
@@ -2179,6 +2232,12 @@ fn sync_kit_theme(cx: &mut App, p: &Palette) {
     t.colors.list_active_border = p.selection_border;
     t.colors.button_primary = p.accent;
     t.colors.button_primary_foreground = p.accent_text;
+    // Kit buttons read the legacy `tokens` snapshot, not `colors` (button.rs
+    // `tokens.button_primary`): rebuild tokens from colors so primary buttons wear
+    // the palette accent instead of the kit default. `background` is in colors too,
+    // so the root-plugin paint above is preserved.
+    t.tokens = t.colors.clone().into();
+    t.tokens.background = p.window_bg.into();
 }
 
 /// A logger for the studio: a windows-subsystem binary has no console, so gpui's and rf-glass's
