@@ -1053,7 +1053,39 @@ fn sync_kit_theme(cx: &mut App, p: &Palette) {
     t.colors.button_primary_foreground = p.accent_text;
 }
 
+/// A logger for the studio: a windows-subsystem binary has no console, so gpui's and rf-glass's
+/// `log` lines (the glass engine's warnings, the stats behind RUSTYFILES_GLASS_STATS) go to
+/// `%LOCALAPPDATA%\RustyWallpaper\studio.log`. On when RW_DEBUG or RUSTYFILES_GLASS_STATS is set.
+struct FileLog;
+
+impl log::Log for FileLog {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record) {
+        use std::io::Write as _;
+        let dir = match std::env::var_os("LOCALAPPDATA") {
+            Some(d) => std::path::PathBuf::from(d).join("RustyWallpaper"),
+            None => return,
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("studio.log")) {
+            let _ = writeln!(f, "{} {} {}", record.level(), record.target(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
+fn init_log() {
+    if std::env::var_os("RW_DEBUG").is_some() || std::env::var_os("RUSTYFILES_GLASS_STATS").is_some() {
+        static LOG: FileLog = FileLog;
+        let _ = log::set_logger(&LOG);
+        log::set_max_level(log::LevelFilter::Info);
+    }
+}
+
 fn main() {
+    init_log();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {

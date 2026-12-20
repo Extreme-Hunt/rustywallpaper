@@ -5744,6 +5744,7 @@ dependencies = [
  "litewall-core",
  "litewall-media",
  "litewall-win",
+ "log",
  "raw-window-handle",
  "rf-glass",
  "serde",

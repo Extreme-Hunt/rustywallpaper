@@ -36,6 +36,7 @@ litewall-win = { workspace = true }
 litewall-media = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+log = "0.4"
 # the studio window: the same kit rustyfiles draws its own windows with
 gpui-kit = "1.0.0"
 # HyperGlass: rustyfiles' live glass engine (a standalone crate — no rf-win in it), same rev as HyperTask's

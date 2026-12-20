@@ -129,7 +129,11 @@ impl Glass {
             rf_glass::GlassState::Running => {
                 let first = !self.shown;
                 if first {
-                    note("poll: Running");
+                    note(&format!(
+                        "poll: Running seq={} luma={:?}",
+                        rf_glass::present_seq(self.hwnd),
+                        rf_glass::backdrop_luma(self.hwnd)
+                    ));
                 }
                 self.shown = true;
                 Poll::Running { first }
