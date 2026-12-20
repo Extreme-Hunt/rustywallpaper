@@ -9,6 +9,7 @@
 //! to the video's own timestamps.
 
 mod decoder;
+mod fit;
 mod host;
 mod render;
 mod state;
@@ -32,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use decoder::Frame;
-use render::Fit;
+use fit::Fit;
 
 const MUTEX_NAME: PCWSTR = w!("Local\\RustyWallpaperEngine");
 const STOP_EVENT: PCWSTR = w!("Local\\RustyWallpaperStop");

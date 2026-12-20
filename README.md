@@ -2,8 +2,8 @@
 
 A live wallpaper engine for Windows, built in Rust as a rustyfiles add-on and usable on its own.
 It plays a video behind the desktop icons — in rustyfiles' shell mode (with its "Live wallpaper
-apps" switch on) and beside Explorer — and the studio UI (next increment) wears rustyfiles' look:
-its palette, its title bar and its settings.
+apps" switch on) and beside Explorer. The studio window wears rustyfiles' look: its palette,
+its window material and, when rustyfiles' backdrop is "glass", its HyperGlass.
 
 The name was HyperWallpaper for one message; it is RustyWallpaper.
 
@@ -12,14 +12,17 @@ The name was HyperWallpaper for one message; it is RustyWallpaper.
 | Crate / file | What it is |
 |---|---|
 | `rustywallpaper-engine` (`src/main.rs`) | the engine: `--apply <video> [--fit fill\|fit\|stretch\|center] [--run-for <secs>]`, `--stop`, `--status` |
+| `rustywallpaper` (`src/studio.rs`) | the studio window (gpui-kit 1.0, the same kit rustyfiles draws with): library from `%LOCALAPPDATA%\RustyWallpaper\library`, fit choice, Apply / Stop, live status |
+| `src/palette.rs` | rustyfiles' `Palette` (`rf-app/src/theme.rs`, MIT) — dark and light, read from rustyfiles' `theme` setting |
+| `src/glass.rs` | HyperGlass on the studio window through `rf-glass` (rustyfiles' standalone glass crate): attach, poll, washes — the window turns transparent over the glass |
+| `src/fit.rs` | the four fit modes |
 | `src/host.rs` | finds the desktop's wallpaper layer (`Progman` → `SHELLDLL_DefView` → `WorkerW`, Win11 24H2 child layout and the classic sibling layout) and parents a child window into it |
 | `src/decoder.rs` | Media Foundation `IMFSourceReader`: the video to packed BGRA frames, looped |
 | `src/render.rs` | Direct2D device context on a flip-model DXGI swap chain: frames drawn into the host window with fill / fit / stretch / center |
 | `src/state.rs` | `%LOCALAPPDATA%\RustyWallpaper\state.json` — what is playing, its window and its host |
 
-Planned (not here yet): `rustywallpaper.exe` — the studio window on gpui-kit 1.0 with the
-rustyfiles palette, a library, playlists, per-monitor outputs, and the add-on packaging
-(`addons.json` entry + release zips).
+Planned (not here yet): playlists, per-monitor outputs, LiteWallpaper's feature set
+(crossfade, pause rules, FPS cap, audio), the add-on packaging (`addons.json` entry + zips).
 
 ## How it attaches to the desktop
 
@@ -47,6 +50,20 @@ video): 241 presents in 8.02 s, every frame on time, 0.68 of one core.
 
 Debug verbs: `--probe <video> [out.bmp]` (decode one frame, print stats) and `--selftest <video>`
 (present into a plain top-level window) separate a decoder problem from a desktop-host problem.
+
+## The studio and its look
+
+Run `rustywallpaper.exe` (beside the engine). It reads rustyfiles' own
+`%APPDATA%\rustyfiles\settings.toml`: `theme` (dark/light), `backdrop` and the `hg_*` numbers.
+
+- `backdrop = "mica"` (or acrylic/tabbed/none): the palette over that Windows material.
+- `backdrop = "glass"`: HyperGlass — `rf_glass::attach(hwnd, dark)`, then when the engine reports
+  `Running` the window turns transparent (`WindowBackgroundAppearance::Transparent`) and the
+  palette's washes drop to rustyfiles' "surface wash" strength (`glass_washes`, `hg_surface`).
+  While the window is covered the engine stays `Starting`; it draws once the window is on screen.
+  A failure falls back to Mica and is written to `%LOCALAPPDATA%\RustyWallpaper\glass.log`.
+- `hg_frost`, `hg_tint`, `hg_refraction`, `hg_saturation`, `hg_freeze_behind` go to
+  `rf_glass::set_look` as rustyfiles sends them.
 
 ## Build
 

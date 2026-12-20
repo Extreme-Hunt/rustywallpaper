@@ -35,34 +35,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::Interface;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Fit {
-    Fill,
-    Fit,
-    Stretch,
-    Center,
-}
-
-impl Fit {
-    pub fn name(self) -> &'static str {
-        match self {
-            Fit::Fill => "fill",
-            Fit::Fit => "fit",
-            Fit::Stretch => "stretch",
-            Fit::Center => "center",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Fit> {
-        match s {
-            "fill" => Some(Fit::Fill),
-            "fit" => Some(Fit::Fit),
-            "stretch" => Some(Fit::Stretch),
-            "center" => Some(Fit::Center),
-            _ => None,
-        }
-    }
-}
+use crate::fit::Fit;
 
 pub struct Renderer {
     _device: ID3D11Device,
