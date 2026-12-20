@@ -75,6 +75,23 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                 cmd.payload = litewall_core::Json::parse(&text).ok()?;
             }
         }
+        "--assign-file" => {
+            cmd.verb = "assign".into();
+            let text = std::fs::read_to_string(args.get(1)?).ok()?;
+            let json = litewall_core::Json::parse(&text).ok()?;
+            cmd.monitor_mode = args
+                .iter()
+                .position(|a| *a == "--monitor-mode")
+                .and_then(|pos| args.get(pos + 1).map(|v| v.to_string()))
+                .unwrap_or_default();
+            for item in json.as_array()? {
+                cmd.assignments
+                    .push(litewall_core::config::OutputAssignment::parse(item).ok()?);
+            }
+            if cmd.assignments.is_empty() {
+                return None;
+            }
+        }
         "--settings" | "--set-video" => {
             cmd.verb = if args[0] == "--settings" {
                 "settings".into()
@@ -161,6 +178,7 @@ pub fn call(args: &[&str]) -> Result<Value, String> {
             | "--next"
             | "--previous"
             | "--settings"
+            | "--assign-file"
             | "--taskbar-config"
             | "--taskbar-restore"
             | "--taskbar-hud-config"
@@ -265,6 +283,10 @@ pub struct Now {
     pub start_menu_note: String,
     /// Radial status line (open/enabled/item count).
     pub radial_note: String,
+    /// Live per-monitor assignments from `configuration.assignments`
+    /// (monitor name -> wallpaper path); empty when the engine runs one
+    /// shared wallpaper.
+    pub assignments: std::collections::BTreeMap<String, String>,
 }
 
 impl Now {
@@ -340,6 +362,20 @@ pub fn status() -> Option<Now> {
         widgets_note: widgets_note(&v),
         start_menu_note: block_note(&v, "start_menu", "status_note"),
         radial_note: radial_note(&v),
+        assignments: cfg
+            .get("assignments")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|a| {
+                        Some((
+                            a.get("monitor")?.as_str()?.to_string(),
+                            a.get("path")?.as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -449,6 +485,22 @@ pub fn play_to(
         args.push(output);
     }
     call(&args)
+}
+
+/// Sends a full per-monitor assignment set (`assign` verb): one
+/// assignment per monitor, each with its own wallpaper/poster/fit and
+/// the shared playback settings document. CLI form `--assign-file`.
+pub fn assign_monitors(assignments: &[Value], monitor_mode: &str) -> Result<Value, String> {
+    let dir = state::dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("assignments.json");
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&Value::Array(assignments.to_vec())).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let file = path.to_string_lossy().into_owned();
+    call(&["--assign-file", &file, "--monitor-mode", monitor_mode])
 }
 
 pub fn set_settings(settings: &Value) -> Result<Value, String> {

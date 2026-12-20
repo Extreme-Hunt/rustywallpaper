@@ -319,6 +319,11 @@ pub struct Settings {
     pub show_radial: bool,
     #[serde(default = "yes")]
     pub show_hud: bool,
+    /// Per-monitor wallpaper assignment: monitor name -> wallpaper path.
+    /// Sent to the engine as `assign` (see `engine::assign_monitors`);
+    /// monitors absent here follow the shared selection.
+    #[serde(default)]
+    pub monitor_assignments: std::collections::BTreeMap<String, String>,
     /// Audio: master mute + volume (0..=100)
     #[serde(default = "yes")]
     pub audio_muted: bool,
@@ -410,6 +415,7 @@ impl Default for Settings {
             show_start_menu: true,
             show_radial: true,
             show_hud: true,
+            monitor_assignments: Default::default(),
             audio_muted: true,
             audio_volume: 50,
         }
@@ -565,6 +571,11 @@ mod settings_tests {
         let mut keys: Vec<&str> = obj.keys().map(|k| k.as_str()).collect();
         keys.sort();
         assert_eq!(keys, vec!["audio", "behavior", "fps_cap", "speed", "visual"]);
+    }
+
+    #[test]
+    fn monitor_assignments_default_empty() {
+        assert!(Settings::default().monitor_assignments.is_empty());
     }
 
     #[test]

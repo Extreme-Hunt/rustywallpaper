@@ -414,6 +414,160 @@ impl Studio {
             ));
         }
 
+        // Per-monitor assignment rows: one per known display. Each row
+        // shows the monitor's live wallpaper (engine status wins, then
+        // the saved assignment, then the shared selection), a wallpaper
+        // picker (next/prev through the library), Clear (follow shared)
+        // and the shared name. Applying sends `assign` at once.
+        let mut monitor_rows: Vec<AnyElement> = Vec::new();
+        {
+            let monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
+                .playing
+                .as_ref()
+                .map(|n| n.monitors.clone())
+                .unwrap_or_default();
+            let live: std::collections::BTreeMap<String, String> = self
+                .playing
+                .as_ref()
+                .map(|n| n.assignments.clone())
+                .unwrap_or_default();
+            let shared_path = self
+                .selected
+                .and_then(|i| self.videos.get(i))
+                .map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let names: Vec<String> = self.videos.iter().map(|v| crate::file_name(&v.to_string_lossy())).collect();
+            for (idx, (name, w, h, primary, _, _)) in monitors.iter().enumerate() {
+                let name = name.clone();
+                let shown = live
+                    .get(&name)
+                    .cloned()
+                    .filter(|x| !x.is_empty())
+                    .or_else(|| self.settings.monitor_assignments.get(&name).cloned())
+                    .unwrap_or_else(|| shared_path.clone());
+                let short = crate::file_name(&shown);
+                let assigned = self.settings.monitor_assignments.contains_key(&name);
+                let cur_idx = self
+                    .videos
+                    .iter()
+                    .position(|v| v.to_string_lossy() == shown)
+                    .unwrap_or(usize::MAX);
+                let step = |this: &mut Self, name: &str, dir: i32, cx: &mut Context<Self>| {
+                    if this.videos.is_empty() {
+                        return;
+                    }
+                    let cur = this
+                        .settings
+                        .monitor_assignments
+                        .get(name)
+                        .and_then(|p| {
+                            this.videos
+                                .iter()
+                                .position(|v| v.to_string_lossy() == *p)
+                        })
+                        .unwrap_or_else(|| {
+                            this.selected
+                                .unwrap_or_else(|| this.playing.as_ref().and_then(|n| {
+                                    this.videos
+                                        .iter()
+                                        .position(|v| v.to_string_lossy() == n.path)
+                                }).unwrap_or(0))
+                        });
+                    let n = this.videos.len() as i32;
+                    let next = ((cur as i32 + dir).rem_euclid(n).max(0) as usize).min(this.videos.len() - 1);
+                    let path = this.videos[next].to_string_lossy().into_owned();
+                    let _ = crate::state::poster_for(&this.videos[next]);
+                    this.settings.monitor_assignments.insert(name.to_string(), path);
+                    save_settings(&this.settings);
+                    this.sync_monitor_assignments(cx);
+                    cx.notify();
+                };
+                let name_step = name.clone();
+                monitor_rows.push(
+                    h_flex()
+                        .w_full()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(fg)
+                                        .truncate()
+                                        .child(format!(
+                                            "{}{}",
+                                            name,
+                                            if *primary { " · primary" } else { "" }
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .truncate()
+                                        .child(format!(
+                                            "{}×{} · {}",
+                                            w, h, short
+                                        )),
+                                ),
+                        )
+                        .child(Self::pref_button(
+                            &p,
+                            format!("pref-mon-prev-{}", idx),
+                            "‹".into(),
+                            false,
+                            cx,
+                            {
+                                let n = name_step.clone();
+                                move |this, cx| step(this, &n, -1, cx)
+                            },
+                        ))
+                        .child(Self::pref_button(
+                            &p,
+                            format!("pref-mon-next-{}", idx),
+                            "›".into(),
+                            false,
+                            cx,
+                            {
+                                let n = name_step.clone();
+                                move |this, cx| step(this, &n, 1, cx)
+                            },
+                        ))
+                        .child(Self::pref_button(
+                            &p,
+                            format!("pref-mon-clear-{}", idx),
+                            if assigned { "Shared".into() } else { "—".into() },
+                            assigned,
+                            cx,
+                            {
+                                let n = name_step.clone();
+                                move |this, cx| {
+                                    this.settings.monitor_assignments.remove(&n);
+                                    save_settings(&this.settings);
+                                    this.sync_monitor_assignments(cx);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .into_any_element(),
+                );
+                let _ = cur_idx;
+                let _ = names;
+            }
+            if monitors.is_empty() {
+                monitor_rows.push(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("No monitors reported yet — start a wallpaper, then reopen Preferences.")
+                        .into_any_element(),
+                );
+            }
+        }
+
         let summary = format!(
             "Transition: {} ({} ms)\nPause fullscreen: {} - Focus: {} - Covered: {} - Power: {} - Adaptive: {}\nPause apps: {}\nSpeed: {:.2}x - FPS cap: {}\nHotkeys: {} - Auto-switch: {}\nAudio: muted {} - volume {}%",
             self.settings.transition,
@@ -735,6 +889,12 @@ impl Studio {
                                         startup_note
                                     )).into_any_element()),
                                 ],
+                            ))
+                            .child(Self::pref_card(
+                                &p,
+                                "Per-monitor wallpapers",
+                                "A different wallpaper per display. Monitors without one follow the shared wallpaper.",
+                                monitor_rows,
                             ))
                             .child(Self::pref_card(
                                 &p,

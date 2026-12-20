@@ -1903,6 +1903,7 @@ impl Studio {
                 }
                 this.playing = now;
                 cx.notify();
+                this.sync_monitor_assignments(cx);
             });
         })
         .detach();
@@ -1923,6 +1924,101 @@ impl Studio {
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
                 this.toast("Wallpaper restored", cx);
+                this.playing = now;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Builds the full `assign` document from `settings.monitor_assignments`:
+    /// every known monitor gets its assigned wallpaper (or, when
+    /// unassigned, the shared selection), the poster, the current fit and
+    /// the shared settings. Empty when nothing is playing yet / no
+    /// monitors are known — the caller then sends a plain `set-video`.
+    pub(crate) fn monitor_assignments_doc(&self) -> Vec<serde_json::Value> {
+        use serde_json::json;
+        let Some(now) = self.playing.as_ref() else { return Vec::new() };
+        if now.monitors.is_empty() {
+            return Vec::new();
+        }
+        let shared = self
+            .selected
+            .and_then(|i| self.videos.get(i))
+            .cloned()
+            .unwrap_or_else(|| std::path::PathBuf::from(now.path.clone()));
+        if shared.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        let settings = engine_settings(&self.settings);
+        let fit = self.fit.name().to_string();
+        now.monitors
+            .iter()
+            .map(|(name, _, _, _, _, _)| {
+                let path = self
+                    .settings
+                    .monitor_assignments
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| shared.to_string_lossy().into_owned());
+                let poster = poster_path_for(std::path::Path::new(&path));
+                json!({
+                    "monitor": name,
+                    "path": path,
+                    "poster": poster,
+                    "fit": fit,
+                    "settings": settings,
+                    "playlist": "",
+                    "playlist_index": 0,
+                })
+            })
+            .collect()
+    }
+
+    /// Sends the per-monitor assignment set when it differs from what the
+    /// engine is live-running (status `configuration.assignments`).
+    pub(crate) fn sync_monitor_assignments(&mut self, cx: &mut Context<Self>) {
+        if self.settings.monitor_assignments.is_empty() {
+            return;
+        }
+        let doc = self.monitor_assignments_doc();
+        if doc.is_empty() {
+            return;
+        }
+        let live = self
+            .playing
+            .as_ref()
+            .map(|n| n.assignments.clone())
+            .unwrap_or_default();
+        let want: std::collections::BTreeMap<String, String> = doc
+            .iter()
+            .filter_map(|a| {
+                Some((
+                    a.get("monitor")?.as_str()?.to_string(),
+                    a.get("path")?.as_str()?.to_string(),
+                ))
+            })
+            .collect();
+        if want == live {
+            return;
+        }
+        let mode = self.settings.monitor_mode.clone();
+        self.busy = Some("assign");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (result, now) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = engine::assign_monitors(&doc, &mode).map(|_| ());
+                    (result, engine::status())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                this.note = result.err();
+                if this.note.is_none() {
+                    this.toast("Per-monitor wallpapers applied", cx);
+                }
                 this.playing = now;
                 cx.notify();
             });
