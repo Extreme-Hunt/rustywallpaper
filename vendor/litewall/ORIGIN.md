@@ -95,3 +95,10 @@ Local changes on top of upstream 3.0.1:
   `swap: transition_ms=2000 circle=true snapshot=true`, `swap_t: total` <= 34 ms, first
   transition frame 34-51 ms after swap done, `decoder_count` 1 after each reveal, no frame
   mean < 30 in 33 ms captures, ~29.9 presents/s per presenter steady-state.
+- Cold start skips the poster install (2026-12-20): `start_domain_with_options` installed a
+  composed poster per output (~600 ms each, serial) before creating the live host — the bulk
+  of first-Apply latency (host_ready 3.9 s). The poster matters only when no live host covers
+  the desktop, and the paths that need a static frame (hibernation, static fallback,
+  `release_target`) already install one via `poster_for`. Cold start now marks
+  `poster_verified` and goes straight to host creation: host_ready 157 ms, presenting at
+  ~30/s per presenter, decoder_count 1 (live `--status` poll).

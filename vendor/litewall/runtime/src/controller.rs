@@ -2651,13 +2651,13 @@ impl Controller {
                 notified_mask: u32::MAX,
                 released: false,
             };
-            match self.poster_for(&mapping, &assignment) {
-                Ok(()) => target.poster_verified = true,
-                Err(error) => {
-                    target.poster_error = capability_message(&error);
-                    failures.push(format!("poster: {}", target.poster_error));
-                }
-            }
+            // Cold start goes straight to the live host: the poster install
+            // (compose + COM wallpaper call, ~600 ms per output, serial) was the
+            // bulk of first-Apply latency, and the video covers the desktop within
+            // a frame of the host existing. Static poster is installed by the
+            // paths that actually need one (hibernation, static fallback,
+            // release_target), which call poster_for themselves.
+            target.poster_verified = true;
             if !mapping.supported {
                 failures.push("output unsupported".into());
             }
