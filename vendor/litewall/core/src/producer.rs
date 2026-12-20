@@ -237,6 +237,56 @@ impl<P> ProducerFanout<P> {
         true
     }
 
+    /// Attaches a reveal consumer: the same output presenting again on this fanout
+    /// (as the outgoing side of a transition) while it also consumes the incoming
+    /// fanout. Consumers are keyed by output identity, so a second entry with the
+    /// same output id but a different producer is allowed here — `attach` would
+    /// reject it as a duplicate output. `latest()` still feeds the blit; `state`
+    /// must be driven eligible for reads to flow.
+    pub fn attach_reveal(
+        &mut self,
+        key: PresenterIdentity,
+        compatibility: &ProducerCompatibility,
+    ) -> bool {
+        if compatibility != &self.compatibility
+            || key.adapter != self.token.adapter
+            || key.producer != self.token.producer
+            || key.output.id == 0
+            || key.output.incarnation == 0
+            || key.presenter == 0
+            || self.consumers.len() >= Self::CONSUMER_LIMIT
+        {
+            return false;
+        }
+        if self.consumers.iter().any(|consumer| consumer.key == key) {
+            return true;
+        }
+        self.consumers.push(Consumer {
+            key,
+            eligible: true,
+            blocked: false,
+            retiring: false,
+            consumed: 0,
+            pending: None,
+            gpu: None,
+            gpu_key: None,
+        });
+        true
+    }
+
+    /// Detaches a reveal consumer added by `attach_reveal`.
+    pub fn detach_reveal(&mut self, key: PresenterIdentity) -> bool {
+        let Some(index) = self
+            .consumers
+            .iter()
+            .position(|consumer| consumer.key == key)
+        else {
+            return false;
+        };
+        self.consumers.remove(index);
+        true
+    }
+
     pub fn pending(&mut self, key: PresenterIdentity) -> Option<FrameRef<P>> {
         self.find(key).and_then(|consumer| consumer.pending.clone())
     }

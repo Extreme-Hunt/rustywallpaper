@@ -74,3 +74,24 @@ Local changes on top of upstream 3.0.1:
   `presents` 30/s total, `decoder_count 1`). Added `PresenterDispatcher::any_ready` (core)
   and drain every ready presenter per wake. Measured on the left monitor: visible updates
   ~10/s -> ~26.5-30/s.
+- Live outgoing reveal + no swapchain rebuild (2026-12-20): a swap that starts a transition
+  (`transition_ms > 0`, video/gif) no longer replaces the outgoing producer in the leader's
+  domain in place — the group's producer goes on a NEW domain and the old domain/fanout keeps
+  decoding; the presenter stays attached as a consumer of the old fanout and
+  `service_transitions` blits its latest frame into the presenter's prev texture
+  (`blit_outgoing_sample`/`blit_outgoing_bgra` in `d3d.rs`, snapshot tex gained
+  `D3D11_BIND_RENDER_TARGET`) before advancing the reveal, so the unrevealed side keeps
+  playing instead of showing the still snapshot. Cost: 2 decoders during the reveal only.
+  `release_transition_old` (detach + `begin_empty` retire) runs when the reveal finishes; the
+  hold list (`held_reveal_domains`) blocks `begin_empty` mid-reveal and is dropped only when
+  the last presenter holding that domain releases; a swap arriving mid-reveal releases the
+  superseded hold first. `retire_progress` force-closes a reader whose flush passes
+  `retirement_end` (wedged outstanding read behind a detached consumer). Also: once a
+  presenter is on the Shader backend it stays there — `finish_transition` no longer promotes
+  back to DirectCompNv12 and `desired_backend`/`prepare` keep Shader during/after a
+  transition — removing the DComp<->Shader swapchain rebuild (2 dark frames, ~53 ms black)
+  at every swap; the BGRA swapchain is created once and reused (ResizeBuffers on size change).
+  Measured: 100-swap stress (1080p <-> 4K, circle, 2000 ms) 300/300
+  `swap: transition_ms=2000 circle=true snapshot=true`, `swap_t: total` <= 34 ms, first
+  transition frame 34-51 ms after swap done, `decoder_count` 1 after each reveal, no frame
+  mean < 30 in 33 ms captures, ~29.9 presents/s per presenter steady-state.

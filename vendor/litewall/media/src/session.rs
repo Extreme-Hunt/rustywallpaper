@@ -509,6 +509,14 @@ struct PresenterRecord {
     transition_last_sample: Option<SamplePayload>,
     transition_complete: Option<windows::Win32::Graphics::Direct3D11::ID3D11Query>,
     transition_next_tick: i64,
+    /// Outgoing domain held alive for the reveal (item 1): while a transition
+    /// runs, the old producer keeps decoding and its latest frame is blitted into the
+    /// presenter's prev texture each transition tick, so the unrevealed side keeps
+    /// playing. Released (detach + begin_empty retire) when the transition finishes.
+    transition_old_domain: Option<usize>,
+    transition_old_identity: Option<PresenterIdentity>,
+    transition_old_format: Option<VideoFormat>,
+    transition_old_seq: u64,
     traced_revision: u64,
     retired: bool,
     preunlock_priming: bool,
@@ -1527,6 +1535,10 @@ struct MediaOwner {
     domains: Vec<DomainState>,
     /// readers replaced by a hot swap: closed in the background, reaped off the command path
     retired_readers: Vec<Reader>,
+    /// outgoing producers held open for a reveal (item 1), by domain index. Their
+    /// readers are NOT in `retired_readers` until the reveal ends; `begin_empty`
+    /// skips these domains so they are not retired mid-reveal.
+    held_reveal_domains: Vec<usize>,
     presenters: Vec<PresenterRecord>,
     dispatch: PresenterDispatcher,
     ledger: AdapterDomains,
@@ -1555,6 +1567,7 @@ impl MediaOwner {
             shared,
             domains: Vec::new(),
             retired_readers: Vec::new(),
+            held_reveal_domains: Vec::new(),
             presenters: Vec::new(),
             dispatch: PresenterDispatcher::new(),
             ledger: AdapterDomains::new(),
@@ -2145,6 +2158,10 @@ impl MediaOwner {
             transition_last_sample: None,
             transition_complete: None,
             transition_next_tick: 0,
+            transition_old_domain: None,
+            transition_old_identity: None,
+            transition_old_format: None,
+            transition_old_seq: 0,
             traced_revision: u64::MAX,
             retired: false,
             preunlock_priming: false,
@@ -3134,6 +3151,13 @@ impl MediaOwner {
                 let leader = position == 0;
                 let p_idx = prepared[mi].p_idx;
                 let old_domain_idx = prepared[mi].old_domain_idx;
+                // Item 1: does this member's swap start a transition? Then the
+                // outgoing producer is held for the reveal (see leader branch).
+                let hold_old = prepared[mi].req.transition_ms > 0
+                    && matches!(
+                        self.domains[old_domain_idx].producer.media,
+                        DomainMedia::Video | DomainMedia::Gif { .. }
+                    );
                 let ti = std::time::Instant::now();
                 for _ in 0..40 {
                     match self.release_gpu(p_idx) {
@@ -3210,6 +3234,8 @@ impl MediaOwner {
                     if let Some(native) = self.presenters[p_idx].native.as_mut() {
                         native.clear_transition_state();
                     }
+                    // hard cut: any previous reveal's held producer retires now
+                    self.release_transition_old(p_idx);
                 }
 
                 let fit = if prepared[mi].req.fit.is_empty() {
@@ -3303,7 +3329,15 @@ impl MediaOwner {
                                 .find(presenter.identity)
                                 .is_some_and(|state| !state.retiring)
                     });
-                    let target_domain_idx = if only_members {
+                    // Item 1: a swap that starts a transition keeps the outgoing
+                    // producer alive for the reveal. Instead of replacing it in
+                    // place, the group's producer goes on a NEW domain (the push
+                    // path below); the old domain/fanout keeps decoding and the
+                    // presenter stays attached as its consumer until the reveal
+                    // finishes (release_transition_old then retires it). Without
+                    // a transition the in-place replace below is unchanged: the
+                    // old reader is closed async off the command path.
+                    let target_domain_idx = if only_members && !hold_old {
                         let fanout = groups[gi].fanout.take().unwrap();
                         drop(self.domains[old_domain_idx].fanout.replace(fanout));
                         let producer = groups[gi].producer.take().unwrap();
@@ -3377,9 +3411,33 @@ impl MediaOwner {
                     identity.producer = token.producer;
                     identity
                 };
-                if old_domain_idx != target_domain_idx {
+                // A swap arriving while the previous reveal still runs supersedes
+                // that reveal's hold: release it first (detach; begin_empty's live
+                // check keeps the domain if this presenter still sits on it, and the
+                // hold block below re-holds it when it is this swap's outgoing).
+                if self.presenters[p_idx].transition_old_domain.is_some() {
+                    self.release_transition_old(p_idx);
+                }
+                if old_domain_idx != target_domain_idx && !hold_old {
                     if let Some(old_fanout) = self.domains[old_domain_idx].fanout.as_mut() {
                         let _ = old_fanout.detach(old_identity);
+                    }
+                }
+                // Item 1: with the outgoing producer held for the reveal, the
+                // presenter stays attached to the old fanout as a consumer (reads
+                // keep flowing; service_transitions blits its latest frame into
+                // the prev texture). release_transition_old detaches it at finish.
+                if hold_old && old_domain_idx != target_domain_idx {
+                    self.presenters[p_idx].transition_old_domain = Some(old_domain_idx);
+                    self.presenters[p_idx].transition_old_identity = Some(old_identity);
+                    self.presenters[p_idx].transition_old_format =
+                        Some(self.domains[old_domain_idx].producer.format.clone());
+                    self.presenters[p_idx].transition_old_seq = 0;
+                    if !self.held_reveal_domains.contains(&old_domain_idx) {
+                        self.held_reveal_domains.push(old_domain_idx);
+                    }
+                    if let Some(old_fanout) = self.domains[old_domain_idx].fanout.as_mut() {
+                        let _ = old_fanout.state(old_identity, true, false);
                     }
                 }
                 let compatibility = self.domains[target_domain_idx]
@@ -3433,6 +3491,7 @@ impl MediaOwner {
                     if let Some(native) = presenter.native.as_mut() {
                         native.clear_transition_state();
                     }
+                    self.release_transition_old(p_idx);
                 }
                 if swap_debug {
                     eprintln!("swap_t: item p{p_idx} {}ms", ti.elapsed().as_millis());
@@ -3473,6 +3532,103 @@ impl MediaOwner {
         }
     }
 
+    /// Releases the outgoing producer held for a reveal (item 1): detach the reveal
+    /// consumer from the old fanout, drop the held domain from the reveal hold list,
+    /// and retire the old domain via `begin_empty` (its reader then closes through
+    /// the normal retire path). Called when the transition finishes or is cleared.
+    fn release_transition_old(&mut self, p_idx: usize) {
+        let Some(old_domain) = self.presenters[p_idx].transition_old_domain.take() else {
+            return;
+        };
+        let old_identity = self.presenters[p_idx].transition_old_identity.take();
+        self.presenters[p_idx].transition_old_format = None;
+        self.presenters[p_idx].transition_old_seq = 0;
+        if let Some(old_identity) = old_identity {
+            if let Some(fanout) = self.domains[old_domain].fanout.as_mut() {
+                let _ = fanout.detach_reveal(old_identity);
+                let _ = fanout.detach(old_identity);
+            }
+        }
+        // The presenter has moved to the incoming domain. The old domain may still
+        // serve other presenters that were NOT part of this swap (shared decoder):
+        // begin_empty's live check decides — retiring here only when nothing live
+        // remains (or when this presenter's reveal was the last consumer).
+        let still_held = self
+            .presenters
+            .iter()
+            .any(|presenter| presenter.transition_old_domain == Some(old_domain));
+        if !still_held {
+            // Last presenter released: drop the hold guard, then retire the domain.
+            self.held_reveal_domains.retain(|d| *d != old_domain);
+            self.begin_empty(old_domain);
+        }
+        if std::env::var_os("RW_DEBUG").is_some() {
+            eprintln!(
+                "swap_t: reveal hold released p{p_idx} old_domain {old_domain} still_held={still_held}"
+            );
+        }
+    }
+
+    /// Blits the held outgoing producer's latest frame into the presenter's prev
+    /// texture (item 1), so the unrevealed side of the reveal keeps playing.
+    /// Returns true when a new outgoing frame was blitted.
+    fn blit_transition_old(&mut self, p_idx: usize) -> bool {
+        let Some(old_domain) = self.presenters[p_idx].transition_old_domain else {
+            return false;
+        };
+        if old_domain >= self.domains.len() {
+            return false;
+        }
+        let Some(old_fmt) = self.presenters[p_idx].transition_old_format.clone() else {
+            return false;
+        };
+        let Some(frame) = self.domains[old_domain]
+            .fanout
+            .as_ref()
+            .and_then(|fanout| fanout.latest())
+        else {
+            return false;
+        };
+        if frame.sequence == self.presenters[p_idx].transition_old_seq
+            && self.presenters[p_idx].transition_old_seq != 0
+        {
+            return false;
+        }
+        let presents = self.presenters[p_idx].presents as u32;
+        let Some(native) = self.presenters[p_idx].native.as_mut() else {
+            return false;
+        };
+        let result = match &frame.payload {
+            SamplePayload::Media(sample) => native.blit_outgoing_sample(
+                sample,
+                old_fmt.width,
+                old_fmt.height,
+                old_fmt.is_bgra,
+                old_fmt.is_sw_nv12,
+                presents,
+            ),
+            SamplePayload::Bgra {
+                pixels,
+                width,
+                height,
+            } => native.blit_outgoing_bgra(
+                pixels,
+                *width,
+                *height,
+                (*width as usize) * 4,
+                presents,
+                old_fmt.is_bgra,
+            ),
+        };
+        match result {
+            Ok(()) => {
+                self.presenters[p_idx].transition_old_seq = frame.sequence;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     fn service_transitions(&mut self, content_deadline: &mut i64) {
         const TRANSITION_FRAME_TICKS: i64 = 166_667; // ~60 FPS
         self.service_retired_readers();
@@ -3502,6 +3658,7 @@ impl MediaOwner {
                     self.presenters[p_idx].transition_last_sample = None;
                     self.presenters[p_idx].transition_complete = None;
                     self.presenters[p_idx].transition_next_tick = 0;
+                    self.release_transition_old(p_idx);
                 }
                 continue;
             }
@@ -3533,6 +3690,11 @@ impl MediaOwner {
                 self.presenters[p_idx].transition_complete = None;
             }
 
+            // Item 1: keep the outgoing side playing — blit the held old
+            // producer's latest frame into the prev texture BEFORE advancing the
+            // reveal, so this tick's frame already shows the current old frame.
+            let _blitted = self.blit_transition_old(p_idx);
+
             let finished = {
                 let Some(native) = self.presenters[p_idx].native.as_mut() else {
                     continue;
@@ -3548,6 +3710,11 @@ impl MediaOwner {
             } else {
                 false
             };
+            if finished {
+                // Reveal over: the outgoing producer can retire now (back to one
+                // decoder). finish_transition above already dropped the prev tex.
+                self.release_transition_old(p_idx);
+            }
 
             let presents = self.presenters[p_idx].presents as u32;
             let (is_image, is_bgra, is_sw_nv12, fmt_w, fmt_h) = {
@@ -3611,6 +3778,7 @@ impl MediaOwner {
                         self.presenters[p_idx].transition_last_sample = None;
                         self.presenters[p_idx].transition_complete = None;
                         self.presenters[p_idx].transition_next_tick = 0;
+                        self.release_transition_old(p_idx);
                         continue;
                     }
                     if res >= 0 {
@@ -4198,6 +4366,10 @@ impl MediaOwner {
                     }
                 }
             }
+            if finished_on_frame {
+                // Reveal over on the present path: retire the held outgoing producer.
+                self.release_transition_old(index);
+            }
             if !finished_on_frame
                 && self.presenters[index]
                     .native
@@ -4568,6 +4740,12 @@ impl MediaOwner {
         {
             return;
         }
+        // Item 1: a domain held as the outgoing side of a reveal is not empty yet —
+        // its presenter (now on the incoming domain) still consumes it. The hold is
+        // released by release_transition_old at finish_transition time.
+        if self.held_reveal_domains.contains(&index) {
+            return;
+        }
         let live = self.presenters.iter().any(|presenter| {
             presenter.domain == index
                 && !presenter.retired
@@ -4584,6 +4762,9 @@ impl MediaOwner {
         domain.running = false;
         domain.retirement_end = now_ticks() + RETIREMENT_TICKS;
         let _ = domain.producer.source.begin_close();
+        if std::env::var_os("RW_DEBUG").is_some() {
+            eprintln!("swap_t: begin_empty retiring domain {index}");
+        }
         self.reconcile_audio_domain();
     }
 
@@ -4644,6 +4825,9 @@ impl MediaOwner {
             domain.fanout = None;
             domain.native = None;
             domain.closed = true;
+            if std::env::var_os("RW_DEBUG").is_some() {
+                eprintln!("swap_t: domain {index} closed after retire");
+            }
             let lease = domain.lease;
             let last = !self
                 .domains
@@ -4653,10 +4837,31 @@ impl MediaOwner {
                 let _ = self.ledger.retire(lease);
                 let _ = self.ledger.release(lease);
             }
+            // Status must reflect the closed domain (decoder_count back to 1)
+            // without waiting for the next swap/settings write.
+            self.update_info();
             return;
         }
         if now_ticks() >= self.domains[index].retirement_end {
-            self.domains[index].quarantined = true;
+            let domain = &mut self.domains[index];
+            if !domain.quarantined {
+                domain.quarantined = true;
+                if std::env::var_os("RW_DEBUG").is_some() {
+                    eprintln!(
+                        "swap_t: domain {index} QUARANTINED pending={} flushing={} closed={}",
+                        domain.producer.source.pending,
+                        domain.producer.source.flushing,
+                        domain.producer.source.closed
+                    );
+                }
+            }
+            // The flush past its deadline means an outstanding async read is
+            // wedged behind a detached consumer. Force the close: begin_close
+            // already closed the callback (late callbacks early-return), so
+            // dropping the reader now is safe and lets retire_progress finish.
+            if domain.producer.source.flushing && !domain.producer.source.closed {
+                domain.producer.source.finish_close();
+            }
         }
     }
 

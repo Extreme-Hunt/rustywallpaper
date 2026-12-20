@@ -1557,6 +1557,8 @@ pub struct VideoPresenter {
     flip_scratch: Vec<u8>,
     transition_prev_tex: Option<ID3D11Texture2D>,
     transition_prev_srv: Option<ID3D11ShaderResourceView>,
+    /// RTV over the prev texture, for blitting live outgoing frames into it
+    transition_prev_rtv: Option<ID3D11RenderTargetView>,
     /// one persistent snapshot texture (swap size), reused by every transition so a switch
     /// allocates 0 new MB
     transition_snapshot_cache: Option<(u32, u32, ID3D11Texture2D, ID3D11ShaderResourceView)>,
@@ -1644,6 +1646,7 @@ impl VideoPresenter {
             flip_scratch: Vec::new(),
             transition_prev_tex: None,
             transition_prev_srv: None,
+            transition_prev_rtv: None,
             transition_snapshot_cache: None,
             transition_start_ticks: None,
             transition_duration_ticks: 0,
@@ -1701,6 +1704,7 @@ impl VideoPresenter {
     pub fn clear_transition_state(&mut self) {
         self.transition_prev_srv = None;
         self.transition_prev_tex = None;
+        self.transition_prev_rtv = None;
         self.transition_start_ticks = None;
         self.transition_duration_ticks = 0;
         self.transition_alpha = 1.0;
@@ -1754,7 +1758,10 @@ impl VideoPresenter {
                                 Quality: 0,
                             },
                             Usage: D3D11_USAGE_DEFAULT,
-                            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                            // RENDER_TARGET too: live outgoing frames are blitted into
+                            // this texture during the reveal, not just copied once.
+                            BindFlags: (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0
+                                as u32,
                             CPUAccessFlags: 0,
                             MiscFlags: 0,
                         };
@@ -2016,19 +2023,186 @@ impl VideoPresenter {
         (alpha, elapsed >= self.transition_duration_ticks)
     }
 
-    /// Completes any active crossfade, drops the snapshot texture immediately, and promotes
-    /// eligible NV12 streams back to Tier-1 DirectComposition when neutral. Returns `true` if
-    /// the presenter reconfigured onto `DirectCompNv12`.
+    /// Lazily creates the RTV over `transition_prev_tex` (render-target bind required).
+    /// Returns false when there is no snapshot texture or it has no RTV bind — the
+    /// caller then keeps showing the still snapshot from `capture_transition_snapshot`.
+    fn ensure_transition_prev_rtv(&mut self) -> Result<bool> {
+        if self.transition_prev_rtv.is_some() {
+            return Ok(true);
+        }
+        let Some(tex) = self.transition_prev_tex.clone() else {
+            return Ok(false);
+        };
+        let desc = D3D11_RENDER_TARGET_VIEW_DESC {
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_RENDER_TARGET_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_RTV { MipSlice: 0 },
+            },
+        };
+        let mut rtv = None;
+        match hr(
+            unsafe {
+                self.domain
+                    .device
+                    .CreateRenderTargetView(&tex, Some(&desc), Some(&mut rtv))
+            },
+            "transition prev RTV",
+        ) {
+            Ok(()) => {
+                self.transition_prev_rtv = rtv;
+                Ok(self.transition_prev_rtv.is_some())
+            }
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Renders `sample` into the outgoing (prev) texture so the unrevealed side of the
+    /// reveal keeps playing instead of showing the still snapshot taken at swap time.
+    /// `old_w`/`old_h` are the outgoing format size; the draw fits the sample into the
+    /// prev texture (swap size) with the usual fill/fit rects for the old format.
+    /// No-op (Ok) when there is no live prev texture.
+    pub fn blit_outgoing_sample(
+        &mut self,
+        sample: &IMFSample,
+        old_w: u32,
+        old_h: u32,
+        old_is_bgra: bool,
+        old_is_sw_nv12: bool,
+        frame: u32,
+    ) -> Result<()> {
+        if !self.transition_active() || self.backend != PresentBackend::Shader {
+            return Ok(());
+        }
+        if !self.ensure_transition_prev_rtv()? {
+            return Ok(());
+        }
+        let prev_rtv = self.transition_prev_rtv.clone().unwrap();
+        let _ = prev_rtv;
+        // Remember the live presenter state: the incoming video owns last_format/fit.
+        let saved_format = self.last_format.clone();
+        let saved_fit = self.fit.clone();
+        let saved_span = self.span_crop;
+        let saved_visual = self.last_visual;
+        let saved_alpha = self.transition_alpha;
+        self.last_format = VideoFormat {
+            width: old_w.max(2),
+            height: old_h.max(2),
+            is_bgra: old_is_bgra,
+            is_sw_nv12: old_is_sw_nv12,
+            source: windows::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: old_w.max(2) as i32,
+                bottom: old_h.max(2) as i32,
+            },
+            ..saved_format.clone()
+        };
+        // alpha 1 = fully "next" in the shader's crossfade params; the prev draw must
+        // show the sample itself, so neutralize the transition blend for this draw.
+        self.transition_alpha = 1.0;
+        self.last_visual = VisualSettings::default();
+        let render = self.render_sample(sample, frame, old_is_bgra, old_is_sw_nv12, old_w, old_h);
+        let ctx = self.domain.context.clone();
+        let result = match render {
+            Ok(_query) => {
+                // The sample was rendered into the backbuffer (the draw above targets
+                // the swapchain RTV); copy it into the prev texture for the next frame.
+                // CopyResource between same-format DEFAULT textures needs no RTV, but
+                // the copy is the cheap path that keeps the prev texture live.
+                let _ = prev_rtv;
+                if let Some(back) = self.backbuffer.clone() {
+                    if let Some(prev) = self.transition_prev_tex.clone() {
+                        unsafe {
+                            ctx.CopyResource(&prev, &back);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        self.last_format = saved_format;
+        self.fit = saved_fit;
+        self.span_crop = saved_span;
+        self.last_visual = saved_visual;
+        self.transition_alpha = saved_alpha;
+        if let Some(shader) = self.shader.as_mut() {
+            shader.last_params = None;
+        }
+        result
+    }
+
+    /// BGRA variant of `blit_outgoing_sample` (GIF/image outgoing producers).
+    pub fn blit_outgoing_bgra(
+        &mut self,
+        bgra: &[u8],
+        img_w: u32,
+        img_h: u32,
+        src_stride: usize,
+        frame: u32,
+        old_is_bgra: bool,
+    ) -> Result<()> {
+        if !self.transition_active() || self.backend != PresentBackend::Shader {
+            return Ok(());
+        }
+        if !self.ensure_transition_prev_rtv()? {
+            return Ok(());
+        }
+        let saved_format = self.last_format.clone();
+        let saved_fit = self.fit.clone();
+        let saved_span = self.span_crop;
+        let saved_visual = self.last_visual;
+        let saved_alpha = self.transition_alpha;
+        self.last_format = VideoFormat {
+            width: img_w.max(2),
+            height: img_h.max(2),
+            is_bgra: old_is_bgra,
+            source: windows::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: img_w.max(2) as i32,
+                bottom: img_h.max(2) as i32,
+            },
+            ..saved_format.clone()
+        };
+        self.transition_alpha = 1.0;
+        self.last_visual = VisualSettings::default();
+        let render = self.render_bgra(bgra, img_w, img_h, src_stride, frame);
+        let ctx = self.domain.context.clone();
+        let result = match render {
+            Ok(_) => {
+                if let Some(back) = self.backbuffer.clone() {
+                    if let Some(prev) = self.transition_prev_tex.clone() {
+                        unsafe {
+                            ctx.CopyResource(&prev, &back);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        self.last_format = saved_format;
+        self.fit = saved_fit;
+        self.span_crop = saved_span;
+        self.last_visual = saved_visual;
+        self.transition_alpha = saved_alpha;
+        if let Some(shader) = self.shader.as_mut() {
+            shader.last_params = None;
+        }
+        result
+    }
+
+    /// Completes any active crossfade and drops the snapshot texture immediately.
+    ///
+    /// Deliberately does NOT promote back to DirectCompNv12 afterwards: the promotion
+    /// (Shader -> DComp at finish, DComp -> Shader at the next swap's prepare) tore the
+    /// swapchain down twice per swap and left ~2 black frames on screen (~53 ms).
+    /// Staying on the Shader backend keeps one persistent BGRA swapchain across swaps;
+    /// explicit triggers (resize, visual/fit changes) can still reconfigure.
     pub fn finish_transition(&mut self) -> bool {
         self.clear_transition_state();
-        if self.last_format.width > 0 && self.last_format.height > 0 {
-            let wanted = self.desired_backend(&self.last_format);
-            if wanted != self.backend {
-                let prev = self.backend;
-                let _ = self.reconfigure_backend();
-                return prev != self.backend && self.backend == PresentBackend::DirectCompNv12;
-            }
-        }
         false
     }
 
@@ -2050,8 +2224,14 @@ impl VideoPresenter {
         if format.is_sw_nv12 {
             return PresentBackend::Shader;
         }
-        if self.transition_active() && (format.is_bgra || self.domain.supports_nv12_srv) {
-            return PresentBackend::Shader;
+        // During a transition the Shader backend renders prev-vs-next; once the
+        // presenter is on Shader it stays there (see finish_transition) so a swap
+        // never tears the swapchain down to chase DirectComp and back.
+        if self.transition_active() || self.backend == PresentBackend::Shader {
+            if format.is_bgra || self.domain.supports_nv12_srv {
+                return PresentBackend::Shader;
+            }
+            return PresentBackend::VideoProcessor;
         }
         let can_dcomp = !format.is_bgra
             && !format.is_sw_nv12
@@ -2460,12 +2640,29 @@ impl VideoPresenter {
         } else {
             fit.into()
         };
+        // A swap onto a presenter that is already on the Shader backend stays there:
+        // prepare() is called while the transition snapshot is live, and reconfiguring
+        // here is what tore the DComp swapchain down at every swap (the dark frames).
+        if self.transition_active() && self.backend == PresentBackend::Shader {
+            if self.domain.supports_nv12_srv || format.is_bgra {
+                return self.prepare_shader(format);
+            }
+        }
         self.reconfigure_backend()
     }
 
     fn reconfigure_backend(&mut self) -> Result<()> {
         let format = self.last_format.clone();
         let wanted = self.desired_backend(&format);
+        // Already on Shader with a live transition: re-prepare the shader pipeline
+        // in place. setup_hwnd_swapchain only rebuilds from DComp or no swapchain,
+        // so an existing BGRA swapchain is reused (ResizeBuffers if size changed).
+        if wanted == PresentBackend::Shader
+            && self.backend == PresentBackend::Shader
+            && self.transition_active()
+        {
+            return self.prepare_shader(&format);
+        }
         match wanted {
             PresentBackend::DirectCompNv12 => {
                 if self.prepare_dcomp(&format).is_ok() {
