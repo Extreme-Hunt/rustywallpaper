@@ -275,20 +275,22 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
                     pad + index as f32 * (fit_w + 6.0),
                     185.0,
                     fit_w,
-                    46.0,
+                    28.0,
                 );
             }
 
-            put(272, Pane::Right, pad + iw - 108.0, 268.0, 38.0, 22.0);
-            put(249, Pane::Right, pad + iw - 64.0, 268.0, 64.0, 22.0);
-            put(248, Pane::Right, pad, 294.0, iw, 24.0);
+            // Speed: value pills beside the label, slider directly under them (was a
+            // ~26 px dead zone between pills and track).
+            put(272, Pane::Right, pad + iw - 108.0, 248.0, 38.0, 22.0);
+            put(249, Pane::Right, pad + iw - 64.0, 248.0, 64.0, 22.0);
+            put(248, Pane::Right, pad, 278.0, iw, 24.0);
             let fps_w = (iw - 18.0) / 4.0;
             for index in 0..4 {
                 put(
                     256 + index,
                     Pane::Right,
                     pad + index as f32 * (fps_w + 6.0),
-                    352.0,
+                    340.0,
                     fps_w,
                     28.0,
                 );
@@ -298,7 +300,7 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
                     273 + index,
                     Pane::Right,
                     pad + index as f32 * (fps_w + 6.0),
-                    402.0,
+                    390.0,
                     fps_w,
                     28.0,
                 );
@@ -309,7 +311,7 @@ pub fn layout(width: f32, height: f32, page: i32, inspector_tab: i32) -> Scene {
                     WALLPAPER_SOURCE_BASE + index,
                     Pane::Right,
                     pad + index as f32 * (dl_w + 8.0),
-                    468.0,
+                    446.0,
                     dl_w,
                     28.0,
                 );

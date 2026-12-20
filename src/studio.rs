@@ -424,7 +424,10 @@ impl Studio {
             videos,
             selected,
             fit: Fit::Fill,
-            playing: engine::status(),
+            // Not queried here: with no engine running, status() spawns one and polls
+            // for its pipe (up to ~6 s) — on the UI thread that froze the window after
+            // first paint. The 1.2 s poller above fills this in on its first tick.
+            playing: None,
             note: None,
             inspector_tab: layout::INSPECTOR_TAB_PLAYBACK,
             page: layout::PAGE_WALLPAPER,
@@ -1717,7 +1720,7 @@ impl Render for Studio {
                     }))
                     .into_any_element(),
             );
-            kids.push(cap(x, ctl(245).y - 12.0, "FRAMING"));
+            kids.push(cap(x, ctl(245).y - 12.0, "FIT MODE"));
             for (k, name) in ["Fill", "Fit", "Stretch", "Center"].into_iter().enumerate() {
                 let r = ctl([245, 246, 247, 254][k]);
                 let f = [Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center][k];
@@ -1737,8 +1740,9 @@ impl Render for Studio {
                         .into_any_element(),
                 );
             }
-            kids.push(head(x, ctl(272).y - 28.0, "Motion"));
-            kids.push(cap(x, ctl(272).y - 12.0, "SPEED"));
+            // Motion heading, then SPEED label on the pills' row (slider directly below).
+            kids.push(head(x, ctl(272).y - 22.0, "Motion"));
+            kids.push(cap(x, ctl(272).y + 3.0, "SPEED"));
             let sp = self.settings.speed;
             kids.push(
                 at(ctl(272))
@@ -1816,7 +1820,8 @@ impl Render for Studio {
                     )
                     .into_any_element(),
             );
-            kids.push(cap(x, ctl(256).y - 12.0, "FRAME RATE CAP"));
+            kids.push(head(x, ctl(256).y - 28.0, "Performance"));
+            kids.push(cap(x, ctl(256).y - 12.0, "FRAME RATE CAP (FPS)"));
             for (k, fps) in [None, Some(30u32), Some(60), Some(120)].into_iter().enumerate() {
                 let r = ctl(256 + k as i32);
                 let on = self.settings.max_fps == fps;
@@ -1840,7 +1845,7 @@ impl Render for Studio {
                 );
             }
             kids.push(cap(x, ctl(273).y - 12.0, "CROSSFADE TRANSITION"));
-            for (k, (ms, label)) in [(0u64, "Off"), (300, "300ms"), (500, "500ms"), (1000, "1s")]
+            for (k, (ms, label)) in [(0u64, "Off"), (300, "0.3s"), (500, "0.5s"), (1000, "1s")]
                 .into_iter()
                 .enumerate()
             {
@@ -1861,10 +1866,11 @@ impl Render for Studio {
                         .into_any_element(),
                 );
             }
+            // External sources are tertiary: quiet text buttons, not full settings pills.
             kids.push(cap(
                 x,
                 ctl(layout::WALLPAPER_SOURCE_BASE).y - 12.0,
-                "DOWNLOAD LIVE WALLPAPERS",
+                "GET MORE WALLPAPERS",
             ));
             for (k, src) in social_links::WallpaperSources::all
                 .into_iter()
@@ -1875,7 +1881,7 @@ impl Render for Studio {
                     at(r)
                         .child(
                             Button::new(("src", k))
-                                .label(format!("{} ↗", src.name))
+                                .label(src.name)
                                 .w_full()
                                 .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
                                     let _ = Command::new("cmd")

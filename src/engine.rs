@@ -132,10 +132,14 @@ pub fn call(args: &[&str]) -> Result<Value, String> {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
     }
-    child.spawn().map_err(|e| e.to_string())?;
+    let mut spawned = child.spawn().map_err(|e| e.to_string())?;
     // it answers the first command itself and then serves the pipe: wait for the pipe, then
-    // ask it for the state that command produced
+    // ask it for the state that command produced. Bail as soon as the child exits (a bare
+    // --status answers and leaves without ever serving) instead of polling the full 6 s.
     for _ in 0..400 {
+        if matches!(spawned.try_wait(), Ok(Some(_))) {
+            return Err("engine did not come up".to_string());
+        }
         if litewall_win::ipc::pipe_present(id) {
             let mut status = litewall_core::config::Command::default();
             status.verb = "status".into();
