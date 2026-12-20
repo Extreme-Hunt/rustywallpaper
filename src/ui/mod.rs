@@ -1,3 +1,6 @@
 //! Studio UI modules: chrome (shell), pages, inspector, shared controls.
 
 pub mod inspector;
+pub mod pages_preferences;
+pub mod pages_playlists;
+pub mod pages_performance;
