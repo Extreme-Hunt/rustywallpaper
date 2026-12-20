@@ -771,6 +771,13 @@ fn main() {
                 window_background: look.material,
                 ..TitleBar::window_options()
             };
+            // the OS-level title (not the one drawn in the title bar): without it the window
+            // has an empty title and desktop tools (cua-driver, Alt-Tab, accessibility) cannot
+            // find it by name
+            let mut options = options;
+            let mut titlebar = options.titlebar.take().unwrap_or_default();
+            titlebar.title = Some("RustyWallpaper".into());
+            options.titlebar = Some(titlebar);
             gpui_kit::open_window(options, cx, move |_, cx| cx.new(|cx| Studio::new(look, cx)))
                 .detach_and_log_err(cx);
         });
