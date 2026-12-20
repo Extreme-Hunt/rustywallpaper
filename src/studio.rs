@@ -2530,64 +2530,17 @@ impl Render for Studio {
         let hover = p.hover;
         let sel = p.selection;
 
-        // LiteWallpaper's layout geometry (vendored src/layout.rs): its page starts under the
-        // 34 px title bar, so the scene is computed for the height left below it and every y is
-        // shifted by TITLE_BAR_HEIGHT.
-        // the scene is drawn inside the content div below the 34 px TitleBar, so no y shift
-        const TB: f32 = 0.0;
+        // Flex shell (2026-12-21): the vendored LiteWallpaper rect table
+        // (`layout::layout`) no longer places the studio's chrome — the
+        // sidebar, columns and footer are flex panes that breathe with
+        // the window instead of clipping at one size. `sc` survives only
+        // for the flow pages' right-pane widths (`sc.right.w`) and the
+        // sidebar/inspector widths.
         let vp = window.viewport_size();
         let w = f32::from(vp.width);
         let h = f32::from(vp.height);
-        let sc = layout::layout(
-            w,
-            (h - 34.0).max(200.0),
-            self.page,
-            self.inspector_tab,
-        );
-        let ctl = |id: i32| -> layout::Rect {
-            match sc.controls.iter().find(|c| c.id == id) {
-                Some(c) => {
-                    let (ox, oy) = match c.pane {
-                        layout::Pane::Shell => (0.0, 0.0),
-                        layout::Pane::Center => (sc.center.x, sc.center.y),
-                        layout::Pane::Right => (sc.right.x, sc.right.y),
-                    };
-                    layout::Rect::new(c.rect.x + ox, c.rect.y + oy + TB, c.rect.w, c.rect.h)
-                }
-                None => layout::Rect::new(0.0, 0.0, 0.0, 0.0),
-            }
-        };
-        let at = |r: layout::Rect| {
-            div()
-                .absolute()
-                .left(px(r.x))
-                .top(px(r.y))
-                .w(px(r.w))
-                .h(px(r.h))
-        };
-        let cap = |x: f32, y: f32, text: &str| -> AnyElement {
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .h(px(16.))
-                .flex()
-                .items_center()
-                .text_xs()
-                .text_color(muted)
-                .child(text.to_string())
-                .into_any_element()
-        };
-        let head = |x: f32, y: f32, text: &str| -> AnyElement {
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .text_sm()
-                .text_color(fg)
-                .child(text.to_string())
-                .into_any_element()
-        };
+        let sc = layout::layout(w, (h - 34.0).max(200.0), self.page, self.inspector_tab);
+
         let sel_video = self.selected.and_then(|i| self.videos.get(i)).cloned();
         let sel_name = sel_video
             .as_ref()
@@ -2606,222 +2559,7 @@ impl Render for Studio {
             .map(|e| e.to_string_lossy().to_uppercase())
             .unwrap_or_default();
 
-        let mut kids: Vec<AnyElement> = Vec::new();
-
-        // ---------- sidebar ----------
-        kids.push(
-            at(sc.sidebar)
-                .border_r_1()
-                .border_color(border)
-                .into_any_element(),
-        );
-        kids.push(
-            div()
-                .absolute()
-                .left(px(14.))
-                .top(px(TB + 14.))
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child({
-                    let tile = div()
-                        .w(px(32.))
-                        .h(px(32.))
-                        .flex_none()
-                        .rounded(px(8.))
-                        .overflow_hidden();
-                    // the master mark at tile size (brand.rs: the 512 reads
-                    // heavier than needed and the fast downscale softens it)
-                    match brand::mark_tile(self.look.accent_base) {
-                        Some(mark) => tile.child(
-                            img(mark).w_full().h_full().object_fit(ObjectFit::Contain),
-                        ),
-                        None => tile
-                            .bg(accent)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(p.accent_text)
-                            .child("R"),
-                    }
-                })
-                .child(div().text_sm().child("RustyWallpaper"))
-                .into_any_element(),
-        );
-        // the five page entries of LiteWallpaper's sidebar: all live now
-        // (Widgets included — PAGE_WIDGETS is a real page).
-        for (i, name) in ["Wallpaper", "Playlists", "Preferences", "Performance", "Widgets"]
-            .into_iter()
-            .enumerate()
-        {
-            let r = ctl(180 + i as i32);
-            let page_id = [
-                layout::PAGE_WALLPAPER,
-                layout::PAGE_PLAYLISTS,
-                layout::PAGE_PREFERENCES,
-                layout::PAGE_DESKTOP,
-                layout::PAGE_WIDGETS,
-            ][i];
-            let on = self.page == page_id && page_id >= 0;
-            let mut row = div()
-                .id(("nav", i))
-                .absolute()
-                .left(px(r.x))
-                .top(px(r.y))
-                .w(px(r.w))
-                .h(px(r.h))
-                .rounded(px(6.))
-                .px_2()
-                .flex()
-                .items_center()
-                .text_sm()
-                .child(name.to_string());
-            row = if on {
-                row.relative()
-                    .bg(sel)
-                    .text_color(fg)
-                    .child(selection_pill(accent))
-            } else if page_id >= 0 {
-                row.text_color(muted)
-                    .hover(|s| s.bg(hover))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.goto_page(page_id, cx);
-                    }))
-            } else {
-                row.text_color(faint)
-            };
-            kids.push(row.into_any_element());
-        }
-        kids.push(
-            div()
-                .absolute()
-                .left(px(14.))
-                .top(px(TB + sc.library_title_y))
-                .h(px(18.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().text_xs().text_color(muted).child("LIBRARY"))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(faint)
-                        .child(format!("{}", self.videos.len())),
-                )
-                .into_any_element(),
-        );
-        kids.push(
-            at(ctl(140))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .bg(hover)
-                .px_2()
-                .flex()
-                .items_center()
-                .child(Input::new(&self.search_state).appearance(false).px_0())
-                .into_any_element(),
-        );
-        let sort_label = ["Manual", "Name", "Size"][self.sort_mode.clamp(0, 2) as usize];
-        // WE-shaped library view toggle (List/Grid), beside the sort combo:
-        // persisted studio-side (`library_grid`), same filters/selection.
-        let grid_rect = ctl(141);
-        let grid_btn = layout::Rect::new(
-            grid_rect.x + grid_rect.w + 6.0,
-            grid_rect.y,
-            34.0,
-            grid_rect.h,
-        );
-        kids.push(
-            at(grid_btn)
-                .id("library-view-toggle")
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .bg(hover)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(if self.settings.library_grid { accent } else { muted })
-                .hover(|s| s.bg(sel))
-                .child(glyph(
-                    if self.settings.library_grid {
-                        '\u{E8A9}'
-                    } else {
-                        '\u{E8FD}'
-                    },
-                    13.,
-                    muted,
-                ))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.settings.library_grid = !this.settings.library_grid;
-                    save_settings(&this.settings);
-                    cx.notify();
-                }))
-                .into_any_element(),
-        );
-        kids.push(
-            at(layout::Rect::new(
-                ctl(141).x,
-                ctl(141).y,
-                ctl(141).w - 40.0,
-                ctl(141).h,
-            ))
-                .id("sort-combo")
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .bg(hover)
-                .px_2()
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_xs()
-                .hover(|s| s.bg(sel))
-                .child(div().text_xs().text_color(muted).child(sort_label))
-                .child(glyph('\u{E70D}', 12., muted))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.sort_mode = (this.sort_mode + 1) % 3;
-                    cx.notify();
-                }))
-                .into_any_element(),
-        );
-        for (i, name) in ["All", "Favorites", "Pinned"].into_iter().enumerate() {
-            let r = ctl(196 + i as i32);
-            let on = self.filter_mode == i as i32;
-            let mut pill = div()
-                .id(("filter", i))
-                .absolute()
-                .left(px(r.x))
-                .top(px(r.y))
-                .w(px(r.w))
-                .h(px(r.h))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .hover(|s| s.bg(hover))
-                .child(name)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.filter_mode = i as i32;
-                    cx.notify();
-                }));
-            pill = if on {
-                pill.bg(sel).text_color(fg)
-            } else {
-                pill.text_color(faint)
-            };
-            kids.push(pill.into_any_element());
-        }
-
-        // library rows: LiteWallpaper's 68 px LIBRARY_ROW_HEIGHT, filtered by the
-        // search field + pill and ordered by the sort combo (indices into `videos`)
-        let list_r = ctl(110);
+        // ---------- library filtering/sort (unchanged logic) ----------
         let query = self
             .search_state
             .read(cx)
@@ -2931,8 +2669,7 @@ impl Render for Studio {
                 if self.settings.library_grid {
                     let tile = v_flex()
                         .id(("libtile", i))
-                        .w(px(118.))
-                        .flex_none()
+                        .w_full()
                         .gap_1()
                         .p_1()
                         .rounded(px(6.))
@@ -2984,10 +2721,6 @@ impl Render for Studio {
                     .rounded(px(6.))
                     .when(chosen, |d| d.child(selection_pill(accent)))
                     .when(!chosen, |d| d.hover(|s| s.bg(hover)))
-                    .when(chosen, |d| {
-                        let _ = pos;
-                        d
-                    })
                     .child(
                         div()
                             .w(px(48.))
@@ -3008,6 +2741,7 @@ impl Render for Studio {
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .gap_1()
                             .overflow_hidden()
                             .child(div().text_sm().truncate().child(name.clone()))
@@ -3030,232 +2764,365 @@ impl Render for Studio {
                 row.into_any_element()
             })
             .collect();
-        kids.push(
-            div()
-                .relative()
-                .absolute()
-                .left(px(list_r.x))
-                .top(px(list_r.y))
-                .w(px(list_r.w))
-                .h(px(list_r.h))
-                .child(
-                    // Grid mode wraps tiles 2-up inside the same scroll pane;
-                    // list mode keeps the single column + glide capsule.
-                    if self.settings.library_grid {
-                        div()
-                            .id("library-list")
-                            .relative()
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.library_scroll)
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_2()
-                            .p_1()
-                            .children(rows)
-                            .into_any_element()
-                    } else {
-                        v_flex()
-                            .id("library-list")
-                            .relative()
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.library_scroll)
-                            .gap_1()
-                            .children(rows)
-                            .when(capsule_running, |d| {
-                                d.child(
-                                    canvas(|_, window, _| {
-                                        window.request_animation_frame();
-                                    }, |_, _, _, _| {})
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full(),
-                                )
-                            })
-                            .when_some(capsule_top, |d, top| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(2.))
-                                        .right(px(2.))
-                                        .top(px(top))
-                                        .h(px(layout::LIBRARY_ROW_HEIGHT))
-                                        .rounded(px(6.))
-                                        .bg(sel)
-                                        .into_any_element(),
-                                )
-                            })
-                            .into_any_element()
-                    },
-                )
-                .child(
-                    Scrollbar::vertical(&self.library_scroll)
-                        .id("library-scrollbar")
-                        .mode(ScrollbarMode::Scrolling),
-                )
-                .into_any_element(),
-        );
 
-        // library utility row + Add wallpaper (Segoe Fluent glyphs: refresh, open folder,
-        // chevron up/down, close)
-        let util: [(i32, char); 5] = [
-            (142, '\u{E72C}'),
-            (143, '\u{E8F4}'),
-            (144, '\u{E70E}'),
-            (145, '\u{E70D}'),
-            (111, '\u{E711}'),
-        ];
-        for (k, (id, code)) in util.into_iter().enumerate() {
-            let r = ctl(id);
-            kids.push(
-                div()
-                    .id(("util", k))
-                    .absolute()
-                    .left(px(r.x))
-                    .top(px(r.y))
-                    .w(px(r.w))
-                    .h(px(r.h))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(muted)
-                    .hover(|s| s.bg(hover))
-                    .child(glyph(code, 12., muted))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match k {
-                        0 => this.refresh(cx),
-                        1 => open_folder(&library_dir()),
-                        2 => {
-                            if let Some(i) = this.selected {
-                                this.selected = Some(i.saturating_sub(1));
-                                cx.notify();
-                            }
-                        }
-                        3 => {
-                            if let Some(i) = this.selected {
-                                if i + 1 < this.videos.len() {
-                                    this.selected = Some(i + 1);
-                                    cx.notify();
-                                }
-                            }
-                        }
-                        _ => this.stop(cx),
-                    }))
-                    .into_any_element(),
-            );
-        }
-        kids.push(
-            at(ctl(100))
-                .child(
-                    Button::new("add-wallpaper")
-                        .label("+ Add wallpaper")
-                        .w_full()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            open_folder(&library_dir());
-                            this.refresh(cx);
-                        })),
-                )
-                .into_any_element(),
-        );
-
-        // ---------- center + right: page bodies ----------
-        // Flow pages (Preferences/Playlists/Performance) fill the center+right
-        // area as flex panes; the Wallpaper page keeps its rect furniture below.
-        if self.page == layout::PAGE_PREFERENCES {
-            kids.push(
-                div()
-                    .absolute()
-                    .left(px(sc.center.x))
-                    .top(px(sc.center.y + TB))
-                    .w(px(sc.center.w + sc.right.w + 12.0))
-                    .h(px(sc.center.h))
-                    .child({
-                        let body = self.render_preferences(cx);
-                        self.page_transition(body)
-                    })
-                    .into_any_element(),
-            );
-        } else if self.page == layout::PAGE_PLAYLISTS {
-            kids.push(
-                div()
-                    .absolute()
-                    .left(px(sc.center.x))
-                    .top(px(sc.center.y + TB))
-                    .w(px(sc.center.w + sc.right.w + 12.0))
-                    .h(px(sc.center.h))
-                    .child(self.page_transition(self.render_playlists(&sc, cx)))
-                    .into_any_element(),
-            );
-        } else if self.page == layout::PAGE_DESKTOP {
-            kids.push(
-                div()
-                    .absolute()
-                    .left(px(sc.center.x))
-                    .top(px(sc.center.y + TB))
-                    .w(px(sc.center.w + sc.right.w + 12.0))
-                    .h(px(sc.center.h))
-                    .child(self.page_transition(self.render_desktop(&sc, cx)))
-                    .into_any_element(),
-            );
-        } else if self.page == layout::PAGE_WIDGETS {
-            kids.push(
-                div()
-                    .absolute()
-                    .left(px(sc.center.x))
-                    .top(px(sc.center.y + TB))
-                    .w(px(sc.center.w + sc.right.w + 12.0))
-                    .h(px(sc.center.h))
-                    .child({
-                        let body = self.render_widgets(&sc, cx);
-                        self.page_transition(body)
-                    })
-                    .into_any_element(),
-            );
-        } else {
-        let mut wall_kids: Vec<AnyElement> = Vec::new();
-        let preview_r = layout::Rect::new(
-            sc.center.x + sc.preview.x,
-            sc.center.y + sc.preview.y + TB,
-            sc.preview.w,
-            sc.preview.h,
-        );
-        let mut preview = at(preview_r)
-            .rounded(px(10.))
-            .border_1()
+        // ---------- sidebar (flow) ----------
+        let sort_label = ["Manual", "Name", "Size"][self.sort_mode.clamp(0, 2) as usize];
+        let sidebar = v_flex()
+            .w(px(sc.sidebar.w))
+            .flex_none()
+            .h_full()
+            .min_h_0()
+            .border_r_1()
             .border_color(border)
-            .overflow_hidden()
-            .bg(hover);
-        match sel_poster.as_ref() {
-            Some(poster) if poster.exists() => {
-                preview = preview.child(
-                    img(poster.clone())
-                        .w_full()
-                        .h_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-            }
-            _ => {
-                preview = preview
+            .px_3()
+            .pb_3()
+            .child(
+                // brand row
+                div()
+                    .h(px(44.))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .child(div().text_sm().text_color(muted).child("No wallpaper selected"))
+                    .gap_2()
+                    .child({
+                        let tile = div()
+                            .w(px(28.))
+                            .h(px(28.))
+                            .flex_none()
+                            .rounded(px(7.))
+                            .overflow_hidden();
+                        match brand::mark_tile(self.look.accent_base) {
+                            Some(mark) => tile.child(
+                                img(mark).w_full().h_full().object_fit(ObjectFit::Contain),
+                            ),
+                            None => tile
+                                .bg(accent)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .text_color(p.accent_text)
+                                .child("R"),
+                        }
+                    })
+                    .child(div().text_sm().child("RustyWallpaper")),
+            )
+            .child(
+                div()
+                    .h(px(22.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().text_color(muted).child("LIBRARY"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(faint)
+                            .child(format!("{}", self.videos.len())),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(32.))
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(hover)
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .child(Input::new(&self.search_state).appearance(false).px_0()),
+                    )
+                    .child(
+                        // WE-shaped library view toggle (List/Grid), beside
+                        // the sort combo: persisted studio-side.
+                        div()
+                            .id("library-view-toggle")
+                            .w(px(34.))
+                            .flex_none()
+                            .h_full()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(hover)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(if self.settings.library_grid { accent } else { muted })
+                            .hover(|s| s.bg(sel))
+                            .child(glyph(
+                                if self.settings.library_grid {
+                                    '\u{E8A9}'
+                                } else {
+                                    '\u{E8FD}'
+                                },
+                                13.,
+                                muted,
+                            ))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.settings.library_grid = !this.settings.library_grid;
+                                save_settings(&this.settings);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("sort-combo")
+                            .w(px(88.))
+                            .flex_none()
+                            .h_full()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(hover)
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_xs()
+                            .hover(|s| s.bg(sel))
+                            .child(div().text_xs().text_color(muted).child(sort_label))
+                            .child(glyph('\u{E70D}', 12., muted))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.sort_mode = (this.sort_mode + 1) % 3;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(28.))
+                    .mt_1()
+                    .gap_1()
+                    .children(
+                        ["All", "Favorites", "Pinned"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, name)| {
+                                let on = self.filter_mode == i as i32;
+                                let mut pill = div()
+                                    .id(("filter", i))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .hover(|s| s.bg(hover))
+                                    .child(div().truncate().child(name))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.filter_mode = i as i32;
+                                        cx.notify();
+                                    }));
+                                pill = if on {
+                                    pill.bg(sel).text_color(fg)
+                                } else {
+                                    pill.text_color(faint)
+                                };
+                                pill.into_any_element()
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+            )
+            .child(
+                // library list: flex_1 so it grows with the window; the
+                // scroll contract (scrollbar as overlay sibling) is kept.
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .mt_1()
+                    .child(
+                        if self.settings.library_grid {
+                            div()
+                                .id("library-list")
+                                .relative()
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.library_scroll)
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_2()
+                                .children(
+                                    rows.into_iter()
+                                        .map(|r| div().w(px(118.)).flex_none().child(r).into_any_element())
+                                        .collect::<Vec<_>>(),
+                                )
+                                .into_any_element()
+                        } else {
+                            v_flex()
+                                .id("library-list")
+                                .relative()
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.library_scroll)
+                                .gap_1()
+                                .children(rows)
+                                .when(capsule_running, |d| {
+                                    d.child(
+                                        canvas(|_, window, _| {
+                                            window.request_animation_frame();
+                                        }, |_, _, _, _| {})
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full(),
+                                    )
+                                })
+                                .when_some(capsule_top, |d, top| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .left(px(2.))
+                                            .right(px(2.))
+                                            .top(px(top))
+                                            .h(px(layout::LIBRARY_ROW_HEIGHT))
+                                            .rounded(px(6.))
+                                            .bg(sel)
+                                            .into_any_element(),
+                                    )
+                                })
+                                .into_any_element()
+                        },
+                    )
+                    .child(
+                        Scrollbar::vertical(&self.library_scroll)
+                            .id("library-scrollbar")
+                            .mode(ScrollbarMode::Scrolling),
+                    ),
+            )
+            .child(
+                // utility row (Segoe Fluent glyphs: refresh, open folder,
+                // prev/next, clear) — labels keep the row honest.
+                h_flex()
+                    .flex_none()
+                    .h(px(28.))
+                    .mt_1()
+                    .gap_1()
+                    .children(
+                        [
+                            ('\u{E72C}', "Refresh"),
+                            ('\u{E8F4}', "Folder"),
+                            ('\u{E70E}', "Prev"),
+                            ('\u{E70D}', "Next"),
+                            ('\u{E711}', "Clear"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(k, (code, label))| {
+                            div()
+                                .id(("util", k))
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(border)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap_1()
+                                .text_color(muted)
+                                .hover(|s| s.bg(hover))
+                                .child(glyph(code, 12., muted))
+                                .child(div().text_xs().child(label))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match k {
+                                    0 => this.refresh(cx),
+                                    1 => open_folder(&library_dir()),
+                                    2 => {
+                                        if let Some(i) = this.selected {
+                                            this.selected = Some(i.saturating_sub(1));
+                                            cx.notify();
+                                        }
+                                    }
+                                    3 => {
+                                        if let Some(i) = this.selected {
+                                            if i + 1 < this.videos.len() {
+                                                this.selected = Some(i + 1);
+                                                cx.notify();
+                                            }
+                                        }
+                                    }
+                                    _ => this.stop(cx),
+                                }))
+                                .into_any_element()
+                        })
+                        .collect::<Vec<_>>(),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(38.))
+                    .mt_2()
+                    .child(
+                        Button::new("add-wallpaper")
+                            .label("+ Add wallpaper")
+                            .w_full()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                open_folder(&library_dir());
+                                this.refresh(cx);
+                            })),
+                    ),
+            );
+
+        // ---------- main column / inspector ----------
+        let drawer_open = self.drawer_for;
+        let main: AnyElement = if self.page == layout::PAGE_PREFERENCES {
+            let body = self.render_preferences(cx);
+            self.page_transition(body)
+        } else if self.page == layout::PAGE_PLAYLISTS {
+            self.page_transition(self.render_playlists(&sc, cx))
+        } else if self.page == layout::PAGE_DESKTOP {
+            self.page_transition(self.render_desktop(&sc, cx))
+        } else if self.page == layout::PAGE_WIDGETS {
+            let body = self.render_widgets(&sc, cx);
+            self.page_transition(body)
+        } else {
+            // Wallpaper page: preview + info strip, then the inspector card.
+            let mut preview = div()
+                .flex_1()
+                .min_h_0()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .overflow_hidden()
+                .bg(hover);
+            match sel_poster.as_ref() {
+                Some(poster) if poster.exists() => {
+                    preview = preview.child(
+                        img(poster.clone())
+                            .w_full()
+                            .h_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                }
+                _ => {
+                    preview = preview
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().text_sm().text_color(muted).child("No wallpaper selected"))
+                }
             }
-        }
-        wall_kids.push(preview.into_any_element());
-        let info_r = layout::Rect::new(
-            sc.center.x + sc.information.x,
-            sc.center.y + sc.information.y + TB,
-            sc.information.w,
-            sc.information.h,
-        );
-        wall_kids.push(
-            at(info_r)
+            let info = div()
+                .flex_none()
+                .h(px(72.))
+                .mt_2()
                 .rounded(px(10.))
                 .border_1()
                 .border_color(border)
@@ -3275,143 +3142,116 @@ impl Render for Studio {
                         .text_xs()
                         .text_color(muted)
                         .child(format!("{sel_ext} · {sel_size:.1} MB")),
-                )
-                .into_any_element(),
-        );
+                );
+            let center_col = v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .min_h_0()
+                .child(preview)
+                .child(info);
 
-        // ---------- right: inspector ----------
-        // Inspector chrome + tab body, all inside one self-contained card
-        // (scrolling body, fixed tabs). Fluent SettingsCards: each control is
-        // its own hover-tinted card with a title, a one-line description and
-        // the control at its right edge — the form Windows uses for exactly
-        // this (Settings › Display), and rustyfiles' settings page copied.
-        wall_kids.push(
-            at(layout::Rect::new(sc.right.x, sc.right.y + TB, sc.right.w, sc.right.h))
+            // Inspector: one self-contained card (fixed tabs, scrolling
+            // card body). Fluent SettingsCards inside (inspector.rs).
+            let tabs = h_flex()
+                .flex_none()
+                .h(px(38.))
+                .gap_1()
+                .p_1()
+                .children(
+                    ["Playback", "Adjust"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, label)| {
+                            let on = self.inspector_tab == i as i32;
+                            let mut tab = div()
+                                .id(("itab", i))
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_sm()
+                                .child(label)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.inspector_tab = i as i32;
+                                    cx.notify();
+                                }));
+                            tab = if on {
+                                tab.bg(p.tab_active).text_color(fg)
+                            } else {
+                                tab.text_color(muted).hover(|s| s.bg(hover))
+                            };
+                            tab.into_any_element()
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            let monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
+                .playing
+                .as_ref()
+                .map(|n| n.monitors.clone())
+                .unwrap_or_default();
+            let body = div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("inspector-body")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.inspector_scroll)
+                        .child(
+                            // Right inset clears the overlay scrollbar.
+                            v_flex().w_full().pl_2().pr_4().pt_1().pb_2().gap_1().children(
+                                self.inspector_cards(&p, &monitors, drawer_open, cx),
+                            ),
+                        ),
+                )
+                .child(Scrollbar::vertical(&self.inspector_scroll).id("inspector-scrollbar").mode(ScrollbarMode::Always))
+                .child(
+                    // Bottom fade: clipped cards dissolving into the
+                    // surface read as scrollable, not broken.
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(28.))
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(p.content_bg.opacity(0.0), 0.),
+                            linear_color_stop(p.content_bg, 1.),
+                        ))
+                        .into_any_element(),
+                );
+            let inspector = v_flex()
+                .w(px(sc.right.w))
+                .flex_none()
+                .h_full()
+                .min_h_0()
+                .ml_3()
                 .rounded(px(10.))
                 .border_1()
                 .border_color(border)
                 .bg(p.content_bg)
                 .overflow_hidden()
-                .into_any_element(),
-        );
-        // field rects for the selector popups, recorded by canvases as they
-        // paint; the open flag marks which control's drawer is showing.
-        let drawer_open = self.drawer_for;
-        for (i, label) in ["Playback", "Adjust"].into_iter().enumerate() {
-            let r = ctl(270 + i as i32);
-            let on = self.inspector_tab == i as i32;
-            let mut tab = div()
-                .id(("itab", i))
-                .absolute()
-                .left(px(r.x))
-                .top(px(r.y))
-                .w(px(r.w))
-                .h(px(r.h))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.inspector_tab = i as i32;
-                    cx.notify();
-                }));
-            tab = if on {
-                tab.bg(p.tab_active).text_color(fg)
-            } else {
-                tab.text_color(muted).hover(|s| s.bg(hover))
-            };
-            wall_kids.push(tab.into_any_element());
-        }
-        // The scroll body sits under the fixed tabs, which cut it off.
-        // ctl() already returns absolute coords (it adds sc.right.y), so the
-        // body top is just below the tab row — adding sc.right.y again left a
-        // ~58 px dead void under the tabs.
-        let tabs_bottom = ctl(270).y + 38.0;
-        let body_top = tabs_bottom.max(sc.right.y + TB + 46.0);
-        // No offset clamp here: gpui's clamp_scroll_position already clamps
-        // the offset to this frame's real scroll_max at paint. A render-time
-        // clamp reads LAST frame's max_offset, so after a resize it pinned
-        // the offset beyond the new (smaller) max and scrolled every card
-        // out of the viewport, leaving a full panel of void.
-        // Scroll contract (same as rustyfiles' settings page): the scrollbar
-        // is an overlay SIBLING in a relative wrapper, never a child of the
-        // scroll container — as a child its full-height box inflated the
-        // measured content by ~one viewport (550px), so max_offset ran
-        // ~660px past the last card and the tail showed a panel of void.
-        // No manual offset math either: gpui clamps to this frame's real
-        // scroll_max at paint.
-        let body = div()
-            .relative()
-            .absolute()
-            .left(px(sc.right.x + 2.0))
-            .top(px(body_top))
-            .w(px(sc.right.w - 4.0))
-            .h(px((sc.right.y + sc.right.h - body_top).max(0.0)))
-            .child(
-                div()
-                    .id("inspector-body")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.inspector_scroll)
-                    .child(
-                        // Right inset clears the overlay scrollbar: with only px_2 the
-                        // scrollbar sat on top of the cards' right borders and controls.
-                        v_flex().w_full().pl_2().pr_4().pt_1().pb_2().gap_1().children({
-                            let monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
-                                .playing
-                                .as_ref()
-                                .map(|n| n.monitors.clone())
-                                .unwrap_or_default();
-                            self.inspector_cards(&p, &monitors, drawer_open, cx)
-                        }),
-                    ),
-            )
-            .child(Scrollbar::vertical(&self.inspector_scroll).id("inspector-scrollbar").mode(ScrollbarMode::Always))
-            .child(
-                // Bottom fade: clipped cards dissolving into the window
-                // bg read as scrollable, not broken. `content_bg` is the
-                // inspector's surface, so the fade matches its base.
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(28.))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(p.content_bg.opacity(0.0), 0.),
-                        linear_color_stop(p.content_bg, 1.),
-                    ))
-                    .into_any_element(),
-            );
-        wall_kids.push(body.into_any_element());
+                .child(tabs)
+                .child(body);
 
-        kids.push(self.page_transition(div().absolute().inset_0().children(wall_kids).into_any_element()));
-        } // wallpaper page body
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .min_h_0()
+                .child(center_col)
+                .child(inspector)
+                .into_any_element()
+        };
 
-        // ---------- footer ----------
-        let fr = sc.footer;
-        kids.push(
-            at(layout::Rect::new(fr.x, fr.y + TB, fr.w, fr.h))
-                .border_t_1()
-                .border_color(border)
-                .into_any_element(),
-        );
-        let th = layout::Rect::new(20.0, fr.y + TB + 16.0, 64.0, 40.0);
-        let mut thumb = at(th).rounded(px(4.)).overflow_hidden().bg(hover);
-        if let Some(poster) = sel_poster.as_ref() {
-            if poster.exists() {
-                thumb = thumb.child(
-                    img(poster.clone())
-                        .w_full()
-                        .h_full()
-                        .object_fit(ObjectFit::Cover),
-                );
-            }
-        }
-        kids.push(thumb.into_any_element());
+        // ---------- footer (full-width strip under the columns) ----------
         let status_line = match &self.playing {
             Some(pl) if pl.active() => pl.status_text(),
             _ => "Nothing playing — the static wallpaper shows".to_string(),
@@ -3441,32 +3281,47 @@ impl Render for Studio {
                 .unwrap_or_else(|| "Pick a wallpaper in the library and press Apply".to_string()),
         };
         let paused = self.playing.as_ref().map(|p| p.paused).unwrap_or(false);
-        kids.push(
-            at(ctl(108))
-                .flex()
-                .items_center()
-                .text_sm()
-                .truncate()
-                .child(status_line)
-                .into_any_element(),
-        );
-        kids.push(
-            at(ctl(109))
-                .flex()
-                .items_center()
-                .text_xs()
-                .text_color(muted)
-                .truncate()
-                .child(detail)
-                .into_any_element(),
-        );
         let applying = self.busy == Some("apply");
-        kids.push(
-            at(ctl(101))
-                .flex()
-                .items_center()
-                .child(
-                    {
+        let mut thumb = div()
+            .w(px(64.))
+            .h(px(40.))
+            .flex_none()
+            .rounded(px(4.))
+            .overflow_hidden()
+            .bg(hover);
+        if let Some(poster) = sel_poster.as_ref() {
+            if poster.exists() {
+                thumb = thumb.child(
+                    img(poster.clone())
+                        .w_full()
+                        .h_full()
+                        .object_fit(ObjectFit::Cover),
+                );
+            }
+        }
+        let footer = h_flex()
+            .flex_none()
+            .h(px(72.))
+            .w_full()
+            .border_t_1()
+            .border_color(border)
+            .px_5()
+            .items_center()
+            .gap_3()
+            .child(thumb)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(div().text_sm().truncate().child(status_line))
+                    .child(div().text_xs().text_color(muted).truncate().child(detail)),
+            )
+            .child(
+                div()
+                    .w(px(118.))
+                    .flex_none()
+                    .child({
                         let b = Button::new("apply")
                             .primary()
                             .label(if applying { "Applying…" } else { "Apply" })
@@ -3489,50 +3344,47 @@ impl Render for Studio {
                             b.into_any_element()
                         };
                         b
-                    },
-                )
-                .into_any_element(),
-        );
-        kids.push(
-            at(ctl(102))
-                .flex()
-                .items_center()
-                .child(
-                    Button::new("pause")
-                        .label(if paused { "Resume" } else { "Pause" })
-                        .w_full()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.toggle_pause(cx);
-                        })),
-                )
-                .into_any_element(),
-        );
-        kids.push(
-            at(ctl(103))
-                .flex()
-                .items_center()
-                .child(
-                    Button::new("restore")
-                        .label("Restore")
-                        .w_full()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.stop(cx);
-                        })),
-                )
-                .into_any_element(),
-        );
-        kids.push(
-            at(ctl(175))
-                .child(
-                    Button::new("refresh")
-                        .label("⟳")
-                        .w_full()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.refresh(cx);
-                        })),
-                )
-                .into_any_element(),
-        );
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(92.))
+                    .flex_none()
+                    .child(
+                        Button::new("pause")
+                            .label(if paused { "Resume" } else { "Pause" })
+                            .w_full()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_pause(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(96.))
+                    .flex_none()
+                    .child(
+                        Button::new("restore")
+                            .label("Restore")
+                            .w_full()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.stop(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(38.))
+                    .flex_none()
+                    .child(
+                        Button::new("refresh")
+                            .label("⟳")
+                            .w_full()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.refresh(cx);
+                            })),
+                    ),
+            );
 
         let state_short = match &self.playing {
             Some(pl) if pl.active() => {
@@ -3596,9 +3448,8 @@ impl Render for Studio {
                         .items_center()
                         .gap_1()
                         // Wallpaper Engine's top tab bar (mirrored by frame-rust):
-                        // Installed | Playlists | Preferences, then our extra
-                        // Performance / Widgets. The sidebar nav rows stay as a
-                        // mirror — both call goto_page.
+                        // the single navigation now — the old sidebar rows
+                        // duplicated it and stole library height.
                         .child(div().w(px(sc.sidebar.w)).flex_none())
                         .children(
                             [
@@ -3634,12 +3485,37 @@ impl Render for Studio {
                 ),
             )
             .child(
+                // Content area: relative so the toast/palette overlays keep
+                // their absolute anchoring; the column inside is flex.
                 div()
                     .relative()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .children(kids)
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .child(sidebar)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .min_h_0()
+                                            .px_5()
+                                            .pt_3()
+                                            .pb_3()
+                                            .child(main),
+                                    ),
+                            )
+                            .child(footer),
+                    )
                     .child(self.toast_layer())
                     .when(self.palette_open, |d| {
                         d.child(crate::ui::palette::render_palette(self, cx))
