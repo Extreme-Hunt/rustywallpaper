@@ -666,6 +666,129 @@ impl Studio {
                                     .into_any_element(),
                             )
                             .child(heading("Behavior"))
+                            .child(heading("Appearance"))
+                            .child(Self::pref_row(
+                                &p,
+                                "ACCENT COLOR",
+                                {
+                                    // swatches + custom hex + live brand preview:
+                                    // the mark recolors to the swatch instantly
+                                    let cur = self.accent_base();
+                                    let mut sw: Vec<AnyElement> = Vec::new();
+                                    for c in crate::state::ACCENT_CHOICES {
+                                        let on = c == cur;
+                                        sw.push(
+                                            div()
+                                                .id(format!("pref-accent-{:06X}", c))
+                                                .w(px(24.))
+                                                .h(px(24.))
+                                                .flex_none()
+                                                .rounded(px(12.))
+                                                .border_2()
+                                                .border_color(if on { p.text } else { p.divider })
+                                                .bg(crate::palette::hex_for_pref(c))
+                                                .hover(|s| s.border_color(p.text_secondary))
+                                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                    this.set_accent_color(c, cx);
+                                                }))
+                                                .into_any_element(),
+                                        );
+                                    }
+                                    h_flex()
+                                        .w_full()
+                                        .gap_2()
+                                        .items_center()
+                                        .children(sw)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .h(px(28.))
+                                                .px_2()
+                                                .rounded(px(6.))
+                                                .border_1()
+                                                .border_color(border)
+                                                .bg(p.tile_bg)
+                                                .flex()
+                                                .items_center()
+                                                .child(Input::new(&self.accent_state).appearance(false).px_0())
+                                                .into_any_element(),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(32.))
+                                                .h(px(32.))
+                                                .flex_none()
+                                                .rounded(px(8.))
+                                                .overflow_hidden()
+                                                .child(match crate::brand::mark_tile(cur) {
+                                                    Some(m) => img(m).w_full().h_full().object_fit(gpui_kit::ObjectFit::Contain).into_any_element(),
+                                                    None => div().w_full().h_full().bg(p.accent).into_any_element(),
+                                                })
+                                                .into_any_element(),
+                                        )
+                                        .into_any_element()
+                                },
+                            ))
+                            .child(Self::pref_row(
+                                &p,
+                                "UI FONT",
+                                {
+                                    let fams = crate::ui_font::system_families(cx);
+                                    let cur = self.settings.font_family.clone();
+                                    let mut rows: Vec<AnyElement> = Vec::new();
+                                    // caps picker height; scrolls for the rest
+                                    let shown: Vec<&String> = fams.iter().take(28).collect();
+                                    for f in shown {
+                                        let on = cur == *f;
+                                        let f = f.clone();
+                                        rows.push(
+                                            div()
+                                                .id(format!("pref-font-{}", f))
+                                                .h(px(24.))
+                                                .px_2()
+                                                .rounded(px(6.))
+                                                .flex()
+                                                .items_center()
+                                                .text_sm()
+                                                .bg(if on { p.selection } else { p.tile_bg })
+                                                .text_color(if on { p.text } else { p.text_secondary })
+                                                .hover(|s| s.bg(p.tile_hover))
+                                                .child(f.clone())
+                                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                    this.set_font_family(f.clone(), cx);
+                                                }))
+                                                .into_any_element(),
+                                        );
+                                    }
+                                    v_flex()
+                                        .id("pref-font-list")
+                                        .w_full()
+                                        .h(px(168.))
+                                        .overflow_y_scroll()
+                                        .gap_1()
+                                        .children(rows)
+                                        .into_any_element()
+                                },
+                            ))
+                            .child(Self::pref_row(
+                                &p,
+                                "TEXT SIZE",
+                                {
+                                    let cur = self.settings.text_percent;
+                                    let mut row: Vec<AnyElement> = Vec::new();
+                                    for pct in [87u16, 93, 100, 112, 125] {
+                                        row.push(Self::pref_button(
+                                            &p,
+                                            format!("pref-textsize-{}", pct),
+                                            format!("{}%", pct),
+                                            cur == pct,
+                                            cx,
+                                            move |this, cx| this.set_text_percent(pct, cx),
+                                        ));
+                                    }
+                                    h_flex().w_full().gap_1().children(row).into_any_element()
+                                },
+                            ))
                             .child(Self::pref_row(
                                 &p,
                                 "ANIMATIONS",

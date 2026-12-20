@@ -36,6 +36,44 @@ pub struct Palette {
     pub danger: Hsla,
 }
 
+/// One accent shade mixed toward white (t>0) or black (t<0), as RGB 0xRRGGBB
+/// (RustyFiles' `rf_win::accent::from_color` mix).
+fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |shift: u32| -> u32 {
+        let x = ((a >> shift) & 0xFF) as f32;
+        let y = ((b >> shift) & 0xFF) as f32;
+        ((x + (y - x) * t).round() as u32).min(255) << shift
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
+/// The three shades an accent needs: on dark (light2), on light (dark1)
+/// and the base. `base` is the user's `#RRGGBB`; the derived pair follows
+/// RustyFiles' `from_color` ladder (light2 = +36% white, dark1 = -15% black).
+pub fn accent_shades(base: u32) -> (u32, u32, u32) {
+    let base = base & 0xFF_FFFF;
+    (mix_rgb(base, 0xFF_FFFF, 0.36), mix_rgb(base, 0x000000, 0.15), base)
+}
+
+/// Text on an accent fill: white unless the fill is light (then near-black),
+/// Fluent's rule from luminance.
+fn accent_on(base: u32) -> Hsla {
+    let r = ((base >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((base >> 8) & 0xFF) as f32 / 255.0;
+    let b = (base & 0xFF) as f32 / 255.0;
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if lum > 0.62 {
+        hexa(0x000000, 0.90)
+    } else {
+        hex(0xFFFFFF)
+    }
+}
+
+/// A 0xRRGGBB colour as an `Hsla` (for swatches / preview tiles).
+pub fn hex_for_pref(c: u32) -> Hsla {
+    hex(c)
+}
+
 fn hex(c: u32) -> Hsla {
     rgb(c).into()
 }
@@ -48,8 +86,12 @@ fn hexa(c: u32, a: f32) -> Hsla {
 
 impl Palette {
     pub fn light() -> Self {
-        // teal accent (Noah's colour), deepened for white text on light surfaces
-        let accent = 0x0F766E;
+        Self::light_accent(0x0F766E)
+    }
+
+    /// Light palette with `accent` (0xRRGGBB base) worn as dark1 on light.
+    pub fn light_accent(base: u32) -> Self {
+        let accent = accent_shades(base).1;
         Self {
             dark: false,
             window_bg: hexa(0xF3F3F3, 0.30),
@@ -65,7 +107,7 @@ impl Palette {
             text_secondary: hexa(0x000000, 0.62),
             text_tertiary: hexa(0x000000, 0.45),
             accent: hex(accent),
-            accent_text: hex(0xFFFFFF),
+            accent_text: accent_on(accent),
             hover: hexa(0x000000, 0.04),
             pressed: hexa(0x000000, 0.07),
             tab_active: hexa(0xFFFFFF, 0.70),
@@ -76,8 +118,13 @@ impl Palette {
     }
 
     pub fn dark() -> Self {
-        // teal accent, brightened for dark surfaces (mint family)
-        let accent = 0x2DD4BF;
+        Self::dark_accent(0x2DD4BF)
+    }
+
+    /// Dark palette with `accent` (0xRRGGBB base) worn as light2 on dark.
+    pub fn dark_accent(base: u32) -> Self {
+        let (on_accent, _, _) = accent_shades(base);
+        let accent = on_accent;
         Self {
             dark: true,
             // a neutral wash over Mica: keeps its depth but tames a strongly colored wallpaper
@@ -97,7 +144,7 @@ impl Palette {
             text_tertiary: hexa(0xFFFFFF, 0.46),
             accent: hex(accent),
             // Fluent: text on a light accent fill is dark
-            accent_text: hexa(0x000000, 0.90),
+            accent_text: accent_on(accent),
             hover: hexa(0xFFFFFF, 0.06),
             pressed: hexa(0xFFFFFF, 0.10),
             tab_active: hexa(0xFFFFFF, 0.06),
@@ -109,10 +156,16 @@ impl Palette {
 
     /// rustyfiles' `theme` setting: `light`, `dark` (also `black`, `system` -> dark here).
     pub fn of(theme: &str) -> Self {
-        if theme.eq_ignore_ascii_case("light") {
-            Self::light()
-        } else {
-            Self::dark()
+        Self::of_accent(theme, None)
+    }
+
+    /// As [`Self::of`], with the user's accent base colour when chosen.
+    pub fn of_accent(theme: &str, accent_base: Option<u32>) -> Self {
+        match (theme.eq_ignore_ascii_case("light"), accent_base) {
+            (true, Some(base)) => Self::light_accent(base),
+            (true, None) => Self::light(),
+            (false, Some(base)) => Self::dark_accent(base),
+            (false, None) => Self::dark(),
         }
     }
 }

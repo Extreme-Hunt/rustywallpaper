@@ -24,6 +24,9 @@ static TX: OnceLock<Sender<Action>> = OnceLock::new();
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static ADDED: AtomicBool = AtomicBool::new(false);
+/// The accent base (0xRRGGBB) the tray icon is drawn with; 0 = unset
+/// (falls back to the exe icon until `set_icon` runs).
+static ACCENT: AtomicU32 = AtomicU32::new(0);
 
 const CALLBACK_MSG: u32 = 0x8000 + 1; // WM_APP + 1
 const TRAY_ID: u32 = 1;
@@ -33,6 +36,29 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// Registers the tray icon on its own thread. Safe to call more than once.
+/// Sets the accent the tray icon is drawn with (0xRRGGBB) and repaints
+/// it if the tray is already up. Safe from any thread.
+pub fn set_icon(accent: u32) {
+    ACCENT.store(accent & 0xFF_FFFF, Ordering::Relaxed);
+    let h = TRAY_HWND.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+            let _ = PostMessageW(
+                Some(windows::Win32::Foundation::HWND(h as *mut core::ffi::c_void)),
+                CALLBACK_MSG + 0x100,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
+            );
+        }
+    }
+}
+
+/// Seeds the accent before the tray thread starts (Studio thread).
+pub fn seed_icon(accent: u32) {
+    ACCENT.store(accent & 0xFF_FFFF, Ordering::Relaxed);
+}
+
 pub fn start() {
     let (tx, rx) = channel::<Action>();
     if ACTIONS.set(Mutex::new(rx)).is_err() {
@@ -79,6 +105,13 @@ fn send(action: Action) {
 }
 
 unsafe fn tray_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
+    // the accent-recolored brand mark (anywhere the app shows itself)
+    let accent = ACCENT.load(Ordering::Relaxed);
+    if accent != 0 {
+        if let Some(icon) = crate::app_icon::tray_hicon(accent) {
+            return icon;
+        }
+    }
     use windows::core::PCWSTR;
     use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
     use windows::Win32::UI::Shell::ExtractIconW;
@@ -181,6 +214,19 @@ unsafe extern "system" fn wnd_proc(
     use windows::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, PostQuitMessage, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP,
     };
+    if msg == CALLBACK_MSG + 0x100 {
+        // accent changed: repaint the tray icon (NIM_MODIFY)
+        unsafe fn modify_icon(hwnd: windows::Win32::Foundation::HWND) {
+            use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIM_MODIFY, NOTIFYICONDATAW};
+            let mut nid = NOTIFYICONDATAW::default();
+            fill_nid(&mut nid, hwnd);
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+        if ADDED.load(Ordering::Relaxed) {
+            modify_icon(hwnd);
+        }
+        return LRESULT(0);
+    }
     if msg == CALLBACK_MSG {
         match (lparam.0 as u32) & 0xFFFF {
             WM_LBUTTONUP => send(Action::Selector),

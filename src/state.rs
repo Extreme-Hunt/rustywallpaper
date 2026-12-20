@@ -301,6 +301,20 @@ pub struct Settings {
     /// Behavior: start with Windows (engine startup task, queried live)
     #[serde(default)]
     pub start_with_windows: bool,
+    /// Appearance: accent colour as `#RRGGBB`; empty = the house teal
+    /// (dark `#2DD4BF`, light `#0F766E`). Studio-side only; never sent
+    /// to the engine. Drives `Palette` accent + the recolored brand mark.
+    #[serde(default)]
+    pub accent_color: String,
+    /// Appearance: UI font family; empty = RustyFiles' default story
+    /// (Segoe UI Variable Text when installed, else Segoe UI / system).
+    /// `Inal Sans` names the bundled faces in `src/ui_font.rs`.
+    #[serde(default)]
+    pub font_family: String,
+    /// Appearance: UI text size, percent of the usual 16px rem
+    /// (87/93/100/112/125 like RustyFiles). Studio-side only.
+    #[serde(default = "hundred_u16")]
+    pub text_percent: u16,
     /// Appearance: UI animations (`system` | `on` | `off`) — studio-side
     /// only, resolved by `motion::AnimPref` and pushed via
     /// `App::set_reduce_motion`; never sent to the engine (its strict
@@ -329,6 +343,10 @@ pub struct Settings {
     pub audio_muted: bool,
     #[serde(default = "volume_default")]
     pub audio_volume: i32,
+}
+
+pub fn hundred_u16() -> u16 {
+    100
 }
 
 pub fn anim_system() -> String {
@@ -409,6 +427,9 @@ impl Default for Settings {
             day_hour: 6,
             night_hour: 18,
             start_with_windows: false,
+            accent_color: String::new(),
+            font_family: String::new(),
+            text_percent: 100,
             animations: "system".into(),
             show_taskbar: true,
             show_widgets: true,
@@ -438,6 +459,38 @@ pub fn automation_summary(s: &Settings) -> String {
     let night = if s.night_path.is_empty() { "Unassigned" } else { "Set" };
     format!("Hotkeys: {hotkeys} · Day: {day} · Night: {night}")
 }
+
+/// The accent colour as written (`#RRGGBB`/`RRGGBB`/`#RGB`), `None` when
+/// empty or not a colour (rustyfiles' `rf_win::accent::parse_hex`).
+pub fn parse_hex_color(text: &str) -> Option<u32> {
+    let t = text.trim().trim_start_matches('#');
+    if t.is_empty() || !t.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match t.len() {
+        6 => u32::from_str_radix(t, 16).ok(),
+        3 => {
+            let d: Vec<u32> = t.chars().filter_map(|c| c.to_digit(16)).collect();
+            Some((d[0] * 17) << 16 | (d[1] * 17) << 8 | d[2] * 17)
+        }
+        _ => None,
+    }
+}
+
+/// A colour as it is kept in the settings: `#RRGGBB`.
+pub fn to_hex_color(color: u32) -> String {
+    format!("#{:06X}", color & 0xFF_FFFF)
+}
+
+/// The base rem size (px) for a text-size percent (RustyFiles' `rem_for`).
+pub fn rem_for_percent(percent: u16) -> f32 {
+    16.0 * f32::from(percent.clamp(75, 125)) / 100.0
+}
+
+/// RustyFiles' Fluent accent choices, plus the house teal.
+pub const ACCENT_CHOICES: [u32; 10] = [
+    0x2DD4BF, 0x0078D4, 0x8764B8, 0xE3008C, 0xE81123, 0xF7630C, 0xFFB900, 0x107C10, 0x00B7C3, 0x69797E,
+];
 
 pub fn load_settings() -> Settings {
     std::fs::read_to_string(dir().join("settings.json"))
@@ -576,6 +629,20 @@ mod settings_tests {
     #[test]
     fn monitor_assignments_default_empty() {
         assert!(Settings::default().monitor_assignments.is_empty());
+    }
+
+    #[test]
+    fn accent_and_type_defaults_are_rustyfiles() {
+        let s = Settings::default();
+        assert!(s.accent_color.is_empty());
+        assert!(s.font_family.is_empty());
+        assert_eq!(s.text_percent, 100);
+        assert_eq!(parse_hex_color("#F7630C"), Some(0xF7630C));
+        assert_eq!(parse_hex_color("#abc"), Some(0xAABBCC));
+        assert_eq!(parse_hex_color("turuncu"), None);
+        assert_eq!(to_hex_color(0xF7630C), "#F7630C");
+        assert!((rem_for_percent(87) - 13.92).abs() < 0.01);
+        assert!((rem_for_percent(125) - 20.0).abs() < 0.01);
     }
 
     #[test]

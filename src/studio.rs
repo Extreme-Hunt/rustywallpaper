@@ -9,6 +9,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![recursion_limit = "1024"]
 
+mod app_icon;
 mod brand;
 mod engine;
 #[allow(dead_code)]
@@ -25,6 +26,7 @@ mod palette;
 mod state;
 mod tray;
 mod ui;
+mod ui_font;
 
 // Studio state moved to `state` (library/settings/playlists); re-exported so the
 // remaining studio code keeps its short names during the split.
@@ -99,7 +101,7 @@ fn selection_pill(accent: gpui::Hsla) -> AnyElement {
 
 /// How the window looks: rustyfiles' palette, the material behind it and, when its backdrop
 /// is `glass`, the HyperGlass look numbers its settings carry.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Look {
     palette: Palette,
     material: WindowBackgroundAppearance,
@@ -107,6 +109,11 @@ struct Look {
     hg: [u8; 5],
     hg_freeze: bool,
     surface: u8,
+    /// The user's accent base (0xRRGGBB); drives the brand mark recolor.
+    accent_base: u32,
+    /// The resolved UI font family + base text size (px).
+    font_family: String,
+    text_px: f32,
 }
 
 
@@ -148,6 +155,9 @@ pub(crate) struct Studio {
     recent_paths: Vec<PathBuf>,
     /// Preferences page: the pause-apps text field
     pause_app_state: Entity<InputState>,
+    /// Accent custom-hex field (Preferences > Appearance).
+    accent_state: Entity<InputState>,
+    _accent_sub: Subscription,
     _pause_app_sub: Subscription,
     /// Playlists page: all playlists from `playlists.json` (the engine's file) + selection
     playlists: Vec<PlaylistDoc>,
@@ -421,6 +431,9 @@ pub(crate) fn save_widget_profiles(p: &WidgetProfiles) {
 /// value lands in the shared cell and the studio's poll consumes it).
 impl Studio {
     fn new(look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // the accent the window/tray icons wear from the first frame
+        crate::app_icon::set_app_icon(look.accent_base);
+        crate::app_icon::apply_to_windows(look.accent_base);
         let settings0 = load_settings();
         let speed_slider = cx.new(|_| {
             SliderState::new()
@@ -765,6 +778,7 @@ impl Studio {
                 false
             });
         }
+        tray::seed_icon(look.accent_base);
         tray::start();
 
         // Blur closes transient overlays: the selector and command
@@ -849,6 +863,24 @@ impl Studio {
                         save_settings(&this.settings);
                     }
                     input.update(cx, |st, cx| st.set_value("", window, cx));
+                    cx.notify();
+                }
+            },
+        );
+        // Preferences: the accent custom-hex field (Enter applies).
+        let accent_state = cx.new(|cx| {
+            let cur = load_settings().accent_color;
+            InputState::new(window, cx).placeholder("#2DD4BF").default_value(cur)
+        });
+        let accent_sub = cx.subscribe_in(
+            &accent_state,
+            window,
+            |this, input, ev: &InputEvent, _window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let typed = input.read(cx).value().to_string();
+                    if let Some(rgb) = crate::state::parse_hex_color(&typed) {
+                        this.set_accent_color(rgb, cx);
+                    }
                     cx.notify();
                 }
             },
@@ -970,6 +1002,7 @@ impl Studio {
                 }
             }
         });
+        let start_palette = look.palette.clone();
         Studio {
             look,
             settings: settings0,
@@ -978,7 +1011,7 @@ impl Studio {
             _activation_sub: activation_sub,
             selector: false,
             cursor: 0,
-            p: look.palette,
+            p: start_palette,
             glass: Glass::default(),
             glass_started: false,
             glass_shown: false,
@@ -1004,6 +1037,8 @@ impl Studio {
             recent_paths: recent_paths(),
             pause_app_state,
             _pause_app_sub: pause_app_sub,
+            accent_state,
+            _accent_sub: accent_sub,
             playlists,
             // first playlist selected up front so the page opens populated
             playlist_sel,
@@ -1601,6 +1636,62 @@ impl Studio {
     /// `cx.set_reduce_motion(!animate)`).
     pub(crate) fn apply_motion_gate(&self, cx: &mut App) {
         cx.set_reduce_motion(!self.animations());
+    }
+
+    /// The accent base colour currently worn (0xRRGGBB).
+    pub(crate) fn accent_base(&self) -> u32 {
+        self.look.accent_base
+    }
+
+    /// Applies a new accent everywhere: palette, brand mark, window/tray
+    /// icons, kit accents. Persists the setting.
+    pub(crate) fn set_accent_color(&mut self, base: u32, cx: &mut Context<Self>) {
+        let base = base & 0xFF_FFFF;
+        self.settings.accent_color = crate::state::to_hex_color(base);
+        let _ = save_settings(&self.settings);
+        self.look.accent_base = base;
+        let dark = self.p.dark;
+        self.p = if dark {
+            Palette::dark_accent(base)
+        } else {
+            Palette::light_accent(base)
+        };
+        self.look.palette = self.p;
+        if self.glass_shown {
+            let (w, c) = glass_washes(dark, self.look.surface);
+            self.p.window_bg.a = w;
+            self.p.content_bg.a = c;
+            self.p.sidebar_bg.a = 0.0;
+            self.p.titlebar_bg.a = 0.0;
+        }
+        sync_kit_theme(cx, &self.p);
+        crate::app_icon::set_app_icon(base);
+        crate::app_icon::apply_to_windows(base);
+        tray::set_icon(base);
+        cx.notify();
+    }
+
+    /// Applies a text-size percent (rem base, RF ladder 87/93/100/112/125).
+    /// The window rem is restamped on the next render (see `render`).
+    pub(crate) fn set_text_percent(&mut self, percent: u16, cx: &mut Context<Self>) {
+        let percent = percent.clamp(75, 125);
+        self.settings.text_percent = percent;
+        let _ = save_settings(&self.settings);
+        let px = crate::state::rem_for_percent(percent);
+        self.look.text_px = px;
+        let fam = self.look.font_family.clone();
+        crate::ui_font::apply_to_theme(cx, &fam, px);
+        cx.notify();
+    }
+
+    /// Applies a font family choice ("" = the default story).
+    pub(crate) fn set_font_family(&mut self, family: String, cx: &mut Context<Self>) {
+        self.settings.font_family = family;
+        let _ = save_settings(&self.settings);
+        let resolved = crate::ui_font::font(cx, &self.settings.font_family).to_string();
+        self.look.font_family = resolved.clone();
+        crate::ui_font::apply_to_theme(cx, &resolved, self.look.text_px);
+        cx.notify();
     }
 
     /// Changes the AnimPref setting, persists it, and re-gates GPUI at once.
@@ -2272,7 +2363,7 @@ impl Studio {
                                     .flex_none()
                                     .rounded(px(6.))
                                     .overflow_hidden();
-                                match brand::mark_small() {
+                                match brand::mark_small(self.look.accent_base) {
                                     Some(mark) => tile.child(
                                         img(mark).w_full().h_full().object_fit(ObjectFit::Contain),
                                     ),
@@ -2287,16 +2378,8 @@ impl Studio {
                                 }
                             })
                             .child(div().text_base().child("Wallpapers"))
-                            .when_some(brand::lockup(p.dark), |d, lockup_img| {
-                                d.child(
-                                    div()
-                                        .h(px(24.))
-                                        .flex_none()
-                                        .child(
-                                            img(lockup_img).h_full().object_fit(ObjectFit::Contain),
-                                        ),
-                                )
-                            }),
+                            // one artwork: the accent-recolored mark; the
+                            // "Wallpapers" text beside it is live text
                     )
                     .child(
                         div()
@@ -2385,6 +2468,8 @@ impl Render for Studio {
             }
         }
         self.apply_motion_gate(cx);
+        // text size: rem base + the resolved family on the root text style
+        window.set_rem_size(px(self.look.text_px));
         if self.look.glass && !self.glass_started {
             self.glass_started = true;
             self.start_glass(window, cx);
@@ -2503,9 +2588,9 @@ impl Render for Studio {
                         .flex_none()
                         .rounded(px(8.))
                         .overflow_hidden();
-                    // the 64 px master at tile size (brand.rs: the 512 reads
+                    // the master mark at tile size (brand.rs: the 512 reads
                     // heavier than needed and the fast downscale softens it)
-                    match brand::mark_tile() {
+                    match brand::mark_tile(self.look.accent_base) {
                         Some(mark) => tile.child(
                             img(mark).w_full().h_full().object_fit(ObjectFit::Contain),
                         ),
@@ -3302,6 +3387,7 @@ impl Render for Studio {
             .size_full()
             .bg(p.window_bg)
             .text_color(fg)
+            .font_family(self.look.font_family.clone())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
@@ -3521,36 +3607,56 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            let text = rustyfiles_settings();
-            let p = Palette::of(&settings_value(&text, "theme").unwrap_or_else(|| "dark".into()));
+            crate::ui_font::register_fonts(cx);
+            let rusty_text = rustyfiles_settings();
+            let text = rusty_text.as_str();
+            // studio settings: accent + font + text size (RustyFiles' story)
+            let ui_settings = load_settings();
+            let accent_base = crate::state::parse_hex_color(&ui_settings.accent_color);
+            let p = Palette::of_accent(
+                &settings_value(text, "theme").unwrap_or_else(|| "dark".into()),
+                accent_base,
+            );
+            let (accent_base, font_family, text_px) = {
+                let base = accent_base.unwrap_or(if p.dark { 0x2DD4BF } else { 0x0F766E });
+                let fam = crate::ui_font::font(cx, &ui_settings.font_family).to_string();
+                let px = crate::state::rem_for_percent(ui_settings.text_percent);
+                (base, fam, px)
+            };
             Theme::change(
                 if p.dark { ThemeMode::Dark } else { ThemeMode::Light },
                 None,
                 cx,
             );
             sync_kit_theme(cx, &p);
-            let backdrop = settings_value(&text, "backdrop").unwrap_or_else(|| "mica".into());
+            crate::ui_font::apply_to_theme(cx, &font_family, text_px);
+            let backdrop = settings_value(text, "backdrop").unwrap_or_else(|| "mica".into());
             // rustyfiles' HyperGlass look, 0-100 each; its defaults for keys the file lacks
             let hg = [
-                settings_u32(&text, "hg_frost").unwrap_or(52) as u8,
-                settings_u32(&text, "hg_tint").unwrap_or(50) as u8,
-                settings_u32(&text, "hg_refraction").unwrap_or(67) as u8,
-                settings_u32(&text, "hg_saturation").unwrap_or(62) as u8,
-                settings_u32(&text, "hg_surface").unwrap_or(50) as u8,
+                settings_u32(text, "hg_frost").unwrap_or(52) as u8,
+                settings_u32(text, "hg_tint").unwrap_or(50) as u8,
+                settings_u32(text, "hg_refraction").unwrap_or(67) as u8,
+                settings_u32(text, "hg_saturation").unwrap_or(62) as u8,
+                settings_u32(text, "hg_surface").unwrap_or(50) as u8,
             ];
             let look = Look {
                 palette: p,
                 material: material(&backdrop),
                 glass: backdrop == "glass",
                 hg,
-                hg_freeze: settings_bool(&text, "hg_freeze_behind").unwrap_or(false),
+                hg_freeze: settings_bool(text, "hg_freeze_behind").unwrap_or(false),
                 surface: hg[4],
+                accent_base,
+                font_family: font_family.clone(),
+                text_px,
             };
             cx.on_window_closed(|cx, _| {
                 glass::detach_attached();
                 cx.quit();
             })
             .detach();
+            // window icon: set after open via WM_SETICON (this GPUI's
+            // WindowOptions has no icon field on Windows)
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,

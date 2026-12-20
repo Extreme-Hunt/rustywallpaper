@@ -151,6 +151,9 @@ impl Render for DrawerView {
 }
 
 pub(crate) fn current_palette(cx: &mut App) -> Palette {
+    // The drawer's host window never changes theme mid-session, so the
+    // kit mode is the truth here; the studio's accent rides its own
+    // palette (accent changes restart through `Palette::of_accent`).
     match cx.global::<Theme>().mode {
         ThemeMode::Dark => Palette::dark(),
         ThemeMode::Light => Palette::light(),
