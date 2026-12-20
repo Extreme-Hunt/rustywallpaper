@@ -26,6 +26,9 @@ use litewall_win::qos::{QosMode, ThreadQos};
 use litewall_win::strings::to_wide;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
+
+/// Ticks (100 ns) at which the last hot swap completed, for the first transition frame log.
+static SWAP_DONE_TICKS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use windows::core::{implement, Interface, HRESULT};
@@ -1522,6 +1525,8 @@ fn build_producer_compatibility(
 struct MediaOwner {
     shared: Arc<MediaShared>,
     domains: Vec<DomainState>,
+    /// readers replaced by a hot swap: closed in the background, reaped off the command path
+    retired_readers: Vec<Reader>,
     presenters: Vec<PresenterRecord>,
     dispatch: PresenterDispatcher,
     ledger: AdapterDomains,
@@ -1549,6 +1554,7 @@ impl MediaOwner {
         Self {
             shared,
             domains: Vec::new(),
+            retired_readers: Vec::new(),
             presenters: Vec::new(),
             dispatch: PresenterDispatcher::new(),
             ledger: AdapterDomains::new(),
@@ -1608,10 +1614,23 @@ impl MediaOwner {
         while !self.shared.stop.load(Ordering::Relaxed) {
             self.service_native_refresh();
             if self.shared.trim_requested.swap(false, Ordering::AcqRel) {
-                for domain in &self.domains {
-                    if !domain.retiring && !domain.closed {
-                        if let Some(native) = &domain.native {
-                            native.trim();
+                // IDXGIDevice3::Trim costs ~16 ms per adapter; hold it while a transition is
+                // on screen (a hot swap asks for it) and run it once the reveal is over.
+                let transitioning = self.presenters.iter().any(|presenter| {
+                    !presenter.retired
+                        && presenter
+                            .native
+                            .as_ref()
+                            .is_some_and(|native| native.transition_active())
+                });
+                if transitioning {
+                    self.shared.trim_requested.store(true, Ordering::Release);
+                } else {
+                    for domain in &self.domains {
+                        if !domain.retiring && !domain.closed {
+                            if let Some(native) = &domain.native {
+                                native.trim();
+                            }
                         }
                     }
                 }
@@ -2273,6 +2292,7 @@ impl MediaOwner {
                 std::path::Path::new(&asset.path).is_file(),
                 "local media file",
             )?;
+            let tr = std::time::Instant::now();
             let (source_reader, format) = if force_sw {
                 open_video_reader(&wide, native, false)?
             } else {
@@ -2281,6 +2301,9 @@ impl MediaOwner {
                     Err(_) => open_video_reader(&wide, native, false)?,
                 }
             };
+            if std::env::var_os("RW_DEBUG").is_some() {
+                eprintln!("swap_t: open_video_reader {}ms", tr.elapsed().as_millis());
+            }
             producer.source = source_reader;
             format
         };
@@ -2962,6 +2985,8 @@ impl MediaOwner {
             self.shared.swap_done.set();
             return;
         }
+        let swap_t0 = std::time::Instant::now();
+        let swap_debug = std::env::var_os("RW_DEBUG").is_some();
         struct PreparedSwap {
             p_idx: usize,
             old_domain_idx: usize,
@@ -2990,6 +3015,7 @@ impl MediaOwner {
             };
             let media_gen = self.domains[old_domain_idx].producer.assignment_epoch;
             let mut build_asset = req.assignment.clone();
+            let tb = std::time::Instant::now();
             let built = self.build_producer_for_asset(
                 &native_domain,
                 &build_asset,
@@ -2998,6 +3024,9 @@ impl MediaOwner {
                 force_sw,
                 req.preloaded.clone(),
             );
+            if swap_debug {
+                eprintln!("swap_t: build producer p{p_idx} {}ms", tb.elapsed().as_millis());
+            }
             let (mut producer, fanout, sw_attempted) = match built {
                 Ok(v) => v,
                 Err(err) => {
@@ -3030,6 +3059,7 @@ impl MediaOwner {
         for mut item in prepared {
             let p_idx = item.p_idx;
             let old_domain_idx = item.old_domain_idx;
+            let ti = std::time::Instant::now();
             for _ in 0..40 {
                 match self.release_gpu(p_idx) {
                     Ok(true) => break,
@@ -3037,13 +3067,15 @@ impl MediaOwner {
                     Err(_) => break,
                 }
             }
+            if swap_debug {
+                eprintln!("swap_t: release_gpu p{p_idx} {}ms", ti.elapsed().as_millis());
+            }
+            let tsnap = std::time::Instant::now();
             self.presenters[p_idx].transition_complete = None;
 
-            let transition_ms = if self.adaptive.allow_crossfade {
-                item.req.transition_ms
-            } else {
-                0
-            };
+            // The adaptive governor may lower fps or render scale, but a requested
+            // transition always plays (hyprland's circle shows the same under load).
+            let transition_ms = item.req.transition_ms;
             if transition_ms > 0 {
                 let presents = self.presenters[p_idx].presents as u32;
                 let latest_payload = self.domains[old_domain_idx]
@@ -3110,6 +3142,10 @@ impl MediaOwner {
             } else {
                 item.req.fit.clone()
             };
+            if swap_debug {
+                eprintln!("swap_t: snapshot p{p_idx} {}ms", tsnap.elapsed().as_millis());
+            }
+            let tp = std::time::Instant::now();
             let mut format_after = item.producer.format.clone();
             let prep_res = {
                 let Some(native) = self.presenters[p_idx].native.as_mut() else {
@@ -3164,6 +3200,9 @@ impl MediaOwner {
                 }
             }
 
+            if swap_debug {
+                eprintln!("swap_t: prepare p{p_idx} {}ms", tp.elapsed().as_millis());
+            }
             let old_identity = self.presenters[p_idx].identity;
             if let Some(old_fanout) = self.domains[old_domain_idx].fanout.as_mut() {
                 let _ = old_fanout.detach(old_identity);
@@ -3187,16 +3226,30 @@ impl MediaOwner {
             }
 
             let target_domain_idx = if solo_on_old {
+                let td = std::time::Instant::now();
                 drop(self.domains[old_domain_idx].fanout.replace(item.fanout));
-                let old_reader = std::mem::replace(
+                if swap_debug {
+                    eprintln!("swap_t: drop fanout p{p_idx} {}ms", td.elapsed().as_millis());
+                }
+                let td = std::time::Instant::now();
+                let mut old_reader = std::mem::replace(
                     &mut self.domains[old_domain_idx].producer,
                     item.producer,
                 )
                 .source;
-                drop(old_reader);
-                if let Some(native) = &self.domains[old_domain_idx].native {
-                    native.trim();
+                // MF reader teardown (flush wait, decoder release: ~45 ms) stays off the
+                // command path — close it in the background and reap it from the loop.
+                let _ = old_reader.begin_close();
+                self.retired_readers.push(old_reader);
+                if swap_debug {
+                    eprintln!("swap_t: retired readers pending {}", self.retired_readers.len());
                 }
+                if swap_debug {
+                    eprintln!("swap_t: retired reader p{p_idx} {}ms", td.elapsed().as_millis());
+                }
+                // IDXGIDevice3::Trim (~16 ms) is deferred: the loop runs it once the
+                // transition reveal is over instead of on the command path.
+                self.shared.trim_requested.store(true, Ordering::Release);
                 let dom = &mut self.domains[old_domain_idx];
                 dom.assignment = item.req.assignment.clone();
                 dom.effective_rate = item.req.effective_rate;
@@ -3265,16 +3318,47 @@ impl MediaOwner {
                     native.clear_transition_state();
                 }
             }
+            if swap_debug {
+                eprintln!("swap_t: item p{p_idx} {}ms", ti.elapsed().as_millis());
+            }
         }
         self.reconcile_audio_domain();
         self.sync_shared_hardware_state();
         self.update_info();
         *self.shared.swap_result.lock().unwrap() = outcome;
         self.shared.swap_done.set();
+        SWAP_DONE_TICKS.store(now_ticks(), Ordering::Relaxed);
+        if swap_debug {
+            eprintln!("swap_t: total {}ms", swap_t0.elapsed().as_millis());
+        }
+    }
+
+    fn service_retired_readers(&mut self) {
+        let mut index = 0;
+        while index < self.retired_readers.len() {
+            let reader = &mut self.retired_readers[index];
+            if reader.closed {
+                self.retired_readers.swap_remove(index);
+                if std::env::var_os("RW_DEBUG").is_some() {
+                    eprintln!("swap_t: retired reader reaped, pending {}", self.retired_readers.len());
+                }
+                continue;
+            }
+            if reader.flushing {
+                let flushed = reader.callback.as_ref().is_some_and(|callback| unsafe {
+                    WaitForSingleObject(callback.flushed.get(), 0) == WAIT_OBJECT_0
+                });
+                if flushed {
+                    reader.finish_close();
+                }
+            }
+            index += 1;
+        }
     }
 
     fn service_transitions(&mut self, content_deadline: &mut i64) {
         const TRANSITION_FRAME_TICKS: i64 = 166_667; // ~60 FPS
+        self.service_retired_readers();
         let now = now_ticks();
         let nonblocking = self.shared.bindings().len() > 1;
         let ignore_occ = self.shared.ignore_dxgi_occlusion.load(Ordering::Relaxed);
@@ -3981,6 +4065,12 @@ impl MediaOwner {
                     domain.producer.format.height,
                 )
             };
+            let transition_was_active = self.presenters[index]
+                .native
+                .as_ref()
+                .is_some_and(|native| native.transition_active());
+            let was_first_transition_frame =
+                transition_was_active && self.presenters[index].transition_next_tick == 0;
             let mut finished_on_frame = false;
             if let Some(native) = self.presenters[index].native.as_mut() {
                 if native.transition_active() {
@@ -4005,6 +4095,15 @@ impl MediaOwner {
                 self.presenters[index].transition_last_sample = None;
                 self.presenters[index].transition_complete = None;
                 self.presenters[index].transition_next_tick = 0;
+            }
+            if was_first_transition_frame && std::env::var_os("RW_DEBUG").is_some() {
+                let swap_t = SWAP_DONE_TICKS.load(Ordering::Relaxed);
+                if swap_t > 0 {
+                    eprintln!(
+                        "swap_t: first transition frame p{index} {}ms after swap done",
+                        (now - swap_t) / 10_000
+                    );
+                }
             }
             let render_outcome = {
                 let Some(native) = self.presenters[index].native.as_mut() else {

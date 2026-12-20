@@ -309,6 +309,10 @@ pub struct Controller {
     last_fullscreen_active: bool,
     last_ui_notify: Option<Instant>,
     last_status_persist: Option<Instant>,
+    /// hot swaps answer the command first and write config/status/recent from the idle loop
+    pending_config: bool,
+    pending_status: bool,
+    pending_recent: bool,
     boot_boost_until: Option<Instant>,
     hibernated: bool,
     hibernate_due_at: Option<Instant>,
@@ -454,6 +458,9 @@ impl Controller {
             last_fullscreen_active: false,
             last_ui_notify: None,
             last_status_persist: None,
+            pending_config: false,
+            pending_status: false,
+            pending_recent: false,
             boot_boost_until: None,
             hibernated: false,
             hibernate_due_at: None,
@@ -1973,6 +1980,19 @@ impl Controller {
             || !self.topology.qualified()
             || self.topology.outputs.is_empty()
         {
+            if std::env::var_os("RW_DEBUG").is_some() {
+                eprintln!(
+                    "hot_swap: blocked media_none={} targets_empty={} no_dynamic={} needs_rebuild={} hibernated={} resource_pressure={} topology_qualified={} outputs_empty={}",
+                    self.media.is_none(),
+                    self.targets.is_empty(),
+                    !self.targets.iter().any(|t| t.dynamic),
+                    self.needs_rebuild,
+                    self.hibernated,
+                    self.policy.has(policy::RESOURCE_PRESSURE),
+                    self.topology.qualified(),
+                    self.topology.outputs.is_empty()
+                );
+            }
             return false;
         }
         let outputs_snapshot = self.topology.outputs.clone();
@@ -2005,6 +2025,12 @@ impl Controller {
                 && !assignment.path.starts_with(r"\\")
                 && std::path::Path::new(&assignment.path).is_file();
             if target.dynamic != should_be_dynamic {
+                if std::env::var_os("RW_DEBUG").is_some() {
+                    eprintln!(
+                        "hot_swap: dynamic mismatch idx={idx} dynamic={} should_be={} supported={} path={}",
+                        target.dynamic, should_be_dynamic, target.mapping.supported, assignment.path
+                    );
+                }
                 return false;
             }
             if !target.dynamic {
@@ -2014,6 +2040,14 @@ impl Controller {
                 || target.assignment.fit != assignment.fit
                 || target.assignment.settings != assignment.settings;
             if changed {
+                if std::env::var_os("RW_DEBUG").is_some() {
+                    eprintln!(
+                        "hot_swap: target idx={idx} changed path={} fit={} settings_changed={}",
+                        assignment.path,
+                        assignment.fit,
+                        target.assignment.settings != assignment.settings
+                    );
+                }
                 let mut asset = self.config.clone();
                 asset.kind = infer_media_kind(&assignment.path).into();
                 asset.assignments.clear();
@@ -2036,8 +2070,17 @@ impl Controller {
         }
 
         if let Some(ref media) = self.media {
-            if !requests.is_empty() && media.swap_media(requests).is_err() {
-                return false;
+            if !requests.is_empty() {
+                let ts = std::time::Instant::now();
+                if let Err(err) = media.swap_media(requests) {
+                    if std::env::var_os("RW_DEBUG").is_some() {
+                        eprintln!("hot_swap: swap_media error: {err}");
+                    }
+                    return false;
+                }
+                if std::env::var_os("RW_DEBUG").is_some() {
+                    eprintln!("hot_swap: swap_media {}ms", ts.elapsed().as_millis());
+                }
             }
             if self.config.monitor_mode == "span" {
                 let crops = self.compute_span_crops();
@@ -2056,14 +2099,17 @@ impl Controller {
                 || self.targets[idx].assignment.fit != assignment.fit;
             self.targets[idx].assignment = assignment.clone();
             if poster_changed {
-                if let Err(err) = self.poster_for(&mapping, &assignment) {
-                    self.targets[idx].poster_error = capability_message(&err);
-                } else {
-                    self.targets[idx].poster_verified = true;
-                    self.targets[idx].poster_error.clear();
-                }
+                // The static poster (SPI_SETDESKWALLPAPER compose + broadcast, ~1.2 s for
+                // three outputs) is only ever seen when the live host is not up. On a hot
+                // swap the host is already showing the new clip: defer the install to the
+                // paths that actually put the desktop wallpaper back (fallback_internal,
+                // hibernation, release_target, start_domain).
+                let _ = &mapping;
+                self.targets[idx].poster_verified = false;
+                self.targets[idx].poster_error.clear();
             }
         }
+        let te = std::time::Instant::now();
         self.state = if self.config.kind == "image" {
             "static-gpu".into()
         } else {
@@ -2072,20 +2118,45 @@ impl Controller {
         self.error.clear();
         self.recovery_reason.clear();
         self.publish_policy(false);
+        let t_policy = te.elapsed().as_millis();
         self.attach_tray();
         self.sync_hotkeys();
         if self.rotations.is_empty() {
             self.load_rotations();
         }
+        let t_tray = te.elapsed().as_millis();
         self.schedule_neighbor_preload();
+        let t_preload = te.elapsed().as_millis();
         self.notify_ui();
+        let t_notify = te.elapsed().as_millis();
+        if std::env::var_os("RW_DEBUG").is_some() {
+            eprintln!(
+                "hot_swap: tail policy={t_policy}ms tray={}ms preload={}ms notify_ui={}ms",
+                t_tray - t_policy,
+                t_preload - t_tray,
+                t_notify - t_preload
+            );
+        }
+        if std::env::var_os("RW_DEBUG").is_some() {
+            eprintln!("hot_swap: ok");
+        }
         true
     }
 
     fn poster_for(&self, mapping: &OutputMapping, assignment: &OutputAssignment) -> Result<()> {
+        let tp0 = std::time::Instant::now();
         let poster = std::path::Path::new(&assignment.poster);
         let image = imaging::compose_output_poster(poster, mapping, &assignment.fit, None)?;
-        if !wallpaper::install_managed_poster(mapping, &image.to_string_lossy())? {
+        let tp1 = std::time::Instant::now();
+        let res = wallpaper::install_managed_poster(mapping, &image.to_string_lossy());
+        if std::env::var_os("RW_DEBUG").is_some() {
+            eprintln!(
+                "hot_swap: poster_for compose={}ms install={}ms",
+                (tp1 - tp0).as_millis(),
+                tp1.elapsed().as_millis()
+            );
+        }
+        if !res? {
             return Err(Error::new(
                 "Windows did not verify the composed static wallpaper.",
             ));
@@ -3315,6 +3386,19 @@ impl Controller {
         self.persist_status();
     }
 
+    /// Runs the writes a hot swap deferred so the command answer leaves first.
+    fn flush_pending_persist(&mut self) {
+        if std::mem::take(&mut self.pending_recent) {
+            self.record_recent();
+        }
+        if std::mem::take(&mut self.pending_config) {
+            self.persist_config();
+        }
+        if std::mem::take(&mut self.pending_status) {
+            self.persist_status();
+        }
+    }
+
     pub fn execute(&mut self, command: Command, restored: Option<&Config>) -> Json {
         match self.execute_inner(command, restored) {
             Ok(value) => value,
@@ -4066,16 +4150,28 @@ impl Controller {
         let can_hot_swap = self.media.is_some()
             && candidate.monitor_mode == previous_config.monitor_mode
             && candidate.output == previous_config.output;
+        if std::env::var_os("RW_DEBUG").is_some() {
+            eprintln!(
+                "selection: can_hot_swap={can_hot_swap} media={} mode_eq={} output_eq={} mode={} -> {}",
+                self.media.is_some(),
+                candidate.monitor_mode == previous_config.monitor_mode,
+                candidate.output == previous_config.output,
+                previous_config.monitor_mode,
+                candidate.monitor_mode
+            );
+        }
         if can_hot_swap {
             candidate.active = true;
             self.config = candidate.clone();
             if self.try_hot_swap_media() {
-                self.persist_config();
+                // Answer the command now; the file writes (config.json, last-status.json,
+                // recent.json — ~22 ms together) happen from the idle loop.
                 self.sync_hotkeys();
                 self.record_manual_auto_switch_slot();
                 self.retire_previous_poster(&previous_poster);
-                self.record_recent();
-                self.persist_status();
+                self.pending_config = true;
+                self.pending_recent = true;
+                self.pending_status = true;
                 return Ok(());
             }
             self.config = previous_config;
@@ -5093,11 +5189,16 @@ impl Controller {
             let base = WAIT_OBJECT_0.0 as usize;
             if index == base {
                 if let Some(raw) = pipe.service() {
+                    let t_ipc = std::time::Instant::now();
                     let response = match Command::parse(&raw) {
                         Ok(command) => {
+                            let verb = command.verb.clone();
                             let mut response = self.execute(command, None);
                             if response.bool_field("ok").is_none() {
                                 response.set("ok", true);
+                            }
+                            if std::env::var_os("RW_DEBUG").is_some() {
+                                eprintln!("ipc: {verb} handled in {}ms", t_ipc.elapsed().as_millis());
                             }
                             response
                         }
@@ -5119,6 +5220,7 @@ impl Controller {
                 self.resource_snapshot(true);
             }
             pipe.expire();
+            self.flush_pending_persist();
         }
         self.stop_domain();
         self.taskbar_hud.restore();

@@ -1557,6 +1557,9 @@ pub struct VideoPresenter {
     flip_scratch: Vec<u8>,
     transition_prev_tex: Option<ID3D11Texture2D>,
     transition_prev_srv: Option<ID3D11ShaderResourceView>,
+    /// one persistent snapshot texture (swap size), reused by every transition so a switch
+    /// allocates 0 new MB
+    transition_snapshot_cache: Option<(u32, u32, ID3D11Texture2D, ID3D11ShaderResourceView)>,
     transition_start_ticks: Option<i64>,
     transition_duration_ticks: i64,
     transition_alpha: f32,
@@ -1641,6 +1644,7 @@ impl VideoPresenter {
             flip_scratch: Vec::new(),
             transition_prev_tex: None,
             transition_prev_srv: None,
+            transition_snapshot_cache: None,
             transition_start_ticks: None,
             transition_duration_ticks: 0,
             transition_alpha: 1.0,
@@ -1729,50 +1733,67 @@ impl VideoPresenter {
 
         let result: Result<(ID3D11Texture2D, ID3D11ShaderResourceView)> = (|| {
             if self.backend != PresentBackend::DirectCompNv12 {
-                let desc = D3D11_TEXTURE2D_DESC {
-                    Width: self.swap_width,
-                    Height: self.swap_height,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC {
-                        Count: 1,
-                        Quality: 0,
-                    },
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                    CPUAccessFlags: 0,
-                    MiscFlags: 0,
+                // Reuse the one snapshot texture when it already matches the swap size: a
+                // switch then allocates 0 MB instead of a full BGRA screen per transition.
+                let cached = self
+                    .transition_snapshot_cache
+                    .as_ref()
+                    .filter(|(w, h, _, _)| *w == self.swap_width && *h == self.swap_height)
+                    .map(|(_, _, tex, srv)| (tex.clone(), srv.clone()));
+                let (tex, srv) = match cached {
+                    Some(pair) => pair,
+                    None => {
+                        let desc = D3D11_TEXTURE2D_DESC {
+                            Width: self.swap_width,
+                            Height: self.swap_height,
+                            MipLevels: 1,
+                            ArraySize: 1,
+                            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            SampleDesc: DXGI_SAMPLE_DESC {
+                                Count: 1,
+                                Quality: 0,
+                            },
+                            Usage: D3D11_USAGE_DEFAULT,
+                            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                            CPUAccessFlags: 0,
+                            MiscFlags: 0,
+                        };
+                        let mut tex = None;
+                        hr(
+                            unsafe { self.domain.device.CreateTexture2D(&desc, None, Some(&mut tex)) },
+                            "transition snapshot BGRA",
+                        )?;
+                        let tex = tex.ok_or_else(|| Error::new("transition snapshot BGRA"))?;
+                        let srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            ViewDimension: D3D_SRV_DIMENSION_TEXTURE2D,
+                            Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+                                Texture2D: D3D11_TEX2D_SRV {
+                                    MostDetailedMip: 0,
+                                    MipLevels: 1,
+                                },
+                            },
+                        };
+                        let mut srv = None;
+                        hr(
+                            unsafe {
+                                self.domain.device.CreateShaderResourceView(
+                                    &tex,
+                                    Some(&srv_desc),
+                                    Some(&mut srv),
+                                )
+                            },
+                            "transition snapshot SRV",
+                        )?;
+                        let srv = srv.ok_or_else(|| Error::new("transition snapshot SRV"))?;
+                        self.transition_snapshot_cache =
+                            Some((self.swap_width, self.swap_height, tex.clone(), srv.clone()));
+                        (tex, srv)
+                    }
                 };
-                let mut tex = None;
-                hr(
-                    unsafe { self.domain.device.CreateTexture2D(&desc, None, Some(&mut tex)) },
-                    "transition snapshot BGRA",
-                )?;
-                let tex = tex.ok_or_else(|| Error::new("transition snapshot BGRA"))?;
                 unsafe {
                     self.domain.context.CopyResource(&tex, &backbuffer);
                 }
-                let srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    ViewDimension: D3D_SRV_DIMENSION_TEXTURE2D,
-                    Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
-                        Texture2D: D3D11_TEX2D_SRV {
-                            MostDetailedMip: 0,
-                            MipLevels: 1,
-                        },
-                    },
-                };
-                let mut srv = None;
-                hr(
-                    unsafe {
-                        self.domain
-                            .device
-                            .CreateShaderResourceView(&tex, Some(&srv_desc), Some(&mut srv))
-                    },
-                    "transition snapshot SRV",
-                )?;
-                let srv = srv.ok_or_else(|| Error::new("transition snapshot SRV"))?;
                 Ok((tex, srv))
             } else {
                 require(self.domain.supports_nv12_srv, "NV12 SRV unavailable")?;

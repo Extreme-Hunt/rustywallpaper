@@ -33,3 +33,30 @@ Local changes on top of upstream 3.0.1:
   random seed point (`fresh_transition_seed()` per transition), 2 % soft edge, progress =
   the existing eased crossfade alpha; new cbuffer fields `transition` (progress, seed x/y,
   mode) and `frame` (swap size px) so the circle is round on any aspect.
+- Switch path (2026-12-20, "switch glitch / 100× faster"): 
+  - `media/src/session.rs`: the adaptive governor no longer gates the transition
+    (`allow_crossfade` used to force `transition_ms = 0` when the governor stepped up after
+    a few quick switches → hard cut). The governor still cuts fps / render scale; a
+    requested transition always plays.
+  - `media/src/session.rs`: a hot swap no longer calls `IDXGIDevice3::Trim` on the command
+    path (~16 ms); it sets `trim_requested` and the loop runs the trim once the reveal is
+    over. The replaced MF reader is closed asynchronously (`begin_close` →
+    `retired_readers`, reaped by `service_retired_readers`) instead of blocking `drop()`.
+  - `media/src/d3d.rs`: one persistent snapshot texture per presenter
+    (`transition_snapshot_cache`) — a transition copies into it instead of allocating a
+    BGRA screen each time (0 MB per switch).
+  - `runtime/src/controller.rs`: a hot swap no longer installs the static desktop poster
+    (`poster_for`: poster compose + `SPI_SETDESKWALLPAPER` broadcast, ~1.2 s for three
+    outputs, was 93 % of the 1.32 s `--set-video` round trip). The poster is deferred; the
+    paths that put the desktop wallpaper back (fallback_internal, hibernation,
+    release_target, start_domain) still install it. Hot-swap success defers
+    `persist_config` / `record_recent` / `persist_status` to the loop (`flush_pending_persist`).
+  - `src/engine.rs` (studio): talks to the resident runtime over its command pipe
+    (`litewall_win::ipc::send_command`) instead of spawning `rustywallpaper-engine.exe` per
+    action (~18 ms each); only when no runtime is up does it spawn the CLI (detached:
+    the CLI becomes the resident runtime and never exits), wait for the pipe, then read
+    `status`.
+  - `RW_DEBUG=1` timing lines: `swap_t: …` (open_video_reader / build producer / snapshot /
+    prepare / item / total / first transition frame), `hot_swap: swap_media …`, `ipc: <verb>
+    handled in …ms`.
+

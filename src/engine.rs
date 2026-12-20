@@ -1,12 +1,14 @@
 //! The engine link. `rustywallpaper-engine.exe` is the vendored LiteWallpaper runtime
-//! (`vendor/litewall/runtime`); every action is one CLI call and the runtime answers with a
-//! JSON document on stdout. The studio keeps no engine state file of its own.
+//! (`vendor/litewall/runtime`). The studio talks to the resident runtime over its command
+//! pipe directly (`litewall_win::ipc::send_command`) — no process spawn per action; only
+//! when nothing is running does it start the exe (the CLI becomes the resident runtime).
 //!
 //! Verbs used here: `--set-video <path> --poster <png> --fit <fit> --settings-file <json>`,
 //! `--settings --settings-file <json>`, `--status`, `--pause`, `--resume`, `--stop`.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -22,44 +24,73 @@ pub fn engine_path() -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
-fn hidden(cmd: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+/// The studio's IPC identity for the resident runtime (same `local_identity()` the runtime
+/// CLI uses: Local\RustyWallpaper-<sid>-<session>).
+fn identity() -> Option<&'static litewall_win::ipc::Identity> {
+    static ID: std::sync::OnceLock<Option<litewall_win::ipc::Identity>> =
+        std::sync::OnceLock::new();
+    ID.get_or_init(|| litewall_win::ipc::local_identity().ok())
+        .as_ref()
 }
 
-/// Runs one engine command and returns its JSON answer. The first invocation of any verb
-/// starts the resident runtime; that call returns as soon as the command is answered.
-pub fn call(args: &[&str]) -> Result<Value, String> {
-    let exe = engine_path()
-        .ok_or_else(|| "rustywallpaper-engine.exe is not next to the studio".to_string())?;
-    let mut cmd = Command::new(exe);
-    cmd.args(args);
-    hidden(&mut cmd);
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let value: Option<Value> = serde_json::from_str(&text).ok();
-    if !out.status.success() {
-        return Err(match &value {
-            Some(v) => v
-                .get("error")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| text.clone()),
-            None => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                if err.is_empty() {
-                    text
-                } else {
-                    err
+/// Translates the studio's CLI-shaped arguments into the runtime's command document, for the
+/// in-process pipe fast path (no process spawn per action — the spawn alone was ~18 ms).
+fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
+    use litewall_core::config::Command;
+    use litewall_core::settings::PlaybackSettings;
+    let mut cmd = Command::default();
+    match args.first().copied()? {
+        "--status" => cmd.verb = "status".into(),
+        "--pause" => cmd.verb = "pause".into(),
+        "--resume" => cmd.verb = "resume".into(),
+        "--stop" => cmd.verb = "stop".into(),
+        "--settings" | "--set-video" => {
+            cmd.verb = if args[0] == "--settings" {
+                "settings".into()
+            } else {
+                "set-video".into()
+            };
+            let mut i = 1;
+            while i < args.len() {
+                match args[i] {
+                    "--poster" => {
+                        cmd.poster = args.get(i + 1)?.to_string();
+                        i += 2;
+                    }
+                    "--fit" => {
+                        cmd.fit = args.get(i + 1)?.to_string();
+                        i += 2;
+                    }
+                    "--settings-file" => {
+                        let text = std::fs::read_to_string(args.get(i + 1)?).ok()?;
+                        let json = litewall_core::Json::parse(&text).ok()?;
+                        cmd.settings = PlaybackSettings::parse(&json).ok()?;
+                        i += 2;
+                    }
+                    other
+                        if !other.starts_with("--")
+                            && cmd.verb == "set-video"
+                            && cmd.path.is_empty() =>
+                    {
+                        cmd.path = other.to_string();
+                        i += 1;
+                    }
+                    _ => return None,
                 }
             }
-        });
+            if cmd.verb == "set-video" && cmd.path.is_empty() {
+                return None;
+            }
+        }
+        _ => return None,
     }
-    let value = value.ok_or_else(|| if text.is_empty() { "engine gave no answer".to_string() } else { text })?;
+    Some(cmd)
+}
+
+/// Direct pipe call into the resident runtime.
+fn send_direct(id: &litewall_win::ipc::Identity, cmd: &litewall_core::config::Command) -> Result<Value, String> {
+    let response = litewall_win::ipc::send_command(id, cmd).map_err(|e| e.to_string())?;
+    let value: Value = serde_json::from_str(&response.dump()).map_err(|e| e.to_string())?;
     if value.get("ok").and_then(Value::as_bool) == Some(false) {
         let err = value
             .get("error")
@@ -69,6 +100,46 @@ pub fn call(args: &[&str]) -> Result<Value, String> {
         return Err(err);
     }
     Ok(value)
+}
+
+/// Runs one engine command and returns its JSON answer. The resident runtime is asked over its
+/// pipe directly (no process spawn). Only when none is running is `rustywallpaper-engine.exe`
+/// started — detached, because the CLI itself becomes the resident runtime and never exits.
+pub fn call(args: &[&str]) -> Result<Value, String> {
+    let Some(cmd) = command_for(args) else {
+        return Err("unknown engine verb".to_string());
+    };
+    let Some(id) = identity() else {
+        return Err("engine identity unavailable".to_string());
+    };
+    if litewall_win::ipc::pipe_present(id) {
+        return send_direct(id, &cmd);
+    }
+    let exe = engine_path()
+        .ok_or_else(|| "rustywallpaper-engine.exe is not next to the studio".to_string())?;
+    let mut child = Command::new(exe);
+    child.args(args);
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        child
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    }
+    child.spawn().map_err(|e| e.to_string())?;
+    // it answers the first command itself and then serves the pipe: wait for the pipe, then
+    // ask it for the state that command produced
+    for _ in 0..400 {
+        if litewall_win::ipc::pipe_present(id) {
+            let mut status = litewall_core::config::Command::default();
+            status.verb = "status".into();
+            return send_direct(id, &status);
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    Err("engine did not come up".to_string())
 }
 
 /// What the runtime says about itself right now (`--status`).
