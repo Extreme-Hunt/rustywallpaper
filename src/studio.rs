@@ -370,6 +370,7 @@ impl Studio {
             self.p = self.look.palette;
             window.set_background_appearance(self.look.material);
         }
+        sync_kit_theme(cx, &self.p);
         cx.notify();
     }
 
@@ -1041,6 +1042,11 @@ fn material(name: &str) -> WindowBackgroundAppearance {
 /// Points the kit's controls (buttons, list selection, scrollbars) at the palette's colours.
 fn sync_kit_theme(cx: &mut App, p: &Palette) {
     let t = Theme::global_mut(cx);
+    // the gpui-kit root plugin paints ThemeColor::background behind the view: it must be the
+    // palette's (washed) window colour or Mica and HyperGlass stay hidden under an opaque fill
+    t.colors.background = p.window_bg;
+    // the root plugin paints `tokens.background` (a snapshot of the colors), not `colors.background`
+    t.tokens.background = p.window_bg.into();
     t.colors.accent = p.accent;
     t.colors.accent_foreground = p.accent_text;
     t.colors.foreground = p.text;
