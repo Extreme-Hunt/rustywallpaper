@@ -3127,7 +3127,24 @@ impl Render for Studio {
                         }),
                     ),
             )
-            .child(Scrollbar::vertical(&self.inspector_scroll).id("inspector-scrollbar").mode(ScrollbarMode::Always));
+            .child(Scrollbar::vertical(&self.inspector_scroll).id("inspector-scrollbar").mode(ScrollbarMode::Always))
+            .child(
+                // Bottom fade: clipped cards dissolving into the window
+                // bg read as scrollable, not broken. `content_bg` is the
+                // inspector's surface, so the fade matches its base.
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(28.))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(p.content_bg.opacity(0.0), 0.),
+                        linear_color_stop(p.content_bg, 1.),
+                    ))
+                    .into_any_element(),
+            );
         wall_kids.push(body.into_any_element());
 
         kids.push(self.page_transition(div().absolute().inset_0().children(wall_kids).into_any_element()));
@@ -3160,7 +3177,12 @@ impl Render for Studio {
         };
         let detail = match &self.playing {
             Some(pl) if pl.active() => {
-                let mut d = format!("{} outputs · {} presents", pl.outputs, pl.presents);
+                let mut d = format!(
+                    "{} display{} · {}",
+                    pl.outputs,
+                    if pl.outputs == 1 { "" } else { "s" },
+                    if pl.paused { "paused" } else { "playing" }
+                );
                 if let Some(n) = &self.note {
                     d.push_str(&format!(" · {n}"));
                 }
@@ -3266,8 +3288,14 @@ impl Render for Studio {
         );
 
         let state_short = match &self.playing {
-            Some(pl) if pl.active() => pl.status_text(),
-            _ => "idle".to_string(),
+            Some(pl) if pl.active() => {
+                if pl.paused {
+                    "Paused".to_string()
+                } else {
+                    format!("Playing · {} display{}", pl.outputs, if pl.outputs == 1 { "" } else { "s" })
+                }
+            }
+            _ => "Idle".to_string(),
         };
 
         v_flex()

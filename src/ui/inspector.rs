@@ -342,7 +342,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
         out.push(Self::settings_card(
             p,
             "Target",
-            "Which display(s) the wallpaper shows on.",
+            "Displays the wallpaper shows on.",
             self.selector_field(p, "target-field", 0, target_label, drawer_open == Some(0), cx),
         ));
         let mode_label = if self.settings.monitor_mode == "span" {
@@ -353,7 +353,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
         out.push(Self::settings_card(
             p,
             "Monitor mode",
-            "Show one picture per display, or span a single picture across all of them.",
+            "One picture per display, or one spanned across all.",
             self.selector_field(p, "monitor-field", 1, mode_label, drawer_open == Some(1), cx),
         ));
         out.push(Self::settings_card(
@@ -376,7 +376,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
         out.push(Self::settings_card(
             p,
             "Playback speed",
-            "How fast the wallpaper plays. 1× is normal speed.",
+            "How fast the wallpaper plays (1× = normal).",
             h_flex()
                 .w_full()
                 .items_center()
