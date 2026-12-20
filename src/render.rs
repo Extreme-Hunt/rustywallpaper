@@ -50,6 +50,7 @@ pub struct Renderer {
     swapchain: IDXGISwapChain1,
     target: Option<ID2D1Bitmap1>,
     frame_bmp: ID2D1Bitmap1,
+    old_bmp: ID2D1Bitmap1,
     hwnd: HWND,
     video: (u32, u32),
     client: (u32, u32),
@@ -154,6 +155,26 @@ impl Renderer {
                     },
                 )
                 .map_err(|x| e(x, "CreateBitmap(frame)"))?;
+            let old_bmp = ctx
+                .CreateBitmap(
+                    D2D_SIZE_U {
+                        width: video_w,
+                        height: video_h,
+                    },
+                    None,
+                    0,
+                    &D2D1_BITMAP_PROPERTIES1 {
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                        },
+                        dpiX: 96.0,
+                        dpiY: 96.0,
+                        bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                        colorContext: Default::default(),
+                    },
+                )
+                .map_err(|x| e(x, "CreateBitmap(old)"))?;
 
             let (screen_w, screen_h) = (
                 GetSystemMetrics(SM_CXVIRTUALSCREEN) as u32,
@@ -173,6 +194,7 @@ impl Renderer {
                 swapchain,
                 target: None,
                 frame_bmp,
+                old_bmp,
                 hwnd,
                 video: (video_w, video_h),
                 client: (width.max(1), height.max(1)),
@@ -215,26 +237,36 @@ impl Renderer {
 
     pub fn present(&mut self, frame: &[u8], fit: Fit) -> Result<(), String> {
         unsafe {
-            let mut r = RECT::default();
-            if GetClientRect(self.hwnd, &mut r).is_ok() {
-                let cw = (r.right - r.left).max(1) as u32;
-                let ch = (r.bottom - r.top).max(1) as u32;
-                if (cw, ch) != self.client {
-                    self.ctx.SetTarget(None::<&ID2D1Image>);
-                    self.target = None;
-                    self.swapchain
-                        .ResizeBuffers(0, cw, ch, DXGI_FORMAT_UNKNOWN, windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0))
-                        .map_err(|x| e(x, "ResizeBuffers"))?;
-                    self.client = (cw, ch);
-                    self.bind_target()?;
-                }
-            }
-
-            let (vw, vh) = self.video;
+            self.fit_client()?;
+            let (vw, _) = self.video;
             self.frame_bmp
                 .CopyFromMemory(None, frame.as_ptr() as *const c_void, vw * 4)
                 .map_err(|x| e(x, "CopyFromMemory"))?;
+            self.draw_frame(fit)
+        }
+    }
 
+    /// Crossfade step 0: loads the old and the new frame into the two bitmaps once. The steps
+    /// then only change how much of the new frame lies over the old, so a 4K switch is two
+    /// uploads and not two per step (which took seconds instead of the transition time).
+    pub fn fade_begin(&mut self, old: &[u8], new: &[u8]) -> Result<(), String> {
+        unsafe {
+            self.fit_client()?;
+            let (vw, _) = self.video;
+            self.old_bmp
+                .CopyFromMemory(None, old.as_ptr() as *const c_void, vw * 4)
+                .map_err(|x| e(x, "CopyFromMemory(old)"))?;
+            self.frame_bmp
+                .CopyFromMemory(None, new.as_ptr() as *const c_void, vw * 4)
+                .map_err(|x| e(x, "CopyFromMemory(new)"))?;
+        }
+        Ok(())
+    }
+
+    /// One crossfade step: `old` at full opacity under `new` at `t` (0..=1).
+    pub fn fade_step(&mut self, fit: Fit, t: f32) -> Result<(), String> {
+        unsafe {
+            let t = t.clamp(0.0, 1.0);
             self.ctx.BeginDraw();
             let black = D2D1_COLOR_F {
                 r: 0.0,
@@ -243,50 +275,143 @@ impl Renderer {
                 a: 1.0,
             };
             self.ctx.Clear(Some(&black));
-            if self.monitors.is_empty() {
-                let (dest, src) = fit_rects(
-                    fit,
-                    self.client.0 as f32,
-                    self.client.1 as f32,
-                    vw as f32,
-                    vh as f32,
-                );
+            if t < 1.0 {
+                self.blit(&self.old_bmp, fit, 1.0);
+            }
+            self.blit(&self.frame_bmp, fit, t);
+            self.ctx.EndDraw(None, None).map_err(|x| e(x, "EndDraw"))?;
+            self.swapchain
+                .Present(1, DXGI_PRESENT(0))
+                .ok()
+                .map_err(|x| e(x, "Present"))?;
+            Ok(())
+        }
+    }
+
+    /// The current frame's dimensions (the bitmaps follow the video).
+    pub fn video_size(&self) -> (u32, u32) {
+        self.video
+    }
+
+    /// Recreates the two frame bitmaps for a video of another size (a switch to a 4K clip
+    /// from a 1080p one).
+    pub fn set_video_size(&mut self, w: u32, h: u32) -> Result<(), String> {
+        if self.video == (w, h) || w == 0 || h == 0 {
+            return Ok(());
+        }
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: Default::default(),
+        };
+        unsafe {
+            let size = D2D_SIZE_U { width: w, height: h };
+            self.frame_bmp = self
+                .ctx
+                .CreateBitmap(size, None, 0, &props)
+                .map_err(|x| e(x, "CreateBitmap(frame resize)"))?;
+            self.old_bmp = self
+                .ctx
+                .CreateBitmap(size, None, 0, &props)
+                .map_err(|x| e(x, "CreateBitmap(old resize)"))?;
+        }
+        self.video = (w, h);
+        Ok(())
+    }
+
+    /// Resizes the swap chain when the window's client area changed.
+    fn fit_client(&mut self) -> Result<(), String> {
+        unsafe {
+            let mut r = RECT::default();
+            if GetClientRect(self.hwnd, &mut r).is_ok() {
+                let cw = (r.right - r.left).max(1) as u32;
+                let ch = (r.bottom - r.top).max(1) as u32;
+                if (cw, ch) != self.client {
+                    self.ctx.SetTarget(None::<&ID2D1Image>);
+                    self.target = None;
+                    self.swapchain
+                        .ResizeBuffers(
+                            0,
+                            cw,
+                            ch,
+                            DXGI_FORMAT_UNKNOWN,
+                            windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0),
+                        )
+                        .map_err(|x| e(x, "ResizeBuffers"))?;
+                    self.client = (cw, ch);
+                    self.bind_target()?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn draw_frame(&self, fit: Fit) -> Result<(), String> {
+        unsafe {
+            self.ctx.BeginDraw();
+            let black = D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            };
+            self.ctx.Clear(Some(&black));
+            self.blit(&self.frame_bmp, fit, 1.0);
+            self.ctx.EndDraw(None, None).map_err(|x| e(x, "EndDraw"))?;
+            self.swapchain
+                .Present(1, DXGI_PRESENT(0))
+                .ok()
+                .map_err(|x| e(x, "Present"))?;
+            Ok(())
+        }
+    }
+
+    /// Draws one bitmap over the cleared target: once per monitor when the window spans the
+    /// whole virtual screen, else once into the client area.
+    fn blit(&self, bmp: &ID2D1Bitmap1, fit: Fit, opacity: f32) {
+        let (vw, vh) = self.video;
+        if self.monitors.is_empty() {
+            let (dest, src) = fit_rects(
+                fit,
+                self.client.0 as f32,
+                self.client.1 as f32,
+                vw as f32,
+                vh as f32,
+            );
+            unsafe {
                 self.ctx.DrawBitmap(
-                    &self.frame_bmp,
+                    bmp,
                     Some(&dest),
-                    1.0,
+                    opacity,
                     D2D1_INTERPOLATION_MODE_LINEAR,
                     Some(&src),
                     None,
                 );
-            } else {
-                // one fitted copy per monitor: the desktop as one 5040x1920 canvas cropped a
-                // 16:9 clip on every monitor of different shape
-                for mon in &self.monitors {
-                    let (mw, mh) = (mon.right - mon.left, mon.bottom - mon.top);
-                    let (mut dest, src) = fit_rects(fit, mw, mh, vw as f32, vh as f32);
-                    dest.left += mon.left;
-                    dest.right += mon.left;
-                    dest.top += mon.top;
-                    dest.bottom += mon.top;
+            }
+        } else {
+            for mon in &self.monitors {
+                let (mw, mh) = (mon.right - mon.left, mon.bottom - mon.top);
+                let (mut dest, src) = fit_rects(fit, mw, mh, vw as f32, vh as f32);
+                dest.left += mon.left;
+                dest.right += mon.left;
+                dest.top += mon.top;
+                dest.bottom += mon.top;
+                unsafe {
                     self.ctx.DrawBitmap(
-                        &self.frame_bmp,
+                        bmp,
                         Some(&dest),
-                        1.0,
+                        opacity,
                         D2D1_INTERPOLATION_MODE_LINEAR,
                         Some(&src),
                         None,
                     );
                 }
             }
-            self.ctx
-                .EndDraw(None, None)
-                .map_err(|x| e(x, "EndDraw"))?;
-            self.swapchain
-                .Present(1, DXGI_PRESENT(0))
-                .ok()
-                .map_err(|x| e(x, "Present"))?;
-            Ok(())
         }
     }
 }
@@ -301,19 +426,21 @@ fn monitor_rects() -> Vec<D2D_RECT_F> {
         _rect: *mut RECT,
         lparam: LPARAM,
     ) -> BOOL {
-        let data = &mut *(lparam.0 as *mut (Vec<D2D_RECT_F>, i32, i32));
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-            let m = mi.rcMonitor;
-            data.0.push(rect(
-                (m.left - data.1) as f32,
-                (m.top - data.2) as f32,
-                (m.right - data.1) as f32,
-                (m.bottom - data.2) as f32,
-            ));
+        unsafe {
+            let data = &mut *(lparam.0 as *mut (Vec<D2D_RECT_F>, i32, i32));
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let m = mi.rcMonitor;
+                data.0.push(rect(
+                    (m.left - data.1) as f32,
+                    (m.top - data.2) as f32,
+                    (m.right - data.1) as f32,
+                    (m.bottom - data.2) as f32,
+                ));
+            }
         }
         BOOL(1)
     }

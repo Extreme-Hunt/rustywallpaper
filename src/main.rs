@@ -14,6 +14,7 @@ mod host;
 mod pause;
 mod render;
 mod state;
+mod switch;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -43,6 +44,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
         Some("--apply") => apply(&args[1..]),
+        Some("--switch") => switch_to(&args[1..]),
         Some("--probe") => probe(&args[1..]),
         Some("--selftest") => selftest(&args[1..]),
         Some("--stop") => stop(),
@@ -251,6 +253,64 @@ fn stop() -> i32 {
     0
 }
 
+/// `--switch <video> [--fit ..] [--speed ..] [--transition-ms ..]`: asks the running engine to
+/// crossfade to another video. Without a running engine it is a plain `--apply`.
+fn switch_to(args: &[String]) -> i32 {
+    if state::read().is_none() {
+        return apply(args);
+    }
+    let mut path: Option<String> = None;
+    let mut fit: Option<String> = None;
+    let mut speed: Option<f64> = None;
+    let mut transition_ms: Option<u64> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--fit" => {
+                i += 1;
+                fit = args.get(i).cloned();
+            }
+            "--speed" => {
+                i += 1;
+                speed = args.get(i).and_then(|s| s.parse().ok());
+            }
+            "--transition-ms" => {
+                i += 1;
+                transition_ms = args.get(i).and_then(|s| s.parse().ok());
+            }
+            other => path = Some(other.to_string()),
+        }
+        i += 1;
+    }
+    let Some(path) = path else {
+        eprintln!("--switch needs a video file");
+        return 2;
+    };
+    let req = switch::Request {
+        path: path.clone(),
+        fit,
+        speed,
+        transition_ms,
+    };
+    if let Err(e) = switch::send(&req) {
+        eprintln!("--switch: {e}");
+        return 1;
+    }
+    // wait for the engine to pick it up (it polls every 150 ms)
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(st) = state::read() {
+            if st.path == path {
+                println!("{}", state::to_json(&st));
+                return 0;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("--switch: the engine did not take the switch");
+    1
+}
+
 fn apply(args: &[String]) -> i32 {
     let mut path: Option<PathBuf> = None;
     let mut fit = Fit::Fill;
@@ -258,6 +318,8 @@ fn apply(args: &[String]) -> i32 {
     let mut max_fps: Option<u32> = None;
     let mut pause_apps: Vec<String> = Vec::new();
     let mut pause_fullscreen = true;
+    let mut speed: f64 = 1.0;
+    let mut transition_ms: u64 = 500;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -302,6 +364,20 @@ fn apply(args: &[String]) -> i32 {
                     .unwrap_or_default();
             }
             "--no-pause-fullscreen" => pause_fullscreen = false,
+            "--speed" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<f64>().ok()) {
+                    Some(v) if (0.1..=4.0).contains(&v) => speed = v,
+                    _ => {
+                        eprintln!("--speed takes 0.1 to 4.0");
+                        return 2;
+                    }
+                }
+            }
+            "--transition-ms" => {
+                i += 1;
+                transition_ms = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(500);
+            }
             other => path = Some(PathBuf::from(other)),
         }
         i += 1;
@@ -374,7 +450,7 @@ fn apply(args: &[String]) -> i32 {
             }
         };
 
-        let info = state::State {
+        let mut info = state::State {
             pid: std::process::id(),
             path: path.display().to_string(),
             host: host.kind.to_string(),
@@ -404,6 +480,16 @@ fn apply(args: &[String]) -> i32 {
         // the pause rules, asked four times a second
         let mut last_check = started.checked_sub(Duration::from_secs(1)).unwrap_or(started);
         let mut paused_since: Option<Instant> = None;
+        // --speed: above 1 the frames in between are dropped (every stride-th frame is shown,
+        // paced at the compressed time); below 1 each frame simply holds longer
+        let mut stride = if speed > 1.0 {
+            speed.round().max(1.0) as u64
+        } else {
+            1
+        };
+        let mut decoded = 0u64;
+        // --switch: the studio's request to crossfade to another video while running
+        let mut last_switch_check = started.checked_sub(Duration::from_secs(1)).unwrap_or(started);
         'run: loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = DispatchMessageW(&msg);
@@ -443,6 +529,107 @@ fn apply(args: &[String]) -> i32 {
                 std::thread::sleep(Duration::from_millis(80));
                 continue;
             }
+            if last_switch_check.elapsed() >= Duration::from_millis(150) {
+                last_switch_check = Instant::now();
+                if let Some(req) = switch::take() {
+                    match decoder::Video::open(std::path::Path::new(&req.path)) {
+                        Ok(mut nv) => {
+                            let mut got = false;
+                            for _ in 0..8 {
+                                match nv.next_frame() {
+                                    Ok(Frame::Sample(_)) => {
+                                        got = true;
+                                        break;
+                                    }
+                                    Ok(_) => continue,
+                                    Err(e) => {
+                                        eprintln!("switch: {e}");
+                                        break;
+                                    }
+                                }
+                            }
+                            if got {
+                                let old_frame = video.frame().to_vec();
+                                let new_fit = req.fit.as_deref().and_then(Fit::parse).unwrap_or(fit);
+                                let new_speed = req.speed.unwrap_or(speed).clamp(0.1, 4.0);
+                                let ms = req.transition_ms.unwrap_or(transition_ms);
+                                if debug {
+                                    eprintln!("switch: {} -> {} ({} ms)", info.fit, req.path, ms);
+                                }
+                                // same size: the two bitmaps already fit both frames and the
+                                // crossfade runs; another size: hard cut (the bitmaps are
+                                // rebuilt for the new frame and the old one no longer fits)
+                                let same_size = (video.width, video.height) == (nv.width, nv.height);
+                                let fade_start = Instant::now();
+                                let mut faded = false;
+                                if ms > 0 && same_size {
+                                    match renderer.fade_begin(&old_frame, nv.frame()) {
+                                        Ok(()) => {
+                                            faded = true;
+                                            let steps = ((ms as f64 / 16.0).ceil() as u32).max(1);
+                                            for step in 1..=steps {
+                                                let t = step as f32 / steps as f32;
+                                                if let Err(e) = renderer.fade_step(new_fit, t) {
+                                                    eprintln!("switch fade: {e}");
+                                                    break;
+                                                }
+                                                let due = fade_start
+                                                    + Duration::from_millis(
+                                                        ms * step as u64 / steps as u64,
+                                                    );
+                                                while Instant::now() < due {
+                                                    std::thread::sleep(
+                                                        due.saturating_duration_since(Instant::now())
+                                                            .min(Duration::from_millis(4)),
+                                                    );
+                                                }
+                                                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                                                    let _ = DispatchMessageW(&msg);
+                                                }
+                                            }
+                                        }
+                                        Err(e) => eprintln!("switch fade: {e}"),
+                                    }
+                                }
+                                if !faded {
+                                    if let Err(e) = renderer.set_video_size(nv.width, nv.height) {
+                                        eprintln!("switch: {e}");
+                                    }
+                                    if let Err(e) = renderer.present(nv.frame(), new_fit) {
+                                        eprintln!("switch: {e}");
+                                    }
+                                }
+                                if debug {
+                                    eprintln!("switch: fade took {:?}", fade_start.elapsed());
+                                }
+                                video = nv;
+                                fit = new_fit;
+                                speed = new_speed;
+                                stride = if speed > 1.0 {
+                                    speed.round().max(1.0) as u64
+                                } else {
+                                    1
+                                };
+                                decoded = 0;
+                                loop_start = Instant::now();
+                                base_pts = None;
+                                next_present = None;
+                                info.path = req.path.clone();
+                                info.fit = fit.name().to_string();
+                                info.width = video.width;
+                                info.height = video.height;
+                                info.fps_num = video.fps_num;
+                                info.fps_den = video.fps_den;
+                                state::write(&info);
+                                if debug {
+                                    eprintln!("switch: now playing {}", req.path);
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("switch: {e}"),
+                    }
+                }
+            }
             match video.next_frame() {
                 Ok(Frame::Looped) => {
                     loop_start = Instant::now();
@@ -450,9 +637,14 @@ fn apply(args: &[String]) -> i32 {
                 }
                 Ok(Frame::Skip) => {}
                 Ok(Frame::Sample(pts)) => {
+                    decoded += 1;
+                    if stride > 1 && decoded % stride != 0 {
+                        continue;
+                    }
                     let base = *base_pts.get_or_insert(pts);
                     let offset = (pts - base).max(0) as u64;
-                    let target = loop_start + Duration::from_nanos(offset.saturating_mul(100));
+                    let target = loop_start
+                        + Duration::from_nanos((offset as f64 * 100.0 / speed) as u64);
                     if let Some(sched) = next_present {
                         if target + Duration::from_millis(1) < sched {
                             continue;

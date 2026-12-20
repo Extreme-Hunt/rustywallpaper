@@ -99,3 +99,17 @@ Behaviour options, as LiteWallpaper's behaviour settings have them:
   and carry on where it stopped when it leaves (`RW_DEBUG=1` prints `paused: app …` / `resumed after …`).
 - `--no-pause-fullscreen` — by default a borderless window covering a monitor (no title bar, the
   whole monitor rect) pauses the wallpaper; this turns that rule off.
+- `--speed <0.1..4.0>` — playback speed: above 1 every stride-th frame is shown paced at the
+  compressed time (2× → 151 frames in 5.03 s for a 30 fps clip), below 1 each frame holds longer
+  (0.5× → 76 frames in 5.02 s).
+- `--transition-ms <n>` — crossfade time for a switch (default 500, 0 = off).
+
+## Switching without a restart (crossfade)
+
+`rustywallpaper-engine --switch <video> [--fit ..] [--speed ..] [--transition-ms ..]` writes
+`%LOCALAPPDATA%\RustyWallpaper\switch.json`; the running engine picks it up within 150 ms,
+loads the new video and crossfades from the old frame to the new one (D2D opacity over two
+bitmaps, 60 steps paced to the transition time). Same video size → crossfade; another size →
+the bitmaps are rebuilt and the switch is a hard cut. Without a running engine `--switch` is a
+plain `--apply`. Verified: 1080p→1080p crossfade 500.4 ms, CLI returns the new state in
+0.73 s; 1080p→4K hard cut.
