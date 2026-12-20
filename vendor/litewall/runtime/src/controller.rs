@@ -3284,47 +3284,13 @@ impl Controller {
         }
         let poster_source = paths::absolute(std::path::Path::new(&assignment.poster))?;
         imaging::validate_image(&poster_source)?;
-        let poster_dir = paths::poster_directory()?;
-        if poster_source.parent() != Some(&poster_dir) {
-            let id = if poster_source.parent().is_some_and(|parent| {
-                parent == self.directory.join("Library")
-                    || parent == self.directory.join("Prepared")
-            }) && poster_source
-                .extension()
-                .map(|ext| ext == "png")
-                .unwrap_or(false)
-                && poster_source
-                    .file_stem()
-                    .map(|stem| stem.to_string_lossy().len() == 38)
-                    .unwrap_or(false)
-            {
-                poster_source
-                    .file_stem()
-                    .map(|stem| stem.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            } else {
-                guid_string()
-            };
-            let extension = poster_source
-                .extension()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let target = poster_dir.join(format!("poster-{id}.{extension}"));
-            fileio::create_parent(&target)?;
-            let identical = target.is_file()
-                && fileio::file_size(&target).ok() == fileio::file_size(&poster_source).ok()
-                && std::fs::read(&target).ok() == std::fs::read(&poster_source).ok();
-            if !identical {
-                let final_target = if target.is_file() {
-                    poster_dir.join(format!("poster-{}.{extension}", guid_string()))
-                } else {
-                    target
-                };
-                fileio::copy_file(&poster_source, &final_target)?;
-                assignment.poster = final_target.to_string_lossy().to_string();
-            } else {
-                assignment.poster = target.to_string_lossy().to_string();
-            }
+        // Managed (current or legacy Pictures) copies are already staged:
+        // keep the path as-is, so healing an old config never mints a new
+        // GUID copy in Pictures again. Anything else gets staged (deduped)
+        // into the app-data managed dir.
+        if !is_in_managed_poster_dir(&poster_source) {
+            let target = stage_managed_poster(&poster_source)?;
+            assignment.poster = target.to_string_lossy().to_string();
         }
         Ok(assignment)
     }
@@ -4132,17 +4098,10 @@ impl Controller {
         if candidate.kind == "video" {
             let poster_source = paths::absolute(std::path::Path::new(&command.poster))?;
             imaging::validate_image(&poster_source)?;
-            let poster_dir = paths::poster_directory()?;
-            std::fs::create_dir_all(&poster_dir)
-                .map_err(|error| Error::new(format!("poster directory: {error}")))?;
-            let id = guid_string();
-            let extension = poster_source
-                .extension()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let target = poster_dir.join(format!("poster-{id}.{extension}"));
-            fileio::copy_file(&poster_source, &target)?;
-            candidate.poster = target.to_string_lossy().to_string();
+            // Stage into the managed dir (deduped by content): re-Applying
+            // the same wallpaper reuses the existing copy instead of
+            // leaving a fresh GUID orphan in Pictures on every switch.
+            candidate.poster = stage_managed_poster(&poster_source)?.to_string_lossy().to_string();
         } else {
             imaging::validate_image(&absolute)?;
             candidate.poster = candidate.path.clone();
@@ -4217,18 +4176,52 @@ impl Controller {
             return;
         }
         let path = std::path::Path::new(previous);
-        if let Ok(poster_dir) = paths::poster_directory() {
-            if path.parent() == Some(&poster_dir)
-                && path
-                    .file_name()
-                    .map(|name| {
-                        let name = name.to_string_lossy();
-                        name.len() >= 46 && name.starts_with("poster-{")
-                    })
-                    .unwrap_or(false)
-                && !wallpaper::poster_file_in_use(previous)
-            {
-                let _ = std::fs::remove_file(path);
+        // Managed GUID copies in either dir (app-data now, Pictures legacy)
+        // are ours to reclaim once unreferenced and not the live wallpaper.
+        if is_in_managed_poster_dir(path)
+            && is_guid_poster_name(path)
+            && !wallpaper::poster_file_in_use(previous)
+        {
+            let _ = std::fs::remove_file(path);
+        }
+        // Plus a bounded orphan sweep of both dirs: GUID copies from failed
+        // or killed switches that no config/assignment references. Only
+        // poster-{...} files are touched; beta-*.png fallbacks and
+        // anything referenced or in use stay.
+        self.sweep_orphaned_posters();
+    }
+
+    /// Delete unreferenced managed GUID posters from the current and legacy
+    /// dirs. Bounded to `poster-{...}` names; never deletes a path the
+    /// config, any assignment, or the live Windows wallpaper references.
+    fn sweep_orphaned_posters(&self) {
+        let mut keep: Vec<String> = vec![self.config.poster.clone(), self.config.path.clone()];
+        for assignment in &self.config.assignments {
+            keep.push(assignment.poster.clone());
+        }
+        for dir in [
+            paths::poster_directory(),
+            paths::legacy_poster_directory(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let candidate = entry.path();
+                if !candidate.is_file() || !is_guid_poster_name(&candidate) {
+                    continue;
+                }
+                let text = candidate.to_string_lossy().to_string();
+                if keep.iter().any(|held| litewall_win::strings::eq_ignore_case(held, &text)) {
+                    continue;
+                }
+                if wallpaper::poster_file_in_use(&text) {
+                    continue;
+                }
+                let _ = std::fs::remove_file(&candidate);
             }
         }
     }
@@ -6171,6 +6164,79 @@ fn guid_string() -> String {
         guid.data4[6],
         guid.data4[7]
     )
+}
+
+/// True when `path` is byte-identical to `other` (size first, then content).
+/// Used to reuse an already-staged managed poster instead of minting a fresh
+/// GUID copy on every Apply.
+fn files_identical(path: &std::path::Path, other: &std::path::Path) -> bool {
+    fileio::file_size(path).ok() == fileio::file_size(other).ok()
+        && fileio::file_size(path).is_ok()
+        && std::fs::read(path).ok() == std::fs::read(other).ok()
+}
+
+/// Stage `poster_source` into the managed poster dir and return its path.
+/// Reuses an existing managed copy with identical bytes (the previous
+/// GUID-minting copy in the set-video path left an unreferenced orphan on
+/// every failed or repeated switch); otherwise copies to a fresh GUID name.
+/// Used by both assignment healing and set-video staging.
+fn stage_managed_poster(poster_source: &std::path::Path) -> Result<std::path::PathBuf> {
+    let poster_dir = paths::poster_directory()?;
+    std::fs::create_dir_all(&poster_dir)
+        .map_err(|error| Error::new(format!("poster directory: {error}")))?;
+    let extension = poster_source
+        .extension()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if let Ok(entries) = std::fs::read_dir(&poster_dir) {
+        for entry in entries.flatten() {
+            let candidate = entry.path();
+            let name = candidate
+                .file_name()
+                .map(|value| value.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if candidate.extension().map(|value| value.to_string_lossy().to_string()) == Some(extension.clone())
+                && name.starts_with("poster-{")
+                && files_identical(&candidate, poster_source)
+            {
+                return Ok(candidate);
+            }
+        }
+    }
+    let target = poster_dir.join(format!("poster-{}.{}", guid_string(), extension));
+    fileio::copy_file(poster_source, &target)?;
+    Ok(target)
+}
+
+/// Is `path` inside one of the managed poster dirs (current or legacy)?
+fn is_in_managed_poster_dir(path: &std::path::Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let parent_text = parent.to_string_lossy();
+    for dir in [
+        paths::poster_directory(),
+        paths::legacy_poster_directory(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if litewall_win::strings::eq_ignore_case(&parent_text, &dir.to_string_lossy()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A managed GUID poster name (`poster-{...}.<ext>`)? The 712K leak in
+/// `Pictures\RustyWallpaper` was a file of exactly this shape.
+fn is_guid_poster_name(path: &std::path::Path) -> bool {
+    path.file_name()
+        .map(|name| {
+            let name = name.to_string_lossy();
+            name.len() >= 46 && name.starts_with("poster-{")
+        })
+        .unwrap_or(false)
 }
 
 fn capability_message(error: &Error) -> String {

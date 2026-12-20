@@ -118,6 +118,17 @@ pub fn data_directory() -> Result<PathBuf> {
 }
 
 pub fn poster_directory() -> Result<PathBuf> {
+    // Managed copies live under the app-data dir, not the user's Pictures:
+    // they are runtime-owned working files (GUID copies on Apply, composed
+    // beta-*.png fallbacks), not user photos. The old Pictures location is
+    // still probed by `legacy_poster_directory` for migration/cleanup.
+    data_directory().map(|path| path.join("posters").join("managed"))
+}
+
+/// Where managed posters used to live (pre-migration copies). Kept so the
+/// runtime can recognize legacy paths in configs and sweep orphaned files
+/// from there; nothing new is written here.
+pub fn legacy_poster_directory() -> Result<PathBuf> {
     known_folder_pictures().map(|path| path.join("RustyWallpaper"))
 }
 

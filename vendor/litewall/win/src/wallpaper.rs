@@ -324,7 +324,13 @@ fn is_managed_poster_path(path: &str) -> bool {
         .unwrap_or("")
         .to_ascii_lowercase();
     if name.starts_with("beta-") && name.ends_with(".png") {
-        if let Ok(poster_dir) = crate::paths::poster_directory() {
+        // Managed in either location: current app-data dir, or the legacy
+        // Pictures dir (wallpapers installed before the migration).
+        let dirs = [
+            crate::paths::poster_directory(),
+            crate::paths::legacy_poster_directory(),
+        ];
+        for poster_dir in dirs.into_iter().flatten() {
             if candidate
                 .parent()
                 .is_some_and(|p| eq_ignore_case(&p.to_string_lossy(), &poster_dir.to_string_lossy()))
