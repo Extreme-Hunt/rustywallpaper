@@ -8,6 +8,7 @@
 //! Media Foundation reader, one Direct2D target, and a frame loop that paces each present
 //! to the video's own timestamps.
 
+mod audio;
 mod decoder;
 mod fit;
 mod host;
@@ -320,6 +321,8 @@ fn apply(args: &[String]) -> i32 {
     let mut pause_fullscreen = true;
     let mut speed: f64 = 1.0;
     let mut transition_ms: u64 = 500;
+    let mut audio_on = false;
+    let mut volume: u8 = 100;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -377,6 +380,17 @@ fn apply(args: &[String]) -> i32 {
             "--transition-ms" => {
                 i += 1;
                 transition_ms = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(500);
+            }
+            "--audio" => audio_on = true,
+            "--volume" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u8>().ok()) {
+                    Some(v) => volume = v.min(100),
+                    None => {
+                        eprintln!("--volume takes 0 to 100");
+                        return 2;
+                    }
+                }
             }
             other => path = Some(PathBuf::from(other)),
         }
@@ -459,9 +473,11 @@ fn apply(args: &[String]) -> i32 {
             fps_num: video.fps_num,
             fps_den: video.fps_den,
             fit: fit.name().to_string(),
+            audio: audio_on,
         };
         state::write(&info);
         println!("{}", state::to_json(&info));
+        let mut sound = audio_on.then(|| audio::Audio::start(&path.display().to_string(), volume));
 
         let started = Instant::now();
         let mut loop_start = Instant::now();
@@ -508,6 +524,9 @@ fn apply(args: &[String]) -> i32 {
                 match (&paused_since, now) {
                     (None, Some(why)) => {
                         paused_since = Some(Instant::now());
+                        if let Some(a) = &sound {
+                            a.set_muted(true);
+                        }
                         if debug {
                             eprintln!("paused: {}", why.label());
                         }
@@ -517,6 +536,9 @@ fn apply(args: &[String]) -> i32 {
                         let held = since.elapsed();
                         loop_start += held;
                         paused_since = None;
+                        if let Some(a) = &sound {
+                            a.set_muted(false);
+                        }
                         if debug {
                             eprintln!("resumed after {:.2}s", held.as_secs_f64());
                         }
@@ -621,6 +643,9 @@ fn apply(args: &[String]) -> i32 {
                                 info.fps_num = video.fps_num;
                                 info.fps_den = video.fps_den;
                                 state::write(&info);
+                                if let Some(a) = &sound {
+                                    a.switch(&req.path);
+                                }
                                 if debug {
                                     eprintln!("switch: now playing {}", req.path);
                                 }
@@ -682,6 +707,9 @@ fn apply(args: &[String]) -> i32 {
                     break;
                 }
             }
+        }
+        if let Some(mut a) = sound.take() {
+            a.stop();
         }
         drop(renderer);
         let _ = DestroyWindow(hwnd);

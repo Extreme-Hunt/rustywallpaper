@@ -13,6 +13,9 @@ pub struct State {
     pub fps_num: u32,
     pub fps_den: u32,
     pub fit: String,
+    /// the engine was started with `--audio`
+    #[serde(default)]
+    pub audio: bool,
 }
 
 pub fn dir() -> PathBuf {
