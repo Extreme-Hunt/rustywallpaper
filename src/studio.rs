@@ -23,6 +23,10 @@ mod palette;
 mod state;
 mod tray;
 
+// Studio state moved to `state` (library/settings/playlists); re-exported so the
+// remaining studio code keeps its short names during the split.
+use state::{engine_settings, file_name, library_dir, load_playlists, load_settings, open_folder, poster_for, poster_path, poster_path_for, recent_paths, save_playlists, save_settings, scan_library, this_secs, PlaylistDoc, Settings};
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -44,77 +48,6 @@ use palette::Palette;
 const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv"];
 const FITS: [Fit; 4] = [Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center];
 
-fn library_dir() -> PathBuf {
-    let dir = state::dir().join("library");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
-}
-
-fn scan_library() -> Vec<PathBuf> {
-    let mut videos: Vec<PathBuf> = std::fs::read_dir(library_dir())
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| {
-                    p.is_file()
-                        && p.extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
-                            .unwrap_or(false)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    videos.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
-    sync_library_json(&videos);
-    videos
-}
-
-/// The poster the engine should use for `video`: the generated PNG beside the
-/// library when present, else the video path itself (always a real file).
-fn poster_path_for(video: &Path) -> String {
-    let poster = state::dir().join("posters").join(format!(
-        "{}.png",
-        video.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default()
-    ));
-    if poster.is_file() {
-        poster.to_string_lossy().into_owned()
-    } else {
-        video.to_string_lossy().into_owned()
-    }
-}
-
-/// The engine validates playlist items against `Library/library.json`
-/// (path/bytes/revision, revision = FILETIME last-write as a decimal string).
-/// Nothing else writes that file, so the studio — which owns the scan — maintains it.
-fn sync_library_json(videos: &[PathBuf]) {
-    const FILETIME_EPOCH_OFFSET_100NS: u64 = 116_444_736_000_000_000;
-    let mut items = Vec::with_capacity(videos.len());
-    for p in videos {
-        let Ok(meta) = std::fs::metadata(p) else { continue };
-        let revision = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| (d.as_nanos() / 100 + FILETIME_EPOCH_OFFSET_100NS as u128).to_string())
-            .unwrap_or_default();
-        items.push(serde_json::json!({
-            "path": p.to_string_lossy(),
-            "bytes": meta.len(),
-            "revision": revision,
-            "kind": "video",
-            // validate_assignment absolutizes the poster unconditionally, so it
-            // must be a real path: the generated poster when we have one, else the video
-            "poster": poster_path_for(p),
-        }));
-    }
-    let dir = state::dir().join("Library");
-    let _ = std::fs::create_dir_all(&dir);
-    let doc = serde_json::json!({ "items": items });
-    if let Ok(text) = serde_json::to_string_pretty(&doc) {
-        let _ = std::fs::write(dir.join("library.json"), text);
-    }
-}
 
 /// A Segoe Fluent glyph at `size` px (the font Windows ships; crisp at every size, no
 /// asset loading — the same zero-I/O approach rustyfiles uses for its symbols).
@@ -130,15 +63,6 @@ fn glyph(code: char, size: f32, color: gpui::Hsla) -> AnyElement {
         .into_any_element()
 }
 
-fn this_secs(secs: u32) -> String {
-    if secs >= 3600 {
-        format!("{:.0}h", secs as f64 / 3600.0)
-    } else if secs >= 60 {
-        format!("{}m", secs / 60)
-    } else {
-        format!("{secs}s")
-    }
-}
 
 /// Writes the playlist form fields (interval/shuffle/loop) into the selected playlist.
 fn playlist_save_form(this: &mut Studio) {
@@ -153,69 +77,6 @@ fn playlist_save_form(this: &mut Studio) {
     }
 }
 
-/// One playlist as stored in `playlists.json` — the exact document the engine's
-/// `playlists::load_playlists` reads (id/name/items/seconds/shuffle/loop), so the studio
-/// edits the same file the runtime rotates from.
-#[derive(Clone)]
-struct PlaylistDoc {
-    id: String,
-    name: String,
-    items: Vec<PathBuf>,
-    seconds: u32,
-    shuffle: bool,
-    looped: bool,
-}
-
-fn load_playlists() -> Vec<PlaylistDoc> {
-    let file = state::dir().join("playlists.json");
-    let Ok(text) = std::fs::read_to_string(&file) else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return Vec::new();
-    };
-    let Some(array) = value.as_array() else {
-        return Vec::new();
-    };
-    array
-        .iter()
-        .filter_map(|item| {
-            Some(PlaylistDoc {
-                id: item.get("id")?.as_str()?.to_string(),
-                name: item.get("name")?.as_str()?.to_string(),
-                items: item
-                    .get("items")?
-                    .as_array()?
-                    .iter()
-                    .filter_map(|p| p.as_str().map(PathBuf::from))
-                    .collect(),
-                seconds: item.get("seconds").and_then(|v| v.as_u64()).unwrap_or(60) as u32,
-                shuffle: item.get("shuffle").and_then(|v| v.as_bool()).unwrap_or(false),
-                looped: item.get("loop").and_then(|v| v.as_bool()).unwrap_or(true),
-            })
-        })
-        .collect()
-}
-
-fn save_playlists(lists: &[PlaylistDoc]) {
-    let array: Vec<serde_json::Value> = lists
-        .iter()
-        .map(|pl| {
-            serde_json::json!({
-                "id": pl.id,
-                "name": pl.name,
-                "items": pl.items.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
-                "seconds": pl.seconds,
-                "shuffle": pl.shuffle,
-                "loop": pl.looped,
-            })
-        })
-        .collect();
-    let _ = std::fs::write(
-        state::dir().join("playlists.json"),
-        serde_json::to_string_pretty(&serde_json::Value::Array(array)).unwrap_or_default(),
-    );
-}
 
 /// The selection marker shared by every list: a short rounded accent bar on the left edge
 /// of a selected row (3 px wide, 8 px insets), over the row's quiet neutral fill — so the
@@ -232,32 +93,6 @@ fn selection_pill(accent: gpui::Hsla) -> AnyElement {
         .into_any_element()
 }
 
-fn open_folder(path: &Path) {
-    let _ = Command::new("explorer.exe").arg(path).spawn();
-}
-
-/// The paths the engine recorded in `recent.json` (the library's Favorites pill).
-fn recent_paths() -> Vec<PathBuf> {
-    std::fs::read_to_string(state::dir().join("recent.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| {
-            v.as_array().map(|rows| {
-                rows.iter()
-                    .filter_map(|r| r.get("path").and_then(|p| p.as_str()))
-                    .map(PathBuf::from)
-                    .collect()
-            })
-        })
-        .unwrap_or_default()
-}
-
-fn file_name(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string())
-}
 
 /// How the window looks: rustyfiles' palette, the material behind it and, when its backdrop
 /// is `glass`, the HyperGlass look numbers its settings carry.
@@ -271,148 +106,6 @@ struct Look {
     surface: u8,
 }
 
-/// The studio's own settings (`%LOCALAPPDATA%\RustyWallpaper\settings.json`), handed to the
-/// engine on Apply: LiteWallpaper's speed, transition, fps cap and pause rules.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct Settings {
-    #[serde(default = "one")]
-    speed: f64,
-    #[serde(default = "half_second")]
-    transition_ms: u64,
-    /// "fade" (engine crossfade) or "circle" (hyprpaper's circle reveal)
-    #[serde(default = "fade")]
-    transition: String,
-    #[serde(default)]
-    max_fps: Option<u32>,
-    #[serde(default)]
-    pause_apps: Vec<String>,
-    #[serde(default = "yes")]
-    pause_fullscreen: bool,
-    /// LiteWallpaper's Adjust tab: brightness, contrast, saturation, hue, sharpness (-100..=100)
-    #[serde(default)]
-    visual: [f64; 5],
-    /// Inspector TARGET combo: "all" displays or "primary" only (studio-side, persisted)
-    #[serde(default = "all_displays")]
-    target: String,
-    /// Inspector MONITOR MODE combo: "per-monitor" or "span" (sent to the engine)
-    #[serde(default = "per_monitor")]
-    monitor_mode: String,
-    /// Audio: mute the wallpaper when another app is playing audio
-    #[serde(default = "yes")]
-    audio_mute_other: bool,
-    /// Audio: mute the wallpaper while a fullscreen app runs
-    #[serde(default = "yes")]
-    audio_mute_fullscreen: bool,
-}
-
-fn one() -> f64 {
-    1.0
-}
-fn half_second() -> u64 {
-    500
-}
-fn fade() -> String {
-    "circle".into()
-}
-fn yes() -> bool {
-    true
-}
-fn all_displays() -> String {
-    "all".into()
-}
-fn per_monitor() -> String {
-    "per-monitor".into()
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            speed: 1.0,
-            transition_ms: 500,
-            transition: "circle".into(),
-            max_fps: None,
-            pause_apps: Vec::new(),
-            pause_fullscreen: true,
-            visual: [0.0; 5],
-            target: "all".into(),
-            monitor_mode: "per-monitor".into(),
-            audio_mute_other: true,
-            audio_mute_fullscreen: true,
-        }
-    }
-}
-
-fn load_settings() -> Settings {
-    std::fs::read_to_string(state::dir().join("settings.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
-}
-
-fn save_settings(s: &Settings) {
-    let dir = state::dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(t) = serde_json::to_string_pretty(s) {
-        let _ = std::fs::write(dir.join("settings.json"), t);
-    }
-}
-
-/// The runtime's `PlaybackSettings` document, built from the studio's settings: the runtime
-/// replaces all of its settings with this document on every Apply.
-fn engine_settings(s: &Settings) -> serde_json::Value {
-    serde_json::json!({
-        "speed": s.speed,
-        "fps_cap": s.max_fps.unwrap_or(0),
-        "visual": {
-            "brightness": s.visual[0],
-            "contrast": s.visual[1],
-            "saturation": s.visual[2],
-            "hue": s.visual[3],
-            "sharpness": s.visual[4],
-        },
-        "behavior": {
-            "fullscreen": if s.pause_fullscreen { "pause" } else { "keep" },
-            "focus": "keep",
-            "covered": "keep",
-            "power": "reduce",
-            "hotkeys": false,
-            "transition_ms": s.transition_ms,
-            "transition": s.transition,
-            "pause_apps": s.pause_apps,
-            "adaptive_mode": "auto",
-        },
-        "audio": {"muted": true, "volume": 50, "auto_mute_other_audio": s.audio_mute_other, "auto_mute_fullscreen": s.audio_mute_fullscreen},
-    })
-}
-
-/// The frame-0 poster the runtime requires for a video, made with the vendored LiteWallpaper
-/// codec path (`make_preview`: Media Foundation frame 0 → PNG, at most 1280×720).
-fn poster_path(video: &Path) -> PathBuf {
-    let stem = video
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "wallpaper".into());
-    state::dir().join("posters").join(format!("{stem}.png"))
-}
-
-fn poster_for(video: &Path) -> Result<String, String> {
-    let dir = state::dir().join("posters");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let poster = poster_path(video);
-    let fresh = |poster: &Path| -> bool {
-        match (poster.metadata(), video.metadata()) {
-            (Ok(p), Ok(v)) => match (p.modified(), v.modified()) {
-                (Ok(pm), Ok(vm)) => pm >= vm && p.len() > 0,
-                _ => p.len() > 0,
-            },
-            _ => false,
-        }
-    };
-    if !fresh(&poster) {
-        media_jobs::make_preview(video, &poster).map_err(|e| e.to_string())?;
-    }
-    Ok(poster.to_string_lossy().into_owned())
-}
 
 struct Studio {
     look: Look,
@@ -3440,6 +3133,11 @@ impl Render for Studio {
         // ~58 px dead void under the tabs.
         let tabs_bottom = ctl(270).y + 38.0;
         let body_top = tabs_bottom.max(sc.right.y + TB + 46.0);
+        // No offset clamp here: gpui's clamp_scroll_position already clamps
+        // the offset to this frame's real scroll_max at paint. A render-time
+        // clamp reads LAST frame's max_offset, so after a resize it pinned
+        // the offset beyond the new (smaller) max and scrolled every card
+        // out of the viewport, leaving a full panel of void.
         let body = div()
             .id("inspector-body")
             .absolute()
