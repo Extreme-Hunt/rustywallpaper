@@ -48,6 +48,19 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
             cmd.verb = "monitor-mode".into();
             cmd.monitor_mode = args.get(1)?.to_string();
         }
+        "--playlist" => {
+            cmd.verb = "playlist".into();
+            cmd.playlist = args.get(1)?.to_string();
+            // per-monitor targeting rides the existing output field
+            if let Some(pos) = args.iter().position(|a| *a == "--output") {
+                cmd.output = args.get(pos + 1)?.to_string();
+            }
+        }
+        "--next" => cmd.verb = "next".into(),
+        "--previous" => cmd.verb = "previous".into(),
+        "--register-startup" => cmd.verb = "register-startup".into(),
+        "--unregister-startup" => cmd.verb = "unregister-startup".into(),
+        "--query-startup" => cmd.verb = "query-startup".into(),
         "--settings" | "--set-video" => {
             cmd.verb = if args[0] == "--settings" {
                 "settings".into()
@@ -69,6 +82,10 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                         let text = std::fs::read_to_string(args.get(i + 1)?).ok()?;
                         let json = litewall_core::Json::parse(&text).ok()?;
                         cmd.settings = PlaybackSettings::parse(&json).ok()?;
+                        i += 2;
+                    }
+                    "--output" => {
+                        cmd.output = args.get(i + 1)?.to_string();
                         i += 2;
                     }
                     other
@@ -121,8 +138,31 @@ pub fn call(args: &[&str]) -> Result<Value, String> {
     }
     let exe = engine_path()
         .ok_or_else(|| "rustywallpaper-engine.exe is not next to the studio".to_string())?;
+    // Verbs that only mutate an already-running runtime (playlist/next/previous/settings)
+    // refuse to self-start ("No active runtime"). Boot one with `--start` (restores the
+    // saved assignment), wait for its pipe, then send the real command over it.
+    let needs_boot = matches!(args[0], "--playlist" | "--next" | "--previous" | "--settings");
     let mut child = Command::new(exe);
-    child.args(args);
+    if needs_boot {
+        child.arg("--start");
+    } else {
+        // The pipe shape `--playlist <id>` is not a CLI form: translate to
+        // `--playlist --playlist-id <id>`, the flags the engine CLI parser reads.
+        let mut spawn_args: Vec<String> = Vec::with_capacity(args.len());
+        let mut i = 0;
+        while i < args.len() {
+            if args[i] == "--playlist" && i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                spawn_args.push("--playlist".into());
+                spawn_args.push("--playlist-id".into());
+                spawn_args.push(args[i + 1].to_string());
+                i += 2;
+            } else {
+                spawn_args.push(args[i].to_string());
+                i += 1;
+            }
+        }
+        child.args(&spawn_args);
+    }
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -141,6 +181,9 @@ pub fn call(args: &[&str]) -> Result<Value, String> {
             return Err("engine did not come up".to_string());
         }
         if litewall_win::ipc::pipe_present(id) {
+            if needs_boot {
+                return send_direct(id, &cmd);
+            }
             let mut status = litewall_core::config::Command::default();
             status.verb = "status".into();
             return send_direct(id, &status);
@@ -162,6 +205,16 @@ pub struct Now {
     pub blocker_text: String,
     pub presents: u64,
     pub outputs: usize,
+    /// Shared decoders alive right now (1 for a normal multi-monitor share, 2 mid-reveal).
+    pub decoders: u64,
+    /// Engine private commit, MB.
+    pub private_mb: f64,
+    /// Engine uptime, seconds.
+    pub uptime_s: f64,
+    /// First error line, if any.
+    pub error: String,
+    /// Raw outputs (monitor names + sizes) for the per-monitor picker.
+    pub monitors: Vec<(String, u32, u32, bool)>,
 }
 
 impl Now {
@@ -204,6 +257,31 @@ pub fn status() -> Option<Now> {
         blocker_text: s("blocker_text"),
         presents: counters.get("presents").and_then(Value::as_u64).unwrap_or(0),
         outputs: v.get("outputs").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
+        decoders: v.get("decoder_count").and_then(Value::as_u64).unwrap_or(0),
+        private_mb: v
+            .get("process_memory")
+            .and_then(|m| m.get("private_commit_bytes"))
+            .and_then(Value::as_f64)
+            .map(|b| b / 1_048_576.0)
+            .unwrap_or(0.0),
+        uptime_s: v.get("elapsed_seconds").and_then(Value::as_f64).unwrap_or(0.0),
+        error: s("error"),
+        monitors: v
+            .get("outputs")
+            .and_then(Value::as_array)
+            .map(|outs| {
+                outs.iter()
+                    .filter_map(|o| {
+                        Some((
+                            o.get("monitor")?.as_str()?.to_string(),
+                            o.get("width")?.as_u64()? as u32,
+                            o.get("height")?.as_u64()? as u32,
+                            o.get("primary").and_then(Value::as_bool).unwrap_or(false),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -222,9 +300,21 @@ pub fn write_settings(settings: &Value) -> Result<PathBuf, String> {
 /// `settings` is the full `PlaybackSettings` document (speed, fps cap, visual, behaviour,
 /// audio); the runtime replaces its stored settings with it.
 pub fn play(video: &str, poster: &str, fit: &str, settings: &Value) -> Result<Value, String> {
+    play_to(video, poster, fit, settings, "")
+}
+
+/// Like [`play`], but targeted at one output (monitor name) when `output` is non-empty:
+/// the runtime then assigns the wallpaper to that display only.
+pub fn play_to(
+    video: &str,
+    poster: &str,
+    fit: &str,
+    settings: &Value,
+    output: &str,
+) -> Result<Value, String> {
     let file = write_settings(settings)?;
     let file = file.to_string_lossy().into_owned();
-    call(&[
+    let mut args = vec![
         "--set-video",
         video,
         "--poster",
@@ -233,7 +323,12 @@ pub fn play(video: &str, poster: &str, fit: &str, settings: &Value) -> Result<Va
         fit,
         "--settings-file",
         &file,
-    ])
+    ];
+    if !output.is_empty() {
+        args.push("--output");
+        args.push(output);
+    }
+    call(&args)
 }
 
 pub fn set_settings(settings: &Value) -> Result<Value, String> {

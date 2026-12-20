@@ -25,6 +25,8 @@ mod tray;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -35,6 +37,8 @@ use gpui_kit::*;
 use fit::Fit;
 use glass::{Glass, Poll};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use palette::Palette;
 
 const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv"];
@@ -62,7 +66,54 @@ fn scan_library() -> Vec<PathBuf> {
         })
         .unwrap_or_default();
     videos.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
+    sync_library_json(&videos);
     videos
+}
+
+/// The poster the engine should use for `video`: the generated PNG beside the
+/// library when present, else the video path itself (always a real file).
+fn poster_path_for(video: &Path) -> String {
+    let poster = state::dir().join("posters").join(format!(
+        "{}.png",
+        video.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default()
+    ));
+    if poster.is_file() {
+        poster.to_string_lossy().into_owned()
+    } else {
+        video.to_string_lossy().into_owned()
+    }
+}
+
+/// The engine validates playlist items against `Library/library.json`
+/// (path/bytes/revision, revision = FILETIME last-write as a decimal string).
+/// Nothing else writes that file, so the studio — which owns the scan — maintains it.
+fn sync_library_json(videos: &[PathBuf]) {
+    const FILETIME_EPOCH_OFFSET_100NS: u64 = 116_444_736_000_000_000;
+    let mut items = Vec::with_capacity(videos.len());
+    for p in videos {
+        let Ok(meta) = std::fs::metadata(p) else { continue };
+        let revision = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| (d.as_nanos() / 100 + FILETIME_EPOCH_OFFSET_100NS as u128).to_string())
+            .unwrap_or_default();
+        items.push(serde_json::json!({
+            "path": p.to_string_lossy(),
+            "bytes": meta.len(),
+            "revision": revision,
+            "kind": "video",
+            // validate_assignment absolutizes the poster unconditionally, so it
+            // must be a real path: the generated poster when we have one, else the video
+            "poster": poster_path_for(p),
+        }));
+    }
+    let dir = state::dir().join("Library");
+    let _ = std::fs::create_dir_all(&dir);
+    let doc = serde_json::json!({ "items": items });
+    if let Ok(text) = serde_json::to_string_pretty(&doc) {
+        let _ = std::fs::write(dir.join("library.json"), text);
+    }
 }
 
 /// A Segoe Fluent glyph at `size` px (the font Windows ships; crisp at every size, no
@@ -77,6 +128,93 @@ fn glyph(code: char, size: f32, color: gpui::Hsla) -> AnyElement {
         .text_color(color)
         .child(code.to_string())
         .into_any_element()
+}
+
+fn this_secs(secs: u32) -> String {
+    if secs >= 3600 {
+        format!("{:.0}h", secs as f64 / 3600.0)
+    } else if secs >= 60 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// Writes the playlist form fields (interval/shuffle/loop) into the selected playlist.
+fn playlist_save_form(this: &mut Studio) {
+    if let Some(idx) = this.playlist_sel {
+        if let Some(pl) = this.playlists.get_mut(idx) {
+            pl.seconds = this.playlist_secs;
+            pl.shuffle = this.playlist_shuffle;
+            pl.looped = this.playlist_looped;
+            let lists = this.playlists.clone();
+            save_playlists(&lists);
+        }
+    }
+}
+
+/// One playlist as stored in `playlists.json` — the exact document the engine's
+/// `playlists::load_playlists` reads (id/name/items/seconds/shuffle/loop), so the studio
+/// edits the same file the runtime rotates from.
+#[derive(Clone)]
+struct PlaylistDoc {
+    id: String,
+    name: String,
+    items: Vec<PathBuf>,
+    seconds: u32,
+    shuffle: bool,
+    looped: bool,
+}
+
+fn load_playlists() -> Vec<PlaylistDoc> {
+    let file = state::dir().join("playlists.json");
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(array) = value.as_array() else {
+        return Vec::new();
+    };
+    array
+        .iter()
+        .filter_map(|item| {
+            Some(PlaylistDoc {
+                id: item.get("id")?.as_str()?.to_string(),
+                name: item.get("name")?.as_str()?.to_string(),
+                items: item
+                    .get("items")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|p| p.as_str().map(PathBuf::from))
+                    .collect(),
+                seconds: item.get("seconds").and_then(|v| v.as_u64()).unwrap_or(60) as u32,
+                shuffle: item.get("shuffle").and_then(|v| v.as_bool()).unwrap_or(false),
+                looped: item.get("loop").and_then(|v| v.as_bool()).unwrap_or(true),
+            })
+        })
+        .collect()
+}
+
+fn save_playlists(lists: &[PlaylistDoc]) {
+    let array: Vec<serde_json::Value> = lists
+        .iter()
+        .map(|pl| {
+            serde_json::json!({
+                "id": pl.id,
+                "name": pl.name,
+                "items": pl.items.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+                "seconds": pl.seconds,
+                "shuffle": pl.shuffle,
+                "loop": pl.looped,
+            })
+        })
+        .collect();
+    let _ = std::fs::write(
+        state::dir().join("playlists.json"),
+        serde_json::to_string_pretty(&serde_json::Value::Array(array)).unwrap_or_default(),
+    );
 }
 
 /// The selection marker shared by every list: a short rounded accent bar on the left edge
@@ -159,6 +297,12 @@ struct Settings {
     /// Inspector MONITOR MODE combo: "per-monitor" or "span" (sent to the engine)
     #[serde(default = "per_monitor")]
     monitor_mode: String,
+    /// Audio: mute the wallpaper when another app is playing audio
+    #[serde(default = "yes")]
+    audio_mute_other: bool,
+    /// Audio: mute the wallpaper while a fullscreen app runs
+    #[serde(default = "yes")]
+    audio_mute_fullscreen: bool,
 }
 
 fn one() -> f64 {
@@ -192,6 +336,8 @@ impl Default for Settings {
             visual: [0.0; 5],
             target: "all".into(),
             monitor_mode: "per-monitor".into(),
+            audio_mute_other: true,
+            audio_mute_fullscreen: true,
         }
     }
 }
@@ -235,7 +381,7 @@ fn engine_settings(s: &Settings) -> serde_json::Value {
             "pause_apps": s.pause_apps,
             "adaptive_mode": "auto",
         },
-        "audio": {"muted": true, "volume": 50, "auto_mute_other_audio": true, "auto_mute_fullscreen": true},
+        "audio": {"muted": true, "volume": 50, "auto_mute_other_audio": s.audio_mute_other, "auto_mute_fullscreen": s.audio_mute_fullscreen},
     })
 }
 
@@ -304,22 +450,190 @@ struct Studio {
     /// Preferences page: the pause-apps text field
     pause_app_state: Entity<InputState>,
     _pause_app_sub: Subscription,
+    /// Playlists page: all playlists from `playlists.json` (the engine's file) + selection
+    playlists: Vec<PlaylistDoc>,
+    playlist_sel: Option<usize>,
+    /// Playlists page: interval (seconds) + shuffle + loop toggles for the edit form
+    playlist_secs: u32,
+    playlist_shuffle: bool,
+    playlist_looped: bool,
+    /// Performance page: presents at the previous poll (for the presents/s readout)
+    perf_prev_presents: u64,
+    perf_prev_at: std::time::Instant,
+    /// Inspector: scroll offset state for Playback/Adjust (content is taller than the panel)
+    inspector_scroll: ScrollHandle,
+    /// Inspector drawer: the open Target / Monitor-mode selector popup (its window)
+    drawer: Option<AnyWindowHandle>,
+    drawer_for: Option<usize>,
+    drawer_cell: Arc<std::sync::Mutex<Option<String>>>,
+    /// Painted field rects for the two selector fields, index = `drawer_for` value.
+    /// One cell per field: a shared cell let the fields overwrite each other's
+    /// anchor, so the popup opened under whichever painted last.
+    field_bounds: [Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>; 2],
+    /// Inspector sliders: speed (0.25-2.0, step 0.05) + the five Adjust values (-100..100, step 5).
+    /// SliderState's `set_value` notifies, so renders here stay in sync with drags.
+    speed_slider: Entity<SliderState>,
+    /// Visual sliders, index-aligned with Settings::visual (brightness..sharpness).
+    visual_sliders: Vec<Entity<SliderState>>,
+}
+
+/// Inspector drawer popup: a borderless little window on the studio window's monitor
+/// (mirrors rustyfiles' select_box: click-away and focus-loss dismiss it; a picked
+/// value lands in the shared cell and the studio's poll consumes it).
+struct DrawerView {
+    options: Rc<Vec<String>>,
+    value: String,
+    cell: Arc<std::sync::Mutex<Option<String>>>,
+    focus: FocusHandle,
+    main: AnyWindowHandle,
+    done: bool,
+    _lost: Subscription,
+    _keys: Subscription,
+}
+
+impl DrawerView {
+    fn new(options: Vec<String>, value: String, cell: Arc<std::sync::Mutex<Option<String>>>, main: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let lost_view = cx.weak_entity();
+        let lost: Subscription = cx.observe_window_activation(window, move |_, window, cx| {
+            if !window.is_window_active() {
+                let _ = lost_view.update(cx, |this, cx| this.dismiss(cx));
+            }
+        });
+        Self {
+            options: Rc::new(options),
+            value,
+            cell,
+            focus,
+            main,
+            done: false,
+            _lost: lost,
+            _keys: Subscription::new(|| {}),
+        }
+    }
+
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        let main = self.main;
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, _| window.remove_window());
+        });
+    }
+}
+
+impl Render for DrawerView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = current_palette(cx);
+        let cell = self.cell.clone();
+        v_flex()
+            .size_full()
+            .p(px(6.))
+            .gap_0p5()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.card_bg)
+            .shadow_lg()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.dismiss(cx);
+                }
+            }))
+            .children(self.options.iter().enumerate().map(|(ix, opt)| {
+                let on = *opt == self.value;
+                let picked = (cell.clone(), opt.clone());
+                div()
+                    .id(ix)
+                    .h(px(30.))
+                    .px_3()
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_sm()
+                    .bg(if on { p.selection } else { p.tile_bg })
+                    .hover(|s| s.bg(p.tile_hover))
+                    .text_color(p.text)
+                    .child(opt.clone())
+                    .when(on, |d| d.child(glyph('\u{E73E}', 14., p.accent)))
+                    .block()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Ok(mut slot) = picked.0.lock() {
+                            *slot = Some(picked.1.clone());
+                        }
+                        this.done = true;
+                        let main = this.main;
+                        cx.defer(move |cx| {
+                            let _ = main.update(cx, |_, window, _| window.remove_window());
+                        });
+                    }))
+            }))
+    }
+}
+
+fn current_palette(cx: &mut App) -> Palette {
+    match cx.global::<Theme>().mode {
+        ThemeMode::Dark => Palette::dark(),
+        ThemeMode::Light => Palette::light(),
+    }
 }
 
 impl Studio {
     fn new(look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings0 = load_settings();
+        let speed_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.25)
+                .max(2.0)
+                .step(0.05)
+                .default_value(SliderValue::Single(settings0.speed as f32))
+        });
+        let visual_sliders: Vec<Entity<SliderState>> = settings0
+            .visual
+            .iter()
+            .map(|&v| {
+                cx.new(|_| {
+                    SliderState::new()
+                        .min(-100.0)
+                        .max(100.0)
+                        .step(5.0)
+                        .default_value(SliderValue::Single(v as f32))
+                })
+            })
+            .collect::<Vec<_>>();
         // the status poll: state.json is written by the engine, not by this process
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(1200)).await;
-            let now = cx.background_executor().spawn(async { engine::status() }).await;
-            let alive = this.update(cx, |this, cx| {
-                if this.playing != now {
-                    this.playing = now;
-                    cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut lib_stamp: Option<std::time::SystemTime> = None;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(1200)).await;
+                let now = cx.background_executor().spawn(async { engine::status() }).await;
+                // folder watch, poll-style: library dir mtime changed -> rescan
+                let stamp = std::fs::metadata(library_dir())
+                    .and_then(|m| m.modified())
+                    .ok();
+                let changed = stamp.is_some() && stamp != lib_stamp;
+                if changed {
+                    lib_stamp = stamp;
                 }
-            });
-            if alive.is_err() {
-                break;
+                let alive = this.update(cx, |this, cx| {
+                    // a drawer pick lands here: the popup window only writes its label
+                    this.apply_drawer_pick(cx);
+                    if this.playing != now {
+                        this.playing = now;
+                        cx.notify();
+                    }
+                    if changed {
+                        this.refresh(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
             }
         })
         .detach();
@@ -379,6 +693,12 @@ impl Studio {
         .detach();
 
         let videos = scan_library();
+        let playlists = load_playlists();
+        let playlist_sel = (!playlists.is_empty()).then_some(0);
+        let (playlist_secs, playlist_shuffle, playlist_looped) = playlists
+            .first()
+            .map(|pl| (pl.seconds, pl.shuffle, pl.looped))
+            .unwrap_or((60, false, true));
         let selected = (!videos.is_empty()).then_some(0);
         // Library search field: every keystroke re-filters the list.
         let search_state = cx.new(|cx| InputState::new(window, cx).placeholder("Search..."));
@@ -410,9 +730,38 @@ impl Studio {
                 }
             },
         );
+        // Inspector sliders: drag anywhere on the track (components) drives settings.
+        cx.subscribe(&speed_slider, |this, _, ev: &SliderEvent, cx| match ev {
+            &SliderEvent::Change(SliderValue::Single(v)) => {
+                this.settings.speed = v as f64;
+                cx.notify();
+            }
+            &SliderEvent::Release(SliderValue::Single(v)) => {
+                this.settings.speed = v as f64;
+                save_settings(&this.settings);
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+        for (i, st) in visual_sliders.iter().enumerate() {
+            cx.subscribe(st, move |this, _, ev: &SliderEvent, cx| match ev {
+                &SliderEvent::Change(SliderValue::Single(v)) => {
+                    this.settings.visual[i] = v as f64;
+                    cx.notify();
+                }
+                &SliderEvent::Release(SliderValue::Single(v)) => {
+                    this.settings.visual[i] = v as f64;
+                    save_settings(&this.settings);
+                    cx.notify();
+                }
+                _ => {}
+            })
+            .detach();
+        }
         Studio {
             look,
-            settings: load_settings(),
+            settings: settings0,
             quitting,
             focus: cx.focus_handle(),
             selector: false,
@@ -430,7 +779,12 @@ impl Studio {
             playing: None,
             note: None,
             inspector_tab: layout::INSPECTOR_TAB_PLAYBACK,
-            page: layout::PAGE_WALLPAPER,
+            // RW_PAGE lets tests/screenshots open a page directly (0 wallpaper,
+            // 1 playlists, 2 preferences, 3 performance); unset = wallpaper.
+            page: std::env::var("RW_PAGE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(layout::PAGE_WALLPAPER),
             search_state,
             _search_sub: search_sub,
             sort_mode: 0,
@@ -438,7 +792,602 @@ impl Studio {
             recent_paths: recent_paths(),
             pause_app_state,
             _pause_app_sub: pause_app_sub,
+            playlists,
+            // first playlist selected up front so the page opens populated
+            playlist_sel,
+            playlist_secs,
+            playlist_shuffle,
+            playlist_looped,
+            perf_prev_presents: 0,
+            perf_prev_at: std::time::Instant::now(),
+            inspector_scroll: ScrollHandle::new(),
+            drawer: None,
+            drawer_for: None,
+            drawer_cell: Arc::new(std::sync::Mutex::new(None)),
+            field_bounds: [
+                Arc::new(std::sync::Mutex::new(None)),
+                Arc::new(std::sync::Mutex::new(None)),
+            ],
+            speed_slider,
+            visual_sliders,
         }
+    }
+
+    /// Consume the drawer popup's picked value (written there while it was open).
+    fn take_drawer_value(&mut self) -> Option<String> {
+        let mut slot = self.drawer_cell.lock().ok()?;
+        slot.take()
+    }
+
+    /// Applies a drawer pick to the control it belongs to and closes the popup.
+    /// The popup only writes the label; the studio owns the state, so the poll
+    /// consumes it (the drawer's own window has no path back into the studio).
+    fn apply_drawer_pick(&mut self, cx: &mut Context<Self>) {
+        let Some(pick) = self.take_drawer_value() else { return };
+        match self.drawer_for {
+            Some(0) => {
+                self.settings.target = if pick == "All displays" {
+                    "all".to_string()
+                } else if pick == "Primary display" {
+                    "primary".to_string()
+                } else {
+                    // Label is "Monitor N (W×H)" with N 1-based, built at open time.
+                    pick.strip_prefix("Monitor ")
+                        .and_then(|rest| rest.split(' ').next())
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .map(|n| format!("m{}", n.saturating_sub(1)))
+                        .unwrap_or_else(|| "all".to_string())
+                };
+                save_settings(&self.settings);
+            }
+            Some(1) => {
+                self.settings.monitor_mode = if pick == "Span (one picture)" {
+                    "span".to_string()
+                } else {
+                    "per-monitor".to_string()
+                };
+                save_settings(&self.settings);
+                let mode = self.settings.monitor_mode.clone();
+                cx.spawn(async move |this, cx| {
+                    let _ = cx
+                        .background_executor()
+                        .spawn(async move { engine::set_monitor_mode(&mode) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.playing = engine::status();
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            _ => {}
+        }
+        if let Some(old) = self.drawer.take() {
+            cx.defer(move |cx| {
+                let _ = old.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+        self.drawer_for = None;
+        cx.notify();
+    }
+
+    /// One Fluent SettingsCard: a hover-tinted card on the card layer with the
+    /// title and description on top and the control on its own row beneath,
+    /// right-aligned. The inspector is only ~316-360 px wide, so the sideways
+    /// Windows layout (words left, control right) overflows: descriptions ran
+    /// off the card and wide controls (the fit row, the speed slider) fell
+    /// outside the panel entirely. Stacked, every control fits full-width and
+    /// descriptions wrap instead of clipping mid-word.
+    fn settings_card(p: &Palette, title: &str, desc: &str, control: AnyElement) -> AnyElement {
+        v_flex()
+            .w_full()
+            .px_4()
+            .pt_3()
+            .pb_3()
+            .gap_2()
+            .rounded(px(8.))
+            .bg(p.tile_bg)
+            .border_1()
+            .border_color(p.border)
+            .hover(|s| s.bg(p.tile_hover))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_0p5()
+                    .text_sm()
+                    .text_color(p.text)
+                    .child(title.to_string())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child(desc.to_string()),
+                    ),
+            )
+            .child(h_flex().w_full().justify_end().child(control))
+            .into_any_element()
+    }
+
+    /// Section heading inside the inspector body (small, semibold, above its cards).
+    fn settings_section(p: &Palette, title: &str) -> AnyElement {
+        div()
+            .pt_5()
+            .pb_1()
+            .text_sm()
+            .text_color(p.text)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(title.to_string())
+            .into_any_element()
+    }
+
+    /// One segment of a segmented control (no colour from the kit's Button):
+    /// selected = `p.selection` fill + `p.text`; idle = muted, hover fill.
+    fn segment(p: &Palette, id: impl Into<ElementId>, label: &str, on: bool, cx: &mut Context<Self>, pick: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> AnyElement {
+        div()
+            .id(id)
+            .flex_1()
+            .h(px(28.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if on { p.selection_border } else { p.border })
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .bg(if on { p.selection } else { p.tile_bg })
+            .text_color(if on { p.text } else { p.text_secondary })
+            .hover(|s| s.bg(p.tile_hover))
+            .child(label.to_string())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
+            .into_any_element()
+    }
+
+    /// Fit as four icon segments: the picture frame (outer box) with the
+    /// wallpaper's shape inside it (inner box) — fill = image overflows the
+    /// frame, fit = fully inside, stretch = fills exactly, center = centred
+    /// native size. Drawn divs, not glyphs: no font icon says "fill" clearly.
+    fn fit_segment(p: &Palette, kind: Fit, on: bool, label: &str, cx: &mut Context<Self>) -> AnyElement {
+        let inner = match kind {
+            // frame 14x9; fill image 16x11 (overflows), fit 10x6, stretch 14x9 exact, center 9x6
+            Fit::Fill => div().w(px(16.)).h(px(11.)).rounded(px(1.)).bg(p.accent),
+            Fit::Fit => div().w(px(10.)).h(px(6.)).rounded(px(1.)).bg(p.accent),
+            Fit::Stretch => div().w(px(14.)).h(px(9.)).rounded(px(1.)).bg(p.accent),
+            Fit::Center => div().w(px(9.)).h(px(6.)).rounded(px(1.)).bg(p.accent),
+        };
+        div()
+            .id(ElementId::Name(format!("fitseg-{label}").into()))
+            .flex_1()
+            .h(px(28.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if on { p.selection_border } else { p.border })
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_0p5()
+            .bg(if on { p.selection } else { p.tile_bg })
+            .hover(|s| s.bg(p.tile_hover))
+            .child(
+                div()
+                    .w(px(14.))
+                    .h(px(9.))
+                    .border_1()
+                    .border_color(p.text_tertiary)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(inner),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if on { p.text } else { p.text_secondary })
+                    .child(label.to_string()),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.fit = kind;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// The selector field (Target / Monitor mode): a bordered box with the
+    /// current value and a chevron-down; opens the drawer popup on click.
+    /// A canvas records the field's painted rect so the popup can anchor
+    /// to it on the next frame.
+    fn selector_field(&self, p: &Palette, id: &'static str, which: usize, label: String, open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let cell = self.field_bounds[which].clone();
+        h_flex()
+            .id(id)
+            .relative()
+            .w_full()
+            .h(px(28.))
+            .px_2()
+            .gap_2()
+            .items_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if open { p.selection_border } else { p.border })
+            .bg(if open { p.selection } else { p.tile_bg })
+            .hover(|s| s.bg(p.tile_hover))
+            .text_sm()
+            .text_color(p.text)
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+            .child(glyph('\u{E70D}', 12., p.text_secondary))
+            .child(
+                canvas(
+                    move |b, _, _| {
+                        if let Ok(mut slot) = cell.lock() {
+                            *slot = Some(b);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_drawer(which, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The inspector's Playback / Adjust tabs as Fluent SettingsCards.
+    fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32, bool)], drawer_open: Option<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out: Vec<AnyElement> = Vec::new();
+        if self.inspector_tab == layout::INSPECTOR_TAB_PLAYBACK {
+            // ---- Display ----
+            out.push(Self::settings_section(p, "Display"));
+            let target_label = if self.settings.target == "primary" {
+                "Primary display".to_string()
+            } else if let Some(idx) = self
+                .settings
+                .target
+                .strip_prefix('m')
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                monitors
+                    .get(idx)
+                    .map(|(_, w, h, _)| format!("Monitor {} ({}×{})", idx + 1, w, h))
+                    .unwrap_or_else(|| "All displays".into())
+            } else {
+                "All displays".to_string()
+            };
+            out.push(Self::settings_card(
+                p,
+                "Target",
+                "Which display(s) the wallpaper shows on.",
+                self.selector_field(p, "target-field", 0, target_label, drawer_open == Some(0), cx),
+            ));
+            let mode_label = if self.settings.monitor_mode == "span" {
+                "Span (one picture)".to_string()
+            } else {
+                "Per-Monitor (Independent)".to_string()
+            };
+            out.push(Self::settings_card(
+                p,
+                "Monitor mode",
+                "Show one picture per display, or span a single picture across all of them.",
+                self.selector_field(p, "monitor-field", 1, mode_label, drawer_open == Some(1), cx),
+            ));
+            out.push(Self::settings_card(
+                p,
+                "Fit",
+                "How the wallpaper fills each display.",
+                h_flex()
+                    .w_full()
+                    .gap_1()
+                    .children([
+                        Self::fit_segment(p, Fit::Fill, self.fit == Fit::Fill, "Fill", cx),
+                        Self::fit_segment(p, Fit::Fit, self.fit == Fit::Fit, "Fit", cx),
+                        Self::fit_segment(p, Fit::Stretch, self.fit == Fit::Stretch, "Stretch", cx),
+                        Self::fit_segment(p, Fit::Center, self.fit == Fit::Center, "Center", cx),
+                    ])
+                    .into_any_element(),
+            ));
+            // ---- Motion ----
+            out.push(Self::settings_section(p, "Motion"));
+            out.push(Self::settings_card(
+                p,
+                "Playback speed",
+                "How fast the wallpaper plays. 1× is normal speed.",
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child(format!("{:.2}×", self.settings.speed)),
+                    )
+                    .child(Slider::new(&self.speed_slider).flex_1().into_any_element())
+                    .child(
+                        div()
+                            .id("speed-reset")
+                            .w(px(28.))
+                            .h(px(28.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.tile_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .hover(|s| s.bg(p.tile_hover))
+                            .child("1×")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.settings.speed = 1.0;
+                                this.speed_slider.update(cx, |st, cx| {
+                                    st.set_value(SliderValue::Single(1.0), window, cx)
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            ));
+            // ---- Performance ----
+            out.push(Self::settings_section(p, "Performance"));
+            let fps_on = self.settings.max_fps;
+            out.push(Self::settings_card(
+                p,
+                "Frame rate cap",
+                "Limits how often frames are drawn. Native uses the display's refresh rate.",
+                h_flex().w_full().gap_1().children([
+                    Self::segment(p, ("fps", 0usize), "Native", fps_on.is_none(), cx, |this, cx| {
+                        this.settings.max_fps = None;
+                        cx.notify();
+                    }),
+                    Self::segment(p, ("fps", 1usize), "30", fps_on == Some(30), cx, |this, cx| {
+                        this.settings.max_fps = Some(30);
+                        cx.notify();
+                    }),
+                    Self::segment(p, ("fps", 2usize), "60", fps_on == Some(60), cx, |this, cx| {
+                        this.settings.max_fps = Some(60);
+                        cx.notify();
+                    }),
+                    Self::segment(p, ("fps", 3usize), "120", fps_on == Some(120), cx, |this, cx| {
+                        this.settings.max_fps = Some(120);
+                        cx.notify();
+                    }),
+                ]).into_any_element(),
+            ));
+            out.push(Self::settings_card(
+                p,
+                "Crossfade",
+                "Blend the wallpaper into the next one, over this long.",
+                h_flex().w_full().gap_1().children([
+                    Self::segment(p, ("xf", 0usize), "Off", self.settings.transition_ms == 0, cx, |this, cx| {
+                        this.settings.transition_ms = 0;
+                        cx.notify();
+                    }),
+                    Self::segment(p, ("xf", 1usize), "0.3s", self.settings.transition_ms == 300, cx, |this, cx| {
+                        this.settings.transition_ms = 300;
+                        cx.notify();
+                    }),
+                    Self::segment(p, ("xf", 2usize), "0.5s", self.settings.transition_ms == 500, cx, |this, cx| {
+                        this.settings.transition_ms = 500;
+                        cx.notify();
+                    }),
+                    Self::segment(p, ("xf", 3usize), "1s", self.settings.transition_ms == 1000, cx, |this, cx| {
+                        this.settings.transition_ms = 1000;
+                        cx.notify();
+                    }),
+                ]).into_any_element(),
+            ));
+            // ---- More ----
+            out.push(Self::settings_section(p, "Get more"));
+            out.push(Self::settings_card(
+                p,
+                "Wallpaper sources",
+                "Free wallpaper sites, opened in your browser.",
+                h_flex()
+                    .gap_1()
+                    .children(social_links::WallpaperSources::all.iter().enumerate().map(|(k, src)| {
+                        div()
+                            .id(("src", k))
+                            .h(px(28.))
+                            .px_2()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.tile_bg)
+                            .flex()
+                            .items_center()
+                            .text_sm()
+                            .text_color(p.text_secondary)
+                            .hover(|s| s.bg(p.tile_hover))
+                            .child(src.name)
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
+                                let _ = Command::new("cmd")
+                                    .args(["/C", "start", "", src.url])
+                                    .spawn();
+                            }))
+                            .into_any_element()
+                    }))
+                    .into_any_element(),
+            ));
+        } else {
+            // ---- Adjust ----
+            out.push(Self::settings_section(p, "Color"));
+            let names = ["Brightness", "Contrast", "Saturation", "Hue", "Sharpness"];
+            let descs = [
+                "How bright the picture is.",
+                "Difference between dark and light areas.",
+                "How vivid the colours are.",
+                "Shifts all colours around the wheel.",
+                "Edges: higher is crisper, lower is softer.",
+            ];
+            for i in 0..5usize {
+                let v = self.settings.visual[i];
+                out.push(Self::settings_card(
+                    p,
+                    names[i],
+                    descs[i],
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(Slider::new(&self.visual_sliders[i]).flex_1().into_any_element())
+                        .child(
+                            div()
+                                .w(px(36.))
+                                .flex_none()
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .child(format!("{v:.0}")),
+                        )
+                        .into_any_element(),
+                ));
+            }
+            out.push(
+                div()
+                    .pt_2()
+                    .child(
+                        Button::new("adjust-reset")
+                            .label("Reset adjustment")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.settings.visual = [0.0; 5];
+                                for (i, st) in this.visual_sliders.iter().enumerate() {
+                                    let _ = i;
+                                    st.update(cx, |st, cx| {
+                                        st.set_value(SliderValue::Single(0.0), window, cx)
+                                    });
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    /// Opens the selector popup for one control (`0` Target, `1` Monitor mode):
+    /// a borderless window on this monitor anchored under the control (whose
+    /// field rect a canvas recorded at paint), sized to the option count.
+    /// Clicking the control again, or focus loss, closes it.
+    fn open_drawer(&mut self, which: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawer_for == Some(which) {
+            if let Some(old) = self.drawer.take() {
+                cx.defer(move |cx| {
+                    let _ = old.update(cx, |_, window, _| window.remove_window());
+                });
+            }
+            self.drawer_for = None;
+            cx.notify();
+            return;
+        }
+        if let Some(old) = self.drawer.take() {
+            cx.defer(move |cx| {
+                let _ = old.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+        self.drawer_for = Some(which);
+        let monitors: Vec<(String, u32, u32, bool)> = self
+            .playing
+            .as_ref()
+            .map(|n| n.monitors.clone())
+            .unwrap_or_default();
+        let (options, value) = if which == 0 {
+            let mut opts = vec!["All displays".to_string(), "Primary display".to_string()];
+            for (i, (_, w, h, _)) in monitors.iter().enumerate() {
+                opts.push(format!("Monitor {} ({}×{})", i + 1, w, h));
+            }
+            let cur = if self.settings.target == "primary" {
+                "Primary display".to_string()
+            } else if let Some(idx) = self
+                .settings
+                .target
+                .strip_prefix('m')
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                monitors
+                    .get(idx)
+                    .map(|(_, w, h, _)| format!("Monitor {} ({}×{})", idx + 1, w, h))
+                    .unwrap_or_else(|| "All displays".to_string())
+            } else {
+                "All displays".to_string()
+            };
+            (opts, cur)
+        } else {
+            (
+                vec![
+                    "Per-Monitor (Independent)".to_string(),
+                    "Span (one picture)".to_string(),
+                ],
+                if self.settings.monitor_mode == "span" {
+                    "Span (one picture)".to_string()
+                } else {
+                    "Per-Monitor (Independent)".to_string()
+                },
+            )
+        };
+        let main = window.window_handle();
+        let cell = self.drawer_cell.clone();
+        if let Ok(mut slot) = cell.lock() {
+            *slot = None;
+        }
+        // Field rect in window coords, as last painted by its canvas. The popup
+        // lands under it (or above it near the display's bottom edge).
+        let field = self.field_bounds[which]
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or_default();
+        const EDGE: f32 = 8.0;
+        let w = ((f32::from(field.size.width)).max(280.0)).min(520.0);
+        let h = 14.0 + (options.len() as f32) * 34.0 + 8.0;
+        let win = window.bounds();
+        let area = window
+            .display(cx)
+            .map(|d| d.bounds())
+            .unwrap_or(win);
+        let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y));
+        let (right, bottom) = (
+            ax + f32::from(area.size.width),
+            ay + f32::from(area.size.height),
+        );
+        let fx = f32::from(win.origin.x + field.origin.x);
+        let ftop = f32::from(win.origin.y + field.origin.y);
+        let fbottom = ftop + f32::from(field.size.height);
+        let x = fx.clamp(ax + EDGE, (right - EDGE - w).max(ax + EDGE));
+        let y = if fbottom + 4.0 + h <= bottom - EDGE {
+            fbottom + 4.0
+        } else {
+            (ftop - 4.0 - h).max(ay + EDGE)
+        };
+        let opts = options.clone();
+        let val = value.clone();
+        if let Ok(handle) = cx.open_window_sync(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(x), px(y)),
+                    size(px(w), px(h)),
+                ))),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                focus: true,
+                show: true,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| DrawerView::new(opts, val, cell, main, window, cx)),
+        ) {
+            self.drawer = Some(handle.into());
+        }
+        cx.notify();
     }
 
     /// The Preferences page body (LiteWallpaper's `PAGE_PREFERENCES` layout slots):
@@ -558,6 +1507,40 @@ impl Studio {
                 }))
                 .into_any_element(),
         );
+
+        // audio rules (116/117): mirror the pause-toggle pattern
+        kids.push(cap(x, ctl(116).y - 14.0, "AUDIO"));
+        for (id, label, on) in [
+            (116, "Mute when other audio plays", self.settings.audio_mute_other),
+            (117, "Mute on fullscreen", self.settings.audio_mute_fullscreen),
+        ] {
+            kids.push(
+                at(ctl(id))
+                    .id(("pref-audio", id as usize))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .hover(|s| s.bg(hover))
+                    .when(on, |d| d.bg(sel).text_color(fg))
+                    .when(!on, |d| d.text_color(muted))
+                    .child(format!("{}: {}", label, if on { "On" } else { "Off" }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if id == 116 {
+                            this.settings.audio_mute_other = !this.settings.audio_mute_other;
+                        } else {
+                            this.settings.audio_mute_fullscreen =
+                                !this.settings.audio_mute_fullscreen;
+                        }
+                        save_settings(&this.settings);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
 
         // pause-apps editor
         let ex = ctl(287).x;
@@ -886,6 +1869,33 @@ impl Studio {
         let path = video.to_string_lossy().into_owned();
         let settings = engine_settings(&self.settings);
         let fit = self.fit.name().to_string();
+        // TARGET picker -> engine --output (monitor device name), "" = all displays
+        let output = {
+            let monitors: Vec<(String, u32, u32, bool)> = self
+                .playing
+                .as_ref()
+                .map(|n| n.monitors.clone())
+                .unwrap_or_default();
+            if self.settings.target == "primary" {
+                monitors
+                    .iter()
+                    .find(|(_, _, _, primary)| *primary)
+                    .map(|(name, _, _, _)| name.clone())
+                    .unwrap_or_default()
+            } else if let Some(idx) = self
+                .settings
+                .target
+                .strip_prefix('m')
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                monitors
+                    .get(idx)
+                    .map(|(name, _, _, _)| name.clone())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            }
+        };
         self.note = None;
         cx.notify();
         // Poster decode and the engine call block for seconds: keep them off the UI thread.
@@ -894,7 +1904,7 @@ impl Studio {
                 .background_executor()
                 .spawn(async move {
                     let result = poster_for(&video)
-                        .and_then(|poster| engine::play(&path, &poster, &fit, &settings))
+                        .and_then(|poster| engine::play_to(&path, &poster, &fit, &settings, &output))
                         .map(|_| ());
                     (result, engine::status())
                 })
@@ -959,6 +1969,772 @@ impl Studio {
         }
         cx.notify();
     }
+
+    /// Copies dropped media files (or files inside dropped folders) into the library,
+    /// then Poster-generate + rescan off the UI thread.
+    fn import_paths<'a>(&mut self, paths: impl Iterator<Item = &'a PathBuf>, cx: &mut Context<Self>) {
+        let mut files: Vec<PathBuf> = Vec::new();
+        for p in paths {
+            if p.is_dir() {
+                if let Ok(rd) = std::fs::read_dir(p) {
+                    for e in rd.flatten() {
+                        let path = e.path();
+                        if path
+                            .extension()
+                            .and_then(|x| x.to_str())
+                            .is_some_and(|x| VIDEO_EXTS.contains(&x.to_ascii_lowercase().as_str()))
+                        {
+                            files.push(path);
+                        }
+                    }
+                }
+            } else if p
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| VIDEO_EXTS.contains(&x.to_ascii_lowercase().as_str()))
+            {
+                files.push(p.clone());
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        let dest = library_dir();
+        cx.spawn(async move |this, cx| {
+            let copied = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut n = 0;
+                    for f in &files {
+                        let Some(name) = f.file_name() else { continue };
+                        let target = dest.join(name);
+                        // already in the library? then it's imported already
+                        let same = std::fs::canonicalize(f).ok() == std::fs::canonicalize(&target).ok()
+                            && target.exists();
+                        if !same {
+                            if std::fs::copy(f, &target).is_ok() {
+                                n += 1;
+                            }
+                        }
+                        let _ = poster_for(&target);
+                    }
+                    n
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.note = if copied > 0 {
+                    Some(format!("Imported {copied} wallpaper{}", if copied == 1 { "" } else { "s" }))
+                } else {
+                    Some("Already in your library".into())
+                };
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Syncs the three playlist form fields (interval/shuffle/loop) from the selected
+    /// playlist, or defaults for a new one.
+    fn playlist_sync_form(&mut self) {
+        if let Some(pl) = self.playlist_sel.and_then(|i| self.playlists.get(i)) {
+            self.playlist_secs = pl.seconds;
+            self.playlist_shuffle = pl.shuffle;
+            self.playlist_looped = pl.looped;
+        }
+    }
+
+    /// The Playlists page body (LiteWallpaper slots 148–164): playlist list + items,
+    /// interval/shuffle/loop form, add-from-library, and engine rotation controls.
+    /// Edits write `playlists.json` directly (the file the engine rotates from); Play
+    /// sends the engine's `playlist` verb.
+    fn render_playlists(
+        &self,
+        sc: &layout::Scene,
+        ctl: &dyn Fn(i32) -> layout::Rect,
+        at: &dyn Fn(layout::Rect) -> gpui::Div,
+        cap: &dyn Fn(f32, f32, &str) -> AnyElement,
+        head: &dyn Fn(f32, f32, &str) -> AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let p = self.p;
+        let fg = p.text;
+        let muted = p.text_secondary;
+        let faint = p.text_tertiary;
+        let border = p.divider;
+        let hover = p.hover;
+        let sel = p.selection;
+        let accent = p.accent;
+        let mut kids: Vec<AnyElement> = Vec::new();
+
+        // card backgrounds (center + right panes)
+        kids.push(
+            at(layout::Rect::new(sc.center.x, sc.center.y, sc.center.w, sc.center.h))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .bg(p.content_bg)
+                .into_any_element(),
+        );
+        kids.push(
+            at(layout::Rect::new(sc.right.x, sc.right.y, sc.right.w, sc.right.h))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .bg(p.content_bg)
+                .into_any_element(),
+        );
+
+        let x = sc.center.x + 18.0;
+        kids.push(head(x, ctl(148).y - 36.0, "Playlists"));
+        kids.push(cap(x, ctl(148).y - 16.0, "PLAYLIST SELECTION"));
+        // playlist picker chips row (148/149): one chip per playlist, cycle-free
+        let sel_pl = self.playlist_sel.and_then(|i| self.playlists.get(i).cloned());
+        if self.playlists.is_empty() {
+            kids.push(
+                at(ctl(148))
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(hover)
+                    .text_sm()
+                    .text_color(muted)
+                    .child("No playlists yet — create one below")
+                    .into_any_element(),
+            );
+        } else {
+            // 148 is the wide field: show the current playlist, click advances.
+            let label = sel_pl
+                .as_ref()
+                .map(|pl| format!("{} ({} items)", pl.name, pl.items.len()))
+                .unwrap_or_else(|| "Choose a playlist".into());
+            kids.push(
+                at(ctl(148))
+                    .id("pl-pick")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(hover)
+                    .hover(|s| s.bg(sel))
+                    .text_sm()
+                    .child(label)
+                    .child(glyph('\u{E70D}', 10., muted))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if this.playlists.is_empty() {
+                            return;
+                        }
+                        let next = this.playlist_sel.map(|i| (i + 1) % this.playlists.len());
+                        this.playlist_sel = Some(next.unwrap_or(0));
+                        this.playlist_sync_form();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        // interval cycler (149)
+        let iv_label = match self.playlist_secs {
+            30 => "Every 30s".to_string(),
+            60 => "Every minute".to_string(),
+            300 => "Every 5 min".to_string(),
+            900 => "Every 15 min".to_string(),
+            _ => format!("Every {} min", self.playlist_secs / 60),
+        };
+        kids.push(
+            at(ctl(149))
+                .id("pl-interval")
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .bg(hover)
+                .hover(|s| s.bg(sel))
+                .text_sm()
+                .child(iv_label)
+                .child(glyph('\u{E70D}', 10., muted))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.playlist_secs = match this.playlist_secs {
+                        30 => 60,
+                        60 => 300,
+                        300 => 900,
+                        900 => 3600,
+                        _ => 30,
+                    };
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+        // shuffle (150) + loop (151) toggles
+        for (id, label, on) in [
+            (150, "Shuffle", self.playlist_shuffle),
+            (151, "Loop", self.playlist_looped),
+        ] {
+            kids.push(
+                at(ctl(id))
+                    .id(("pl-toggle", id as usize))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .px_3()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(if on { accent } else { hover })
+                    .text_sm()
+                    .text_color(if on { p.accent_text } else { fg })
+                    .child(label)
+                    .child(if on {
+                        glyph('\u{E73E}', 11., p.accent_text)
+                    } else {
+                        glyph('\u{E73E}', 11., faint)
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if id == 150 {
+                            this.playlist_shuffle = !this.playlist_shuffle;
+                        } else {
+                            this.playlist_looped = !this.playlist_looped;
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        // add the library-selected video to the current playlist (152)
+        let addable = self.selected.and_then(|i| self.videos.get(i).cloned());
+        kids.push(
+            at(ctl(152))
+                .id("pl-add")
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .px_3()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .bg(hover)
+                .hover(|s| s.bg(sel))
+                .text_sm()
+                .child(glyph('\u{E710}', 11., muted))
+                .child("Add selected")
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let Some(path) = addable.clone() else { return };
+                    let Some(idx) = this.playlist_sel else {
+                        this.note = Some("Create or pick a playlist first".into());
+                        cx.notify();
+                        return;
+                    };
+                    if let Some(pl) = this.playlists.get_mut(idx) {
+                        if !pl.items.contains(&path) {
+                            pl.items.push(path);
+                            pl.seconds = this.playlist_secs;
+                            pl.shuffle = this.playlist_shuffle;
+                            pl.looped = this.playlist_looped;
+                            let lists = this.playlists.clone();
+                            save_playlists(&lists);
+                        }
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+
+        // items list (153)
+        kids.push(cap(x, ctl(153).y - 14.0, "ITEMS"));
+        let lr = ctl(153);
+        let mut list = at(lr)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(hover)
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .overflow_hidden();
+        match &sel_pl {
+            Some(pl) if !pl.items.is_empty() => {
+                for (i, item) in pl.items.iter().enumerate() {
+                    let name = item
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| item.to_string_lossy().into_owned());
+                    list = list.child(
+                        h_flex()
+                            .id(("pl-item", i))
+                            .relative()
+                            .w_full()
+                            .flex_none()
+                            .h(px(28.))
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .rounded(px(6.))
+                            .hover(|s| s.bg(sel))
+                            .child(div().text_xs().text_color(faint).child(format!("{}", i + 1)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_sm()
+                                    .truncate()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .id(("pl-item-x", i))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(22.))
+                                    .h(px(22.))
+                                    .text_color(muted)
+                                    .hover(|s| s.text_color(p.danger))
+                                    .child(glyph('\u{E711}', 10., muted))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _, cx| {
+                                            if let Some(idx) = this.playlist_sel {
+                                                if let Some(pl) = this.playlists.get_mut(idx) {
+                                                    if i < pl.items.len() {
+                                                        pl.items.remove(i);
+                                                        let lists = this.playlists.clone();
+                                                        save_playlists(&lists);
+                                                    }
+                                                }
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                            ),
+                    );
+                }
+            }
+            Some(_) => {
+                list = list.child(
+                    div()
+                        .p_3()
+                        .text_sm()
+                        .text_color(muted)
+                        .child("Empty — add a wallpaper from the library (Wallpaper page, then Add selected)"),
+                );
+            }
+            None => {
+                list = list.child(
+                    div()
+                        .p_3()
+                        .text_sm()
+                        .text_color(muted)
+                        .child("Create a playlist below, then add wallpapers to it"),
+                );
+            }
+        }
+        kids.push(list.into_any_element());
+
+        // bottom row: New (154) / Delete (155) / Clear (156) / Save (157)
+        for (id, label) in [(154, "New"), (155, "Delete"), (156, "Clear"), (157, "Save")] {
+            kids.push(
+                at(ctl(id))
+                    .id(("pl-btn", id as usize))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px_3()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(hover)
+                    .hover(|s| s.bg(sel))
+                    .text_sm()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        match id {
+                            154 => {
+                                let n = this.playlists.len() + 1;
+                                this.playlists.push(PlaylistDoc {
+                                    id: format!("pl-{n}"),
+                                    name: format!("Playlist {n}"),
+                                    items: Vec::new(),
+                                    seconds: this.playlist_secs,
+                                    shuffle: this.playlist_shuffle,
+                                    looped: this.playlist_looped,
+                                });
+                                this.playlist_sel = Some(this.playlists.len() - 1);
+                                let lists = this.playlists.clone();
+                                save_playlists(&lists);
+                            }
+                            155 => {
+                                if let Some(idx) = this.playlist_sel.take() {
+                                    if idx < this.playlists.len() {
+                                        this.playlists.remove(idx);
+                                    }
+                                    this.playlist_sel = (!this.playlists.is_empty())
+                                        .then_some(this.playlists.len().saturating_sub(1));
+                                    this.playlist_sync_form();
+                                    let lists = this.playlists.clone();
+                                    save_playlists(&lists);
+                                }
+                            }
+                            156 => {
+                                if let Some(idx) = this.playlist_sel {
+                                    if let Some(pl) = this.playlists.get_mut(idx) {
+                                        pl.items.clear();
+                                        let lists = this.playlists.clone();
+                                        save_playlists(&lists);
+                                    }
+                                }
+                            }
+                            _ => playlist_save_form(this),
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        // right pane: rotation controls (158..164) + live summary
+        let rx = sc.right.x + 18.0;
+        kids.push(head(rx, ctl(158).y - 36.0, "Rotation"));
+        kids.push(cap(rx, ctl(158).y - 16.0, "ENGINE CONTROL"));
+        // Play (162): send the playlist verb for the selected list. Only primary
+        // (teal) when a playlist with items is actually selected.
+        let can_play = sel_pl.as_ref().is_some_and(|pl| !pl.items.is_empty());
+        kids.push(
+            at(ctl(162))
+                .child(
+                    Button::new("pl-play")
+                        .label("Play playlist")
+                        .when(can_play, |b| b.primary())
+                        .w_full()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            playlist_save_form(this);
+                            let Some(pl) =
+                                this.playlist_sel.and_then(|i| this.playlists.get(i).cloned())
+                            else {
+                                this.note = Some("Pick a playlist first".into());
+                                cx.notify();
+                                return;
+                            };
+                            if pl.items.is_empty() {
+                                this.note = Some("Playlist is empty".into());
+                                cx.notify();
+                                return;
+                            }
+                            let id = pl.id.clone();
+                            cx.spawn(async move |this, cx| {
+                                let (result, now) = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let r = engine::call(&["--playlist", &id]);
+                                        (r.map(|_| ()), engine::status())
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.note = result.err();
+                                    this.playing = now;
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        })),
+                )
+                .into_any_element(),
+        );
+        // Previous (163) / Next (164)
+        for (id, label, verb) in [(163, "Previous", "--previous"), (164, "Next", "--next")] {
+            kids.push(
+                at(ctl(id))
+                    .child(
+                        Button::new(("pl-nav", id as usize))
+                            .label(label)
+                            .w_full()
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.spawn(async move |this, cx| {
+                                    let (result, now) = cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            let r = engine::call(&[verb]);
+                                            (r.map(|_| ()), engine::status())
+                                        })
+                                        .await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.note = result.err();
+                                        this.playing = now;
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        // summary card under the buttons
+        let sum = match &sel_pl {
+            Some(pl) => format!(
+                "{} · {} items · every {}{}",
+                pl.name,
+                pl.items.len(),
+                this_secs(self.playlist_secs),
+                if self.playlist_shuffle { " · shuffle" } else { "" }
+            ),
+            None => "No playlist selected".to_string(),
+        };
+        let _ = (sel, accent);
+        kids.push(
+            at(layout::Rect::new(rx, ctl(158).y + 36.0, ctl(160).w, 120.0))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(border)
+                .bg(hover)
+                .p_3()
+                .text_sm()
+                .text_color(muted)
+                .child(sum)
+                .into_any_element(),
+        );
+        kids
+    }
+
+    /// The Performance page body (PAGE_DESKTOP slots): the engine's live counters —
+    /// state, decoders, presents/s, private memory, outputs — plus autostart.
+    fn render_performance(
+        &self,
+        sc: &layout::Scene,
+        ctl: &dyn Fn(i32) -> layout::Rect,
+        at: &dyn Fn(layout::Rect) -> gpui::Div,
+        cap: &dyn Fn(f32, f32, &str) -> AnyElement,
+        head: &dyn Fn(f32, f32, &str) -> AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let p = self.p;
+        let fg = p.text;
+        let muted = p.text_secondary;
+        let border = p.divider;
+        let hover = p.hover;
+        let sel = p.selection;
+        let mut kids: Vec<AnyElement> = Vec::new();
+        let cx0 = sc.center.x;
+        let cy0 = sc.center.y + 14.0;
+        let iw = sc.center.w - 36.0;
+
+        kids.push(
+            at(layout::Rect::new(sc.center.x, sc.center.y, sc.center.w, sc.center.h))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .bg(p.content_bg)
+                .into_any_element(),
+        );
+        kids.push(
+            at(layout::Rect::new(sc.right.x, sc.right.y, sc.right.w, sc.right.h))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .bg(p.content_bg)
+                .into_any_element(),
+        );
+
+        kids.push(head(cx0 + 18.0, cy0, "Live stats"));
+        // stat rows: label left, value right — drawn from the last --status poll
+        let (state_txt, dec_txt, fps_txt, mem_txt, up_txt, out_txt, err_txt) =
+            match &self.playing {
+                Some(n) => {
+                    let dt = self.perf_prev_at.elapsed().as_secs_f64().max(0.001);
+                    let per_sec = if n.presents >= self.perf_prev_presents {
+                        (n.presents - self.perf_prev_presents) as f64 / dt
+                    } else {
+                        0.0
+                    };
+                    (
+                        if n.state.is_empty() { "not running".into() } else { n.state.clone() },
+                        format!("{}", n.decoders),
+                        format!("{per_sec:.1} /s ({})", n.presents),
+                        format!("{:.0} MB", n.private_mb),
+                        format!("{:.0}s", n.uptime_s),
+                        format!("{}", n.outputs),
+                        n.error.clone(),
+                    )
+                }
+                None => (
+                    "polling…".into(),
+                    "–".into(),
+                    "–".into(),
+                    "–".into(),
+                    "–".into(),
+                    "–".into(),
+                    String::new(),
+                ),
+            };
+        let rows: [(&str, String); 6] = [
+            ("Engine state", state_txt),
+            ("Decoders", dec_txt),
+            ("Presents", fps_txt),
+            ("Engine memory (private)", mem_txt),
+            ("Outputs", out_txt),
+            ("Engine uptime", up_txt),
+        ];
+        let mut y = cy0 + 30.0;
+        for (label, value) in &rows {
+            kids.push(
+                at(layout::Rect::new(cx0 + 18.0, y, iw, 26.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .rounded(px(6.))
+                    .bg(hover)
+                    .child(div().text_sm().text_color(muted).child(label.to_string()))
+                    .child(div().text_sm().text_color(fg).child(value.clone()))
+                    .into_any_element(),
+            );
+            y += 34.0;
+        }
+        if !err_txt.is_empty() {
+            kids.push(
+                at(layout::Rect::new(cx0 + 18.0, y + 4.0, iw, 26.0))
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .rounded(px(6.))
+                    .bg(sel)
+                    .text_xs()
+                    .text_color(p.danger)
+                    .child(err_txt)
+                    .into_any_element(),
+            );
+            y += 34.0;
+        }
+        // monitors list (also feeds the Wallpaper page TARGET picker)
+        kids.push(head(cx0 + 18.0, y + 10.0, "Displays"));
+        y += 40.0;
+        match &self.playing {
+            Some(n) if !n.monitors.is_empty() => {
+                for (i, (name, w, h, primary)) in n.monitors.iter().enumerate() {
+                    let short: String = name.chars().take(28).collect();
+                    kids.push(
+                        at(layout::Rect::new(cx0 + 18.0, y, iw, 26.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .rounded(px(6.))
+                            .bg(hover)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .truncate()
+                                    .child(format!("{} {}×{} — {}", i + 1, w, h, short)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if *primary { p.accent } else { muted })
+                                    .child(if *primary { "Primary" } else { "" }),
+                            )
+                            .into_any_element(),
+                    );
+                    y += 34.0;
+                }
+            }
+            _ => {
+                kids.push(
+                    at(layout::Rect::new(cx0 + 18.0, y, iw, 26.0))
+                        .flex()
+                        .items_center()
+                        .px_3()
+                        .rounded(px(6.))
+                        .bg(hover)
+                        .text_sm()
+                        .text_color(muted)
+                        .child("Engine not running — displays appear here once it starts")
+                        .into_any_element(),
+                );
+                y += 34.0;
+            }
+        }
+
+        // right pane: autostart toggle (register-startup verb) + engine actions
+        let rx = sc.right.x + 18.0;
+        let rw = sc.right.w - 36.0;
+        kids.push(head(rx, ctl(515).y - 30.0, "Engine"));
+        kids.push(cap(rx, ctl(515).y - 14.0, "START WITH WINDOWS"));
+        kids.push(
+            at(ctl(515))
+                .id("perf-autostart")
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .h(px(28.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .bg(hover)
+                .hover(|s| s.bg(sel))
+                .text_sm()
+                .child("Start RustyWallpaper at logon")
+                .child(glyph('\u{E720}', 11., muted))
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                    cx.spawn(async move |this, cx| {
+                        let (result, now) = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let q = engine::call(&["--query-startup"]);
+                                let on = q
+                                    .as_ref()
+                                    .map(|v| {
+                                        v.get("enabled")
+                                            .and_then(|e| e.as_bool())
+                                            .unwrap_or(false)
+                                    })
+                                    .unwrap_or(false);
+                                let verb = if on {
+                                    "--unregister-startup"
+                                } else {
+                                    "--register-startup"
+                                };
+                                let r = engine::call(&[verb]);
+                                (r.map(|_| ()), engine::status())
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.note = result.err();
+                            this.playing = now;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }))
+                .into_any_element(),
+        );
+        kids.push(cap(rx, ctl(515).y + 44.0, "ABOUT"));
+        kids.push(
+            at(layout::Rect::new(
+                rx,
+                ctl(515).y + 60.0,
+                rw,
+                90.0,
+            ))
+            .text_xs()
+            .text_color(muted)
+            .child(format!(
+                "RustyWallpaper {} · engine {}\nOpen-source live wallpapers: video, GIF and (soon) web, with live transitions and one shared decoder across monitors.",
+                env!("CARGO_PKG_VERSION"),
+                "3.0.1"
+            ))
+            .into_any_element(),
+        );
+        kids
+    }
+
     /// The selector view: a grid of poster previews, the highlighted tile ringed in the
     /// accent colour, keys handled on the focused root.
     fn render_selector(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1216,14 +2992,20 @@ impl Render for Studio {
                 .child(div().text_sm().child("RustyWallpaper"))
                 .into_any_element(),
         );
-        // the five page entries of LiteWallpaper's sidebar: Wallpaper and Preferences are
-        // live pages; Playlists/Desktop/Widgets stay drawn disabled (no page behind them yet)
-        for (i, name) in ["Wallpaper", "Playlists", "Preferences", "Desktop", "Widgets"]
+        // the five page entries of LiteWallpaper's sidebar: Wallpaper, Playlists,
+        // Preferences and Desktop (Performance) are live; Widgets stays drawn disabled.
+        for (i, name) in ["Wallpaper", "Playlists", "Preferences", "Performance", "Widgets"]
             .into_iter()
             .enumerate()
         {
             let r = ctl(180 + i as i32);
-            let page_id = [layout::PAGE_WALLPAPER, -1, layout::PAGE_PREFERENCES, -1, -1][i];
+            let page_id = [
+                layout::PAGE_WALLPAPER,
+                layout::PAGE_PLAYLISTS,
+                layout::PAGE_PREFERENCES,
+                layout::PAGE_DESKTOP,
+                -1,
+            ][i];
             let on = self.page == page_id && page_id >= 0;
             let mut row = div()
                 .id(("nav", i))
@@ -1538,9 +3320,13 @@ impl Render for Studio {
                 .into_any_element(),
         );
 
-        // ---------- center + right: wallpaper page body, or the Preferences page ----------
+        // ---------- center + right: page bodies ----------
         if self.page == layout::PAGE_PREFERENCES {
             kids.extend(self.render_preferences(&sc, &ctl, &at, &cap, &head, cx));
+        } else if self.page == layout::PAGE_PLAYLISTS {
+            kids.extend(self.render_playlists(&sc, &ctl, &at, &cap, &head, cx));
+        } else if self.page == layout::PAGE_DESKTOP {
+            kids.extend(self.render_performance(&sc, &ctl, &at, &cap, &head, cx));
         } else {
         let preview_r = layout::Rect::new(
             sc.center.x + sc.preview.x,
@@ -1604,16 +3390,25 @@ impl Render for Studio {
         );
 
         // ---------- right: inspector ----------
+        // Inspector chrome + tab body, all inside one self-contained card
+        // (scrolling body, fixed tabs). Fluent SettingsCards: each control is
+        // its own hover-tinted card with a title, a one-line description and
+        // the control at its right edge — the form Windows uses for exactly
+        // this (Settings › Display), and rustyfiles' settings page copied.
         kids.push(
             at(layout::Rect::new(sc.right.x, sc.right.y + TB, sc.right.w, sc.right.h))
                 .rounded(px(10.))
                 .border_1()
                 .border_color(border)
                 .bg(p.content_bg)
+                .overflow_hidden()
                 .into_any_element(),
         );
-        for (i, (id, label)) in [(270, "Playback"), (271, "Adjust")].into_iter().enumerate() {
-            let r = ctl(id);
+        // field rects for the selector popups, recorded by canvases as they
+        // paint; the open flag marks which control's drawer is showing.
+        let drawer_open = self.drawer_for;
+        for (i, label) in ["Playback", "Adjust"].into_iter().enumerate() {
+            let r = ctl(270 + i as i32);
             let on = self.inspector_tab == i as i32;
             let mut tab = div()
                 .id(("itab", i))
@@ -1639,348 +3434,36 @@ impl Render for Studio {
             };
             kids.push(tab.into_any_element());
         }
+        // The scroll body sits under the fixed tabs, which cut it off.
+        // ctl() already returns absolute coords (it adds sc.right.y), so the
+        // body top is just below the tab row — adding sc.right.y again left a
+        // ~58 px dead void under the tabs.
+        let tabs_bottom = ctl(270).y + 38.0;
+        let body_top = tabs_bottom.max(sc.right.y + TB + 46.0);
+        let body = div()
+            .id("inspector-body")
+            .absolute()
+            .left(px(sc.right.x + 2.0))
+            .top(px(body_top))
+            .w(px(sc.right.w - 4.0))
+            .h(px((sc.right.y + sc.right.h - body_top).max(0.0)))
+            .overflow_y_scroll()
+            .track_scroll(&self.inspector_scroll)
+            .child(
+                // Right inset clears the overlay scrollbar: with only px_2 the
+                // scrollbar sat on top of the cards' right borders and controls.
+                v_flex().w_full().pl_2().pr_4().pt_1().pb_2().gap_1().children({
+                    let monitors: Vec<(String, u32, u32, bool)> = self
+                        .playing
+                        .as_ref()
+                        .map(|n| n.monitors.clone())
+                        .unwrap_or_default();
+                    self.inspector_cards(&p, &monitors, drawer_open, cx)
+                }),
+            )
+            .child(Scrollbar::vertical(&self.inspector_scroll).id("inspector-scrollbar").mode(ScrollbarMode::Always));
+        kids.push(body.into_any_element());
 
-        if self.inspector_tab == layout::INSPECTOR_TAB_PLAYBACK {
-            let x = ctl(104).x;
-            kids.push(head(x, ctl(104).y - 32.0, "Display"));
-            kids.push(cap(x, ctl(104).y - 13.0, "TARGET"));
-            let target_label = if self.settings.target == "primary" {
-                "Primary display"
-            } else {
-                "All displays"
-            };
-            kids.push(
-                at(ctl(104))
-                    .id("target-combo")
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(hover)
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_sm()
-                    .hover(|s| s.bg(sel))
-                    .child(target_label)
-                    .child(glyph('\u{E70D}', 12., muted))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.settings.target = if this.settings.target == "primary" {
-                            "all".into()
-                        } else {
-                            "primary".into()
-                        };
-                        save_settings(&this.settings);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-            kids.push(cap(x, ctl(255).y - 13.0, "MONITOR MODE"));
-            let mode_label = if self.settings.monitor_mode == "span" {
-                "Span (one picture)"
-            } else {
-                "Per-Monitor (Independent)"
-            };
-            kids.push(
-                at(ctl(255))
-                    .id("monitor-mode-combo")
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(hover)
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_sm()
-                    .hover(|s| s.bg(sel))
-                    .child(mode_label)
-                    .child(glyph('\u{E70D}', 12., muted))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.settings.monitor_mode =
-                            if this.settings.monitor_mode == "span" {
-                                "per-monitor".into()
-                            } else {
-                                "span".into()
-                            };
-                        save_settings(&this.settings);
-                        let mode = this.settings.monitor_mode.clone();
-                        cx.spawn(async move |this, cx| {
-                            let _ = cx
-                                .background_executor()
-                                .spawn(async move { engine::set_monitor_mode(&mode) })
-                                .await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.playing = engine::status();
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-            kids.push(cap(x, ctl(245).y - 12.0, "FIT MODE"));
-            for (k, name) in ["Fill", "Fit", "Stretch", "Center"].into_iter().enumerate() {
-                let r = ctl([245, 246, 247, 254][k]);
-                let f = [Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center][k];
-                let on = self.fit == f;
-                kids.push(
-                    at(r)
-                        .child(
-                            Button::new(("fit", k))
-                                .label(name)
-                                .when(on, |b| b.primary())
-                                .w_full()
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.fit = f;
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element(),
-                );
-            }
-            // Motion heading, then SPEED label on the pills' row (slider directly below).
-            kids.push(head(x, ctl(272).y - 22.0, "Motion"));
-            kids.push(cap(x, ctl(272).y + 3.0, "SPEED"));
-            let sp = self.settings.speed;
-            kids.push(
-                at(ctl(272))
-                    .id("speed-1x")
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(muted)
-                    .hover(|s| s.bg(hover))
-                    .child("1×")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.settings.speed = 1.0;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-            kids.push(
-                at(ctl(249))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(hover)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .child(format!("{sp:.2}"))
-                    .into_any_element(),
-            );
-            let sr = ctl(248);
-            let frac = (((sp.clamp(0.25, 2.0) - 0.25) / 1.75) as f32).clamp(0.0, 1.0);
-            kids.push(
-                at(sr)
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(4.))
-                            .rounded(px(2.))
-                            .bg(border)
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(0.))
-                                    .top(px(0.))
-                                    .h(px(4.))
-                                    .w(px(frac * sr.w))
-                                    .rounded(px(2.))
-                                    .bg(accent),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(frac * sr.w - 6.))
-                                    .top(px(-4.))
-                                    .w(px(12.))
-                                    .h(px(12.))
-                                    .rounded(px(6.))
-                                    .bg(accent),
-                            ),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            let fx = ((f32::from(ev.position.x) - sr.x) / sr.w).clamp(0.0, 1.0);
-                            this.settings.speed = (((0.25 + fx * 1.75) * 20.0).round() / 20.0) as f64;
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-            );
-            kids.push(head(x, ctl(256).y - 28.0, "Performance"));
-            kids.push(cap(x, ctl(256).y - 12.0, "FRAME RATE CAP (FPS)"));
-            for (k, fps) in [None, Some(30u32), Some(60), Some(120)].into_iter().enumerate() {
-                let r = ctl(256 + k as i32);
-                let on = self.settings.max_fps == fps;
-                let label = match fps {
-                    None => "Native".to_string(),
-                    Some(v) => v.to_string(),
-                };
-                kids.push(
-                    at(r)
-                        .child(
-                            Button::new(("fps", k))
-                                .label(label)
-                                .when(on, |b| b.primary())
-                                .w_full()
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.settings.max_fps = fps;
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element(),
-                );
-            }
-            kids.push(cap(x, ctl(273).y - 12.0, "CROSSFADE TRANSITION"));
-            for (k, (ms, label)) in [(0u64, "Off"), (300, "0.3s"), (500, "0.5s"), (1000, "1s")]
-                .into_iter()
-                .enumerate()
-            {
-                let r = ctl(273 + k as i32);
-                let on = self.settings.transition_ms == ms;
-                kids.push(
-                    at(r)
-                        .child(
-                            Button::new(("xfade", k))
-                                .label(label)
-                                .when(on, |b| b.primary())
-                                .w_full()
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.settings.transition_ms = ms;
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element(),
-                );
-            }
-            // External sources are tertiary: quiet text buttons, not full settings pills.
-            kids.push(cap(
-                x,
-                ctl(layout::WALLPAPER_SOURCE_BASE).y - 12.0,
-                "GET MORE WALLPAPERS",
-            ));
-            for (k, src) in social_links::WallpaperSources::all
-                .into_iter()
-                .enumerate()
-            {
-                let r = ctl(layout::WALLPAPER_SOURCE_BASE + k as i32);
-                kids.push(
-                    at(r)
-                        .child(
-                            Button::new(("src", k))
-                                .label(src.name)
-                                .w_full()
-                                .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
-                                    let _ = Command::new("cmd")
-                                        .args(["/C", "start", "", src.url])
-                                        .spawn();
-                                })),
-                        )
-                        .into_any_element(),
-                );
-            }
-        }
-
-        if self.inspector_tab == layout::INSPECTOR_TAB_ADJUST {
-            let names = ["Brightness", "Contrast", "Saturation", "Hue", "Sharpness"];
-            for i in 0..5usize {
-                let r = ctl(130 + i as i32);
-                let v = self.settings.visual[i] as f32;
-                let frac = ((v + 100.0) / 200.0).clamp(0.0, 1.0);
-                kids.push(
-                    div()
-                        .absolute()
-                        .left(px(r.x - 84.))
-                        .top(px(r.y + 4.))
-                        .text_xs()
-                        .text_color(muted)
-                        .child(names[i])
-                        .into_any_element(),
-                );
-                kids.push(
-                    at(r)
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .h(px(4.))
-                                .rounded(px(2.))
-                                .bg(border)
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(0.))
-                                        .top(px(0.))
-                                        .h(px(4.))
-                                        .w(px(frac * r.w))
-                                        .rounded(px(2.))
-                                        .bg(accent),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(frac * r.w - 6.))
-                                        .top(px(-4.))
-                                        .w(px(12.))
-                                        .h(px(12.))
-                                        .rounded(px(6.))
-                                        .bg(accent),
-                                ),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                let fx = ((f32::from(ev.position.x) - r.x) / r.w).clamp(0.0, 1.0);
-                                this.settings.visual[i] =
-                                    (((fx * 200.0 - 100.0) / 5.0).round() * 5.0) as f64;
-                                cx.notify();
-                            }),
-                        )
-                        .into_any_element(),
-                );
-                kids.push(
-                    at(ctl(225 + i as i32))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(hover)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_xs()
-                        .child(format!("{v:.0}"))
-                        .into_any_element(),
-                );
-            }
-            kids.push(
-                at(ctl(135))
-                    .child(
-                        Button::new("adjust-reset")
-                            .label("Reset")
-                            .w_full()
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.settings.visual = [0.0; 5];
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
         } // wallpaper page body
 
         // ---------- footer ----------
@@ -2107,6 +3590,10 @@ impl Render for Studio {
             .bg(p.window_bg)
             .text_color(fg)
             .track_focus(&self.focus)
+            // drag files onto the window to import them into the library
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.import_paths(paths.0.iter(), cx);
+            }))
             .child(
                 TitleBar::new().bg(p.window_bg).child(
                     h_flex()
