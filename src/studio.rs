@@ -16,6 +16,7 @@ mod engine;
 mod fit;
 mod glass;
 mod hotkey;
+mod instance;
 mod layout;
 mod motion;
 #[allow(dead_code)]
@@ -27,6 +28,16 @@ mod state;
 mod tray;
 mod ui;
 mod ui_font;
+mod updater;
+
+/// frame-rust single-instance guard, set once in `main()` before the GPUI
+/// run; the Studio constructor's watcher waits on its activation event.
+static SINGLE_INSTANCE: std::sync::OnceLock<instance::SingleInstanceGuard> =
+    std::sync::OnceLock::new();
+
+fn single_instance_guard() -> Option<&'static instance::SingleInstanceGuard> {
+    SINGLE_INSTANCE.get()
+}
 
 // Studio state moved to `state` (library/settings/playlists); re-exported so the
 // remaining studio code keeps its short names during the split.
@@ -431,6 +442,38 @@ pub(crate) fn save_widget_profiles(p: &WidgetProfiles) {
 /// value lands in the shared cell and the studio's poll consumes it).
 impl Studio {
     fn new(look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // frame-rust single-instance: a second launch signals our activation
+        // event; this watcher brings the window forward instead of a second
+        // Studio opening. Event handle comes from the guard stashed in main().
+        if let Some(guard) = single_instance_guard() {
+            // `HANDLE` is a raw pointer (not `Send`); move the integer and
+            // reconstruct inside the worker — the guard owns the handle
+            // for the process lifetime, so the wait is always valid.
+            let event_raw = guard.activate_event().0 as isize;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let waited = cx
+                        .background_executor()
+                        .spawn(async move {
+                            use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+                            use windows::Win32::System::Threading::WaitForSingleObject;
+                            let event =
+                                HANDLE(event_raw as *mut std::ffi::c_void);
+                            // SAFETY: `event` is owned by the process-lifetime guard in main().
+                            (unsafe { WaitForSingleObject(event, u32::MAX) }) == WAIT_OBJECT_0
+                        })
+                        .await;
+                    if !waited {
+                        break;
+                    }
+                    let _ = this.update(cx, |this, cx| {
+                        this.toast("Studio already open", cx);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         // the accent the window/tray icons wear from the first frame
         crate::app_icon::set_app_icon(look.accent_base);
         crate::app_icon::apply_to_windows(look.accent_base);
@@ -2682,8 +2725,50 @@ impl Render for Studio {
                 .into_any_element(),
         );
         let sort_label = ["Manual", "Name", "Size"][self.sort_mode.clamp(0, 2) as usize];
+        // WE-shaped library view toggle (List/Grid), beside the sort combo:
+        // persisted studio-side (`library_grid`), same filters/selection.
+        let grid_rect = ctl(141);
+        let grid_btn = layout::Rect::new(
+            grid_rect.x + grid_rect.w + 6.0,
+            grid_rect.y,
+            34.0,
+            grid_rect.h,
+        );
         kids.push(
-            at(ctl(141))
+            at(grid_btn)
+                .id("library-view-toggle")
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .bg(hover)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(if self.settings.library_grid { accent } else { muted })
+                .hover(|s| s.bg(sel))
+                .child(glyph(
+                    if self.settings.library_grid {
+                        '\u{E8A9}'
+                    } else {
+                        '\u{E8FD}'
+                    },
+                    13.,
+                    muted,
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.settings.library_grid = !this.settings.library_grid;
+                    save_settings(&this.settings);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+        kids.push(
+            at(layout::Rect::new(
+                ctl(141).x,
+                ctl(141).y,
+                ctl(141).w - 40.0,
+                ctl(141).h,
+            ))
                 .id("sort-combo")
                 .rounded(px(6.))
                 .border_1()
@@ -2790,10 +2875,15 @@ impl Render for Studio {
         // Gliding selection capsule (rustyfiles liquid `Glide`): one
         // capsule behind the selected row, aimed at it every frame; a
         // scroll or a sort/filter change jumps it instead of gliding
-        // across the list.
+        // across the list. Grid tiles carry their own selection bg, so
+        // the capsule is list-mode only.
         let scroll_y = f32::from(self.library_scroll.offset().y);
         let sel_pos = self.selected.and_then(|sel| visible.iter().position(|&v| v == sel));
-        let capsule_top: Option<f32> = match sel_pos {
+        let capsule_top: Option<f32> = if self.settings.library_grid {
+            self.lib_glide_idx = None;
+            None
+        } else {
+            match sel_pos {
             Some(pos) => {
                 let want = pos as f32 * (layout::LIBRARY_ROW_HEIGHT + 4.0);
                 let animate = self.animations();
@@ -2812,6 +2902,7 @@ impl Render for Studio {
             None => {
                 self.lib_glide_idx = None;
                 None
+            }
             }
         };
         let capsule_running = self
@@ -2835,6 +2926,52 @@ impl Render for Studio {
                     .map(|m| format!("{:.1} MB", m.len() as f64 / 1_048_576.0))
                     .unwrap_or_default();
                 let chosen = self.selected == Some(i);
+                // WE-shaped grid tile: poster on top, name + size below.
+                // Selected tile carries its own bg (no glide capsule here).
+                if self.settings.library_grid {
+                    let tile = v_flex()
+                        .id(("libtile", i))
+                        .w(px(118.))
+                        .flex_none()
+                        .gap_1()
+                        .p_1()
+                        .rounded(px(6.))
+                        .when(chosen, |d| d.bg(sel).border_1().border_color(accent))
+                        .when(!chosen, |d| d.border_1().border_color(border).hover(|s| s.bg(hover)))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(72.))
+                                .rounded(px(4.))
+                                .overflow_hidden()
+                                .bg(hover)
+                                .when(has_poster, |d| {
+                                    d.child(
+                                        img(poster.clone())
+                                            .w_full()
+                                            .h_full()
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                                }),
+                        )
+                        .child(div().text_xs().truncate().text_color(if chosen { fg } else { muted }).child(name.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(faint)
+                                .truncate()
+                                .child(if size.is_empty() {
+                                    "Video".to_string()
+                                } else {
+                                    format!("Video · {size}")
+                                }),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.selected = Some(i);
+                            cx.notify();
+                        }));
+                    return tile.into_any_element();
+                }
                 let row = h_flex()
                     .id(("librow", i))
                     .relative()
@@ -2902,38 +3039,57 @@ impl Render for Studio {
                 .w(px(list_r.w))
                 .h(px(list_r.h))
                 .child(
-                    v_flex()
-                        .id("library-list")
-                        .relative()
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.library_scroll)
-                        .gap_1()
-                        .children(rows)
-                        .when(capsule_running, |d| {
-                            d.child(
-                                canvas(|_, window, _| {
-                                    window.request_animation_frame();
-                                }, |_, _, _, _| {})
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full(),
-                            )
-                        })
-                        .when_some(capsule_top, |d, top| {
-                            d.child(
-                                div()
+                    // Grid mode wraps tiles 2-up inside the same scroll pane;
+                    // list mode keeps the single column + glide capsule.
+                    if self.settings.library_grid {
+                        div()
+                            .id("library-list")
+                            .relative()
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.library_scroll)
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .p_1()
+                            .children(rows)
+                            .into_any_element()
+                    } else {
+                        v_flex()
+                            .id("library-list")
+                            .relative()
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.library_scroll)
+                            .gap_1()
+                            .children(rows)
+                            .when(capsule_running, |d| {
+                                d.child(
+                                    canvas(|_, window, _| {
+                                        window.request_animation_frame();
+                                    }, |_, _, _, _| {})
                                     .absolute()
-                                    .left(px(2.))
-                                    .right(px(2.))
-                                    .top(px(top))
-                                    .h(px(layout::LIBRARY_ROW_HEIGHT))
-                                    .rounded(px(6.))
-                                    .bg(sel)
-                                    .into_any_element(),
-                            )
-                        }),
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
+                            })
+                            .when_some(capsule_top, |d, top| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(2.))
+                                        .right(px(2.))
+                                        .top(px(top))
+                                        .h(px(layout::LIBRARY_ROW_HEIGHT))
+                                        .rounded(px(6.))
+                                        .bg(sel)
+                                        .into_any_element(),
+                                )
+                            })
+                            .into_any_element()
+                    },
                 )
                 .child(
                     Scrollbar::vertical(&self.library_scroll)
@@ -3268,6 +3424,12 @@ impl Render for Studio {
                     if pl.outputs == 1 { "" } else { "s" },
                     if pl.paused { "paused" } else { "playing" }
                 );
+                // WE-style persistent status: name the blocker when the
+                // engine is holding the wallpaper (fullscreen/covered/app
+                // rule/locked) instead of a bare "paused".
+                if pl.paused && !pl.blocker_text.is_empty() {
+                    d = format!("{} · {}", pl.blocker_text, d);
+                }
                 if let Some(n) = &self.note {
                     d.push_str(&format!(" · {n}"));
                 }
@@ -3432,14 +3594,41 @@ impl Render for Studio {
                     h_flex()
                         .w_full()
                         .items_center()
-                        .gap_2()
-                        // the page title sits past the sidebar column, as in LiteWallpaper
+                        .gap_1()
+                        // Wallpaper Engine's top tab bar (mirrored by frame-rust):
+                        // Installed | Playlists | Preferences, then our extra
+                        // Performance / Widgets. The sidebar nav rows stay as a
+                        // mirror — both call goto_page.
                         .child(div().w(px(sc.sidebar.w)).flex_none())
-                        .child(div().text_sm().child(if self.page == layout::PAGE_PREFERENCES {
-                            "Preferences"
-                        } else {
-                            "Wallpaper"
-                        }))
+                        .children(
+                            [
+                                ("Installed", layout::PAGE_WALLPAPER),
+                                ("Playlists", layout::PAGE_PLAYLISTS),
+                                ("Preferences", layout::PAGE_PREFERENCES),
+                                ("Performance", layout::PAGE_DESKTOP),
+                                ("Widgets", layout::PAGE_WIDGETS),
+                            ]
+                            .into_iter()
+                            .map(|(label, page_id)| {
+                                let on = self.page == page_id;
+                                div()
+                                    .id(("top-tab", page_id as u32))
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_t(px(6.))
+                                    .border_b_1()
+                                    .border_color(if on { accent } else { border })
+                                    .text_sm()
+                                    .text_color(if on { fg } else { muted })
+                                    .hover(|s| s.bg(hover))
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.goto_page(page_id, cx);
+                                    }))
+                                    .into_any_element()
+                            })
+                            .collect::<Vec<_>>(),
+                        )
                         .child(div().flex_1())
                         .child(div().text_xs().text_color(muted).child(state_short)),
                 ),
@@ -3603,6 +3792,26 @@ fn init_log() {
 
 fn main() {
     init_log();
+    // frame-rust single-instance discipline: a second launch signals this
+    // process's activation event and exits; the watcher thread in the
+    // window view brings the window forward. `RW_STUDIO_ALLOW_MULTI`
+    // opts out (dev/verification runs).
+    let single_instance = if std::env::var_os("RW_STUDIO_ALLOW_MULTI").is_some() {
+        None
+    } else {
+        match instance::SingleInstanceGuard::acquire() {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => return,
+            Err(_) => None,
+        }
+    };
+    // The guard must outlive the GPUI run; the constructor's watcher
+    // thread reads the raw event handle out of this slot.
+    if let Some(guard) = single_instance {
+        let _ = SINGLE_INSTANCE.set(guard);
+    }
+    // frame-rust log discipline: cap studio.log at 2 MiB (rotated once here).
+    updater::rotate_studio_log(2 * 1024 * 1024);
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {

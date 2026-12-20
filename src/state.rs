@@ -341,6 +341,10 @@ pub struct Settings {
     /// Audio: master mute + volume (0..=100)
     #[serde(default = "yes")]
     pub audio_muted: bool,
+    /// Library presentation (WE-shaped studio): `false` = list rows
+    /// (LiteWallpaper default), `true` = 2-column thumbnail grid.
+    #[serde(default)]
+    pub library_grid: bool,
     #[serde(default = "volume_default")]
     pub audio_volume: i32,
 }
@@ -438,6 +442,7 @@ impl Default for Settings {
             show_hud: true,
             monitor_assignments: Default::default(),
             audio_muted: true,
+            library_grid: false,
             audio_volume: 50,
         }
     }
