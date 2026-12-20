@@ -2795,6 +2795,74 @@ impl Render for Studio {
             })
             .collect();
 
+        let library_pane =
+            // library list: flex_1 so it grows with the window; the
+            // scroll contract (scrollbar as overlay sibling) is kept.
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    if self.settings.library_grid {
+                        div()
+                            .id("library-list")
+                            .relative()
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.library_scroll)
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(
+                                rows.into_iter()
+                                    .map(|r| div().w(px(168.)).flex_none().child(r).into_any_element())
+                                    .collect::<Vec<_>>(),
+                            )
+                            .into_any_element()
+                    } else {
+                        v_flex()
+                            .id("library-list")
+                            .relative()
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.library_scroll)
+                            .gap_1()
+                            .children(rows)
+                            .when(capsule_running, |d| {
+                                d.child(
+                                    canvas(|_, window, _| {
+                                        window.request_animation_frame();
+                                    }, |_, _, _, _| {})
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
+                            })
+                            .when_some(capsule_top, |d, top| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(2.))
+                                        .right(px(2.))
+                                        .top(px(top))
+                                        .h(px(layout::LIBRARY_ROW_HEIGHT))
+                                        .rounded(px(6.))
+                                        .bg(sel)
+                                        .into_any_element(),
+                                )
+                            })
+                            .into_any_element()
+                    },
+                )
+                .child(
+                    Scrollbar::vertical(&self.library_scroll)
+                        .id("library-scrollbar")
+                        .mode(ScrollbarMode::Scrolling),
+                )
+            .into_any_element();
+
         // ---------- sidebar (flow) ----------
         let sort_label = ["Manual", "Name", "Size"][self.sort_mode.clamp(0, 2) as usize];
         let sidebar = v_flex()
@@ -2968,74 +3036,6 @@ impl Render for Studio {
                     ),
             )
             .child(
-                // library list: flex_1 so it grows with the window; the
-                // scroll contract (scrollbar as overlay sibling) is kept.
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .mt_1()
-                    .child(
-                        if self.settings.library_grid {
-                            div()
-                                .id("library-list")
-                                .relative()
-                                .size_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.library_scroll)
-                                .flex()
-                                .flex_row()
-                                .flex_wrap()
-                                .gap_2()
-                                .children(
-                                    rows.into_iter()
-                                        .map(|r| div().w(px(118.)).flex_none().child(r).into_any_element())
-                                        .collect::<Vec<_>>(),
-                                )
-                                .into_any_element()
-                        } else {
-                            v_flex()
-                                .id("library-list")
-                                .relative()
-                                .size_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.library_scroll)
-                                .gap_1()
-                                .children(rows)
-                                .when(capsule_running, |d| {
-                                    d.child(
-                                        canvas(|_, window, _| {
-                                            window.request_animation_frame();
-                                        }, |_, _, _, _| {})
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .size_full(),
-                                    )
-                                })
-                                .when_some(capsule_top, |d, top| {
-                                    d.child(
-                                        div()
-                                            .absolute()
-                                            .left(px(2.))
-                                            .right(px(2.))
-                                            .top(px(top))
-                                            .h(px(layout::LIBRARY_ROW_HEIGHT))
-                                            .rounded(px(6.))
-                                            .bg(sel)
-                                            .into_any_element(),
-                                    )
-                                })
-                                .into_any_element()
-                        },
-                    )
-                    .child(
-                        Scrollbar::vertical(&self.library_scroll)
-                            .id("library-scrollbar")
-                            .mode(ScrollbarMode::Scrolling),
-                    ),
-            )
-            .child(
                 // utility row (Segoe Fluent glyphs: refresh, open folder,
                 // prev/next, clear) — labels keep the row honest.
                 h_flex()
@@ -3094,11 +3094,11 @@ impl Render for Studio {
                         .collect::<Vec<_>>(),
                     ),
             )
+            .child(div().flex_1().min_h_0())
             .child(
                 div()
                     .flex_none()
                     .h(px(38.))
-                    .mt_2()
                     .child(
                         Button::new("add-wallpaper")
                             .label("+ Add wallpaper")
@@ -3123,63 +3123,14 @@ impl Render for Studio {
             let body = self.render_widgets(&sc, cx);
             self.page_transition(body)
         } else {
-            // Wallpaper page: preview + info strip, then the inspector card.
-            let mut preview = div()
-                .flex_1()
-                .min_h_0()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(border)
-                .overflow_hidden()
-                .bg(hover);
-            match sel_poster.as_ref() {
-                Some(poster) if poster.exists() => {
-                    preview = preview.child(
-                        img(poster.clone())
-                            .w_full()
-                            .h_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                }
-                _ => {
-                    preview = preview
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(div().text_sm().text_color(muted).child("No wallpaper selected"))
-                }
-            }
-            let info = div()
-                .flex_none()
-                .h(px(72.))
-                .mt_2()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(border)
-                .bg(p.content_bg)
-                .px_4()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap_1()
-                .child(div().text_sm().truncate().child(if sel_name.is_empty() {
-                    "No wallpaper selected".to_string()
-                } else {
-                    sel_name.clone()
-                }))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!("{sel_ext} · {sel_size:.1} MB")),
-                );
-            let center_col = v_flex()
+            // Wallpaper page (WE shape): the center is the library grid;
+            // the inspector carries the selected poster + properties.
+            let center_col = div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .min_h_0()
-                .child(preview)
-                .child(info);
+                .child(library_pane);
 
             // Inspector: one self-contained card (fixed tabs, scrolling
             // card body). Fluent SettingsCards inside (inspector.rs).
@@ -3257,6 +3208,52 @@ impl Render for Studio {
                         ))
                         .into_any_element(),
                 );
+            // Selected poster + identity header (WE inspector top):
+            // what you picked, before its properties.
+            let mut insp_poster = div()
+                .flex_none()
+                .h(px(168.))
+                .m_2()
+                .mb_0()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .overflow_hidden()
+                .bg(hover);
+            match sel_poster.as_ref() {
+                Some(poster) if poster.exists() => {
+                    insp_poster = insp_poster.child(
+                        img(poster.clone())
+                            .w_full()
+                            .h_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                }
+                _ => {
+                    insp_poster = insp_poster
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().text_sm().text_color(muted).child("No poster"))
+                }
+            }
+            let insp_head = v_flex()
+                .flex_none()
+                .px_3()
+                .pt_2()
+                .gap_0p5()
+                .child(div().text_sm().truncate().child(if sel_name.is_empty() {
+                    "No wallpaper selected".to_string()
+                } else {
+                    sel_name.clone()
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("{sel_ext} · {sel_size:.1} MB")),
+                );
+
             let inspector = v_flex()
                 .w(px(sc.right.w))
                 .flex_none()
@@ -3268,6 +3265,8 @@ impl Render for Studio {
                 .border_color(border)
                 .bg(p.content_bg)
                 .overflow_hidden()
+                .child(insp_poster)
+                .child(insp_head)
                 .child(tabs)
                 .child(body);
 
@@ -3288,12 +3287,18 @@ impl Render for Studio {
         };
         let detail = match &self.playing {
             Some(pl) if pl.active() => {
-                let mut d = format!(
-                    "{} display{} · {}",
-                    pl.outputs,
-                    if pl.outputs == 1 { "" } else { "s" },
-                    if pl.paused { "paused" } else { "playing" }
-                );
+                let mut d = if pl.outputs > 0 {
+                    format!(
+                        "{} display{} · {}",
+                        pl.outputs,
+                        if pl.outputs == 1 { "" } else { "s" },
+                        if pl.paused { "paused" } else { "playing" }
+                    )
+                } else if pl.paused {
+                    "paused".to_string()
+                } else {
+                    "playing".to_string()
+                };
                 // WE-style persistent status: name the blocker when the
                 // engine is holding the wallpaper (fullscreen/covered/app
                 // rule/locked) instead of a bare "paused".
