@@ -11,6 +11,7 @@
 mod decoder;
 mod fit;
 mod host;
+mod pause;
 mod render;
 mod state;
 
@@ -65,6 +66,7 @@ fn help() {
          \n\
          USAGE:\n\
          \x20 rustywallpaper-engine --apply <video> [--fit fill|fit|stretch|center] [--run-for <secs>]\n\
+         \x20        [--max-fps <n>] [--pause-apps a.exe,b.exe] [--no-pause-fullscreen]\n\
          \x20 rustywallpaper-engine --status\n\
          \x20 rustywallpaper-engine --stop\n",
         env!("CARGO_PKG_VERSION")
@@ -253,6 +255,9 @@ fn apply(args: &[String]) -> i32 {
     let mut path: Option<PathBuf> = None;
     let mut fit = Fit::Fill;
     let mut run_for: Option<u64> = None;
+    let mut max_fps: Option<u32> = None;
+    let mut pause_apps: Vec<String> = Vec::new();
+    let mut pause_fullscreen = true;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -274,6 +279,29 @@ fn apply(args: &[String]) -> i32 {
                     return 2;
                 }
             }
+            "--max-fps" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u32>().ok()) {
+                    Some(n) if n > 0 => max_fps = Some(n),
+                    _ => {
+                        eprintln!("--max-fps takes a positive number");
+                        return 2;
+                    }
+                }
+            }
+            "--pause-apps" => {
+                i += 1;
+                pause_apps = args
+                    .get(i)
+                    .map(|list| {
+                        list.split(',')
+                            .map(|a| a.trim().to_ascii_lowercase())
+                            .filter(|a| !a.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+            "--no-pause-fullscreen" => pause_fullscreen = false,
             other => path = Some(PathBuf::from(other)),
         }
         i += 1;
@@ -367,6 +395,15 @@ fn apply(args: &[String]) -> i32 {
         let mut frames = 0u64;
         let mut presents = 0u64;
         let mut msg = MSG::default();
+        // --max-fps: present at most this often, dropping the frames in between. The next
+        // present is scheduled from the frame actually presented, with a millisecond of
+        // slack for timestamps that land a hair short of the interval (66,666,600 ns for a
+        // 30 fps clip against 1/15 s = 66,666,666 ns).
+        let min_interval = max_fps.map(|n| Duration::from_secs_f64(1.0 / n as f64));
+        let mut next_present: Option<Instant> = None;
+        // the pause rules, asked four times a second
+        let mut last_check = started.checked_sub(Duration::from_secs(1)).unwrap_or(started);
+        let mut paused_since: Option<Instant> = None;
         'run: loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = DispatchMessageW(&msg);
@@ -379,6 +416,33 @@ fn apply(args: &[String]) -> i32 {
                     break;
                 }
             }
+            if last_check.elapsed() >= Duration::from_millis(250) {
+                last_check = Instant::now();
+                let now = pause::reason(&pause_apps, pause_fullscreen);
+                match (&paused_since, now) {
+                    (None, Some(why)) => {
+                        paused_since = Some(Instant::now());
+                        if debug {
+                            eprintln!("paused: {}", why.label());
+                        }
+                    }
+                    (Some(since), None) => {
+                        // the video's clock resumes where it stopped
+                        let held = since.elapsed();
+                        loop_start += held;
+                        paused_since = None;
+                        if debug {
+                            eprintln!("resumed after {:.2}s", held.as_secs_f64());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if paused_since.is_some() {
+                // hold the frame: no decode, no present, until the app is gone
+                std::thread::sleep(Duration::from_millis(80));
+                continue;
+            }
             match video.next_frame() {
                 Ok(Frame::Looped) => {
                     loop_start = Instant::now();
@@ -389,6 +453,11 @@ fn apply(args: &[String]) -> i32 {
                     let base = *base_pts.get_or_insert(pts);
                     let offset = (pts - base).max(0) as u64;
                     let target = loop_start + Duration::from_nanos(offset.saturating_mul(100));
+                    if let Some(sched) = next_present {
+                        if target + Duration::from_millis(1) < sched {
+                            continue;
+                        }
+                    }
                     frames += 1;
                     if debug && frames % 30 == 1 {
                         eprintln!(
@@ -413,6 +482,7 @@ fn apply(args: &[String]) -> i32 {
                         break;
                     }
                     presents += 1;
+                    next_present = min_interval.map(|min| target + min);
                 }
                 Err(e) => {
                     eprintln!("video: {e}");

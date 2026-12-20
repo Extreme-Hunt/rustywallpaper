@@ -81,3 +81,12 @@ D:/rw-target/release/rustywallpaper-engine.exe --stop
 ```
 
 No audio, no internet, no admin rights. `--run-for <secs>` exits by itself (for tests).
+
+Behaviour options, as LiteWallpaper's behaviour settings have them:
+
+- `--max-fps <n>` — present at most n frames a second, dropping the frames in between
+  (30 fps clip, 15 → 76 presents in 5.02 s).
+- `--pause-apps code.exe,devenv.exe` — hold the frame while one of those processes is in front
+  and carry on where it stopped when it leaves (`RW_DEBUG=1` prints `paused: app …` / `resumed after …`).
+- `--no-pause-fullscreen` — by default a borderless window covering a monitor (no title bar, the
+  whole monitor rect) pauses the wallpaper; this turns that rule off.
