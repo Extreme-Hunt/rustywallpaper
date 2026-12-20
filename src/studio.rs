@@ -17,6 +17,7 @@ mod media_jobs;
 mod palette;
 #[allow(dead_code)]
 mod state;
+mod tray;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -196,6 +197,8 @@ fn poster_for(video: &Path) -> Result<String, String> {
 struct Studio {
     look: Look,
     settings: Settings,
+    /// set by the tray's Quit: the window close is then allowed to go through
+    quitting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// focus for the wallpaper selector's key handling
     focus: FocusHandle,
     /// the selector overlay is up (hotkey or picker)
@@ -231,17 +234,55 @@ impl Studio {
         })
         .detach();
 
-        // the selector's global hotkey (Ctrl+Alt+W): a small poll on the background timer
+        // Closing the window only hides it: the studio keeps running in the tray so the
+        // hotkey and the wallpaper go on. The tray's Quit is the one real close.
+        let quitting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let q = quitting.clone();
+            window.on_window_should_close(cx, move |window, _| {
+                if q.load(std::sync::atomic::Ordering::Relaxed) {
+                    return true;
+                }
+                let hwnd = hwnd_of(window);
+                if hwnd != 0 {
+                    unsafe {
+                        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+                        let _ = ShowWindow(
+                            windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void),
+                            SW_HIDE,
+                        );
+                    }
+                }
+                false
+            });
+        }
+        tray::start();
+
+        // the selector's global hotkey (Ctrl+Alt+W) and the tray icon: a small poll on the
+        // background timer
         hotkey::start();
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(50)).await;
-            if !hotkey::take() {
-                continue;
-            }
-            if this
-                .update_in(cx, |this, window, cx| this.open_selector(window, cx))
-                .is_err()
+            if hotkey::take()
+                && this
+                    .update_in(cx, |this, window, cx| this.open_selector(window, cx))
+                    .is_err()
             {
+                break;
+            }
+            let mut gone = false;
+            for action in tray::take() {
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        this.tray_action(action, window, cx);
+                    })
+                    .is_err()
+                {
+                    gone = true;
+                    break;
+                }
+            }
+            if gone {
                 break;
             }
         })
@@ -252,6 +293,7 @@ impl Studio {
         Studio {
             look,
             settings: load_settings(),
+            quitting,
             focus: cx.focus_handle(),
             selector: false,
             cursor: 0,
@@ -331,6 +373,24 @@ impl Studio {
         cx.notify();
     }
 
+    fn tray_action(&mut self, action: tray::Action, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            tray::Action::Selector => self.open_selector(window, cx),
+            tray::Action::Studio => {
+                self.selector = false;
+                show_window(window);
+                cx.notify();
+            }
+            tray::Action::Stop => self.stop(cx),
+            tray::Action::Quit => {
+                self.quitting
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                tray::shutdown();
+                cx.quit();
+            }
+        }
+    }
+
     /// The wallpaper selector: the picker overlay comes up over the studio, the window is
     /// brought to the front and owns the keyboard. Arrow keys/tab-less grid navigation,
     /// Enter applies the highlighted tile, Esc dismisses.
@@ -361,7 +421,7 @@ impl Studio {
             })
             .detach();
         }
-        window.activate_window();
+        show_window(window);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -940,6 +1000,21 @@ fn glass_washes(dark: bool, surface: u8) -> (f32, f32) {
         let t = (v - 50.0) / 50.0;
         (lerp(w50, w100, t), lerp(c50, c100, t))
     }
+}
+
+/// Brings the studio window back from the tray (or the taskbar) and to the front.
+fn show_window(window: &Window) {
+    let hwnd = hwnd_of(window);
+    if hwnd != 0 {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
+            let _ = ShowWindow(
+                windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void),
+                SW_SHOW,
+            );
+        }
+    }
+    window.activate_window();
 }
 
 /// The window's HWND (0 without one), for HyperGlass.
