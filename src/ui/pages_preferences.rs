@@ -397,76 +397,7 @@ impl Studio {
             h_flex().w_full().gap_1().children(row).into_any_element()
         };
 
-        let pf_on = self.settings.pause_fullscreen;
-        let fullscreen_card = Self::card(
-            &p,
-            Some(IC[23]),
-            "Pause on fullscreen",
-            if pf_on {
-                "Hold the video while a fullscreen app covers a display. Release drops it to the poster instead of holding the frame."
-            } else {
-                "A fullscreen app can cover a display without pausing the wallpaper."
-            },
-            h_flex()
-                .gap_1()
-                .items_center()
-                .child(Self::pref_button(
-                    &p,
-                    "pref-fullscreen-release",
-                    "Release".into(),
-                    self.settings.fullscreen_mode == "release" && pf_on,
-                    cx,
-                    |this, cx| {
-                        this.settings.fullscreen_mode = if this.settings.fullscreen_mode == "release" {
-                            "pause".into()
-                        } else {
-                            "release".into()
-                        };
-                        this.settings.pause_fullscreen = true;
-                        save_settings(&this.settings);
-                        cx.notify();
-                    },
-                ))
-                .child(self.switch_control(&p, "pref-pause-fullscreen", pf_on, cx, |this, cx| {
-                    this.settings.pause_fullscreen = !this.settings.pause_fullscreen;
-                    save_settings(&this.settings);
-                    cx.notify();
-                }))
-                .into_any_element(),
-        );
 
-        let focus_row = Self::pref_segment(
-            &p,
-            "pref-focus",
-            &[("keep", "Keep"), ("pause", "Pause")],
-            &self.settings.focus_mode,
-            cx,
-            |this, v| this.settings.focus_mode = v.to_string(),
-        );
-        let covered_row = Self::pref_segment(
-            &p,
-            "pref-covered",
-            &[("keep", "Keep"), ("pause", "Pause")],
-            &self.settings.covered_mode,
-            cx,
-            |this, v| this.settings.covered_mode = v.to_string(),
-        );
-        let power_row = Self::pref_segment(
-            &p,
-            "pref-power",
-            &[("normal", "Normal"), ("reduce", "Reduce"), ("pause", "Pause")],
-            &self.settings.power_mode,
-            cx,
-            |this, v| this.settings.power_mode = v.to_string(),
-        );
-        let adaptive_row = Self::pref_segment(
-            &p,
-            "pref-adaptive",
-            &[("auto", "Auto"), ("quality", "Quality"), ("eco", "Eco")],
-            &self.settings.adaptive_mode,
-            cx,
-            |this, v| this.settings.adaptive_mode = v.to_string(),
-        );
 
         let audio_card_body = {
             let volume_row = h_flex()
@@ -854,61 +785,6 @@ impl Studio {
             ],
         );
 
-        // ---- quality preset cards (Behavior) -------------------------
-        let quality_body = {
-            let cur = self.settings.quality_preset.clone();
-            let mut cards: Vec<AnyElement> = Vec::new();
-            for preset in crate::state::QUALITY_PRESETS {
-                let on = cur == preset.name;
-                let name = preset.name.to_string();
-                cards.push(
-                    div()
-                        .id(format!("pref-quality-{name}"))
-                        .flex_1()
-                        .min_w_0()
-                        .p(px(10.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(if on { p.accent } else { p.divider })
-                        .bg(if on { p.selection } else { p.tile_bg })
-                        .cursor_pointer()
-                        .hover(|st| st.bg(p.tile_hover))
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(p.text)
-                                        .child(preset.label.to_string()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.text_secondary)
-                                        .child(preset.blurb.to_string()),
-                                ),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.apply_quality_preset(&name, cx);
-                        }))
-                        .into_any_element(),
-                );
-            }
-            v_flex()
-                .w_full()
-                .gap_1()
-                .child(h_flex().w_full().gap_1().children(cards).into_any_element())
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(p.text_secondary)
-                        .child("Applies the FPS cap and picture sliders; press Apply in the footer to send them to the engine."),
-                )
-                .into_any_element()
-        };
-
         // ---- accent (Behavior > Appearance) --------------------------
         let accent_body = {
             let cur = self.accent_base();
@@ -1129,14 +1005,17 @@ impl Studio {
                     "System follows Windows' Animation effects.",
                     anim_body,
                 ));
+                body.push(Self::section(&p, "Playback"));
                 body.push(Self::card(
                     &p,
                     Some(IC[0]),
-                    "Quality preset",
-                    "FPS cap and picture sliders in one pick. Apply sends them to the engine.",
-                    quality_body,
+                    "Frame rate, size and memory",
+                    "Quality preset, frame-rate caps, render size, waiting frames and when to pause live on Performance, with the live numbers.",
+                    Self::card_button(&p, "pref-go-performance", "Open Performance".into(), cx, |this, cx| {
+                        this.page = crate::layout::PAGE_PERFORMANCE;
+                        cx.notify();
+                    }),
                 ));
-                body.push(Self::section(&p, "Playback & quality"));
                 body.push(Self::card(
                     &p,
                     Some(IC[5]),
@@ -1146,35 +1025,6 @@ impl Studio {
                         transition_row,
                         transition_time_row,
                     ]).into_any_element(),
-                ));
-                body.push(fullscreen_card);
-                body.push(Self::card(
-                    &p,
-                    Some(IC[7]),
-                    "When the window loses focus",
-                    "Keep playing, or pause while another app is in front.",
-                    focus_row,
-                ));
-                body.push(Self::card(
-                    &p,
-                    Some(IC[8]),
-                    "When covered by windows",
-                    "Pause when every display is covered, or keep the frame.",
-                    covered_row,
-                ));
-                body.push(Self::card(
-                    &p,
-                    Some(IC[9]),
-                    "Power",
-                    "On battery and energy saver, reduce or pause.",
-                    power_row,
-                ));
-                body.push(Self::card(
-                    &p,
-                    Some(IC[10]),
-                    "Adaptive governor",
-                    "Quality pins full resolution and the source frame rate.",
-                    adaptive_row,
                 ));
                 body.push(audio_card);
                 body.push(Self::section(&p, "Show on desktop"));

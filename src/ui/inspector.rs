@@ -281,55 +281,6 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
                 )
                 .into_any_element(),
         ));
-        // ---- Performance ----
-        out.push(Self::settings_section(p, "Performance"));
-        let fps_on = self.settings.max_fps;
-        out.push(Self::settings_card(
-            p,
-            "Frame rate cap",
-            "Limits how often frames are drawn. Native uses the display's refresh rate.",
-            h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children([
-                Self::segment(p, ("fps", 0usize), "Native", fps_on.is_none(), cx, |this, cx| {
-                    this.settings.max_fps = None;
-                    cx.notify();
-                }),
-                Self::segment(p, ("fps", 1usize), "30", fps_on == Some(30), cx, |this, cx| {
-                    this.settings.max_fps = Some(30);
-                    cx.notify();
-                }),
-                Self::segment(p, ("fps", 2usize), "60", fps_on == Some(60), cx, |this, cx| {
-                    this.settings.max_fps = Some(60);
-                    cx.notify();
-                }),
-                Self::segment(p, ("fps", 3usize), "120", fps_on == Some(120), cx, |this, cx| {
-                    this.settings.max_fps = Some(120);
-                    cx.notify();
-                }),
-            ]).into_any_element(),
-        ));
-        out.push(Self::settings_card(
-            p,
-            "Crossfade",
-            "Blend the wallpaper into the next one, over this long.",
-            h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children([
-                Self::segment(p, ("xf", 0usize), "Off", self.settings.transition_ms == 0, cx, |this, cx| {
-                    this.settings.transition_ms = 0;
-                    cx.notify();
-                }),
-                Self::segment(p, ("xf", 1usize), "0.3s", self.settings.transition_ms == 300, cx, |this, cx| {
-                    this.settings.transition_ms = 300;
-                    cx.notify();
-                }),
-                Self::segment(p, ("xf", 2usize), "0.5s", self.settings.transition_ms == 500, cx, |this, cx| {
-                    this.settings.transition_ms = 500;
-                    cx.notify();
-                }),
-                Self::segment(p, ("xf", 3usize), "1s", self.settings.transition_ms == 1000, cx, |this, cx| {
-                    this.settings.transition_ms = 1000;
-                    cx.notify();
-                }),
-            ]).into_any_element(),
-        ));
     } else {
         // ---- Adjust ----
         out.push(Self::settings_section(p, "Color"));

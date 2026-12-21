@@ -233,6 +233,9 @@ pub(crate) struct Studio {
     /// compute; the poll samples, the page just draws the last N bars.
     perf_hist: std::collections::VecDeque<(f32, f32)>,
     perf_last_fps: f32,
+    /// Performance: raw stat groups collapsed behind the details
+    /// toggle (normal users get the health card; detail-seekers open it).
+    perf_details_open: bool,
     /// Inspector: scroll offset state for Playback/Adjust (content is taller than the panel)
     inspector_scroll: ScrollHandle,
     /// Library list + selector grid scroll state (same contract as the inspector:
@@ -1318,6 +1321,7 @@ impl Studio {
             perf_prev_at: std::time::Instant::now(),
             perf_hist: std::collections::VecDeque::new(),
             perf_last_fps: 0.0,
+            perf_details_open: false,
             inspector_scroll: ScrollHandle::new(),
             library_scroll: ScrollHandle::new(),
             selector_scroll: ScrollHandle::new(),

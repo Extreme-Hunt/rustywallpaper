@@ -282,7 +282,7 @@ impl Studio {
             };
 
         let mut live_rows: Vec<AnyElement> = vec![
-            Self::perf_row(&p, "Engine state", state_txt),
+            Self::perf_row(&p, "Engine state", state_txt.clone()),
             Self::perf_row(&p, "Decoders", dec_txt),
             Self::perf_row(&p, "Presents", fps_txt),
             Self::perf_row(&p, "Engine memory (private)", mem_txt),
@@ -301,7 +301,7 @@ impl Studio {
                     .bg(p.selection)
                     .text_xs()
                     .text_color(p.danger)
-                    .child(err_txt)
+                    .child(err_txt.clone())
                     .into_any_element(),
             );
         }
@@ -421,6 +421,24 @@ impl Studio {
                 cx,
                 |this, v| {
                     this.settings.battery_fps_cap = v.parse().unwrap_or(0);
+                    this.widget_send_pending = true;
+                },
+            ),
+        ));
+        let adp_cur = self.settings.adaptive_mode.clone();
+        body = body.child(Self::card(
+            &p,
+            Some('\u{E950}'),
+            "Quality governor",
+            "Auto lowers size and frame rate only under load. Quality pins full size; Eco favours battery.",
+            Self::pref_segment(
+                &p,
+                "perf-adaptive",
+                &[("auto", "Auto"), ("quality", "Quality"), ("eco", "Eco")],
+                &adp_cur,
+                cx,
+                |this, v| {
+                    this.settings.adaptive_mode = v.to_string();
                     this.widget_send_pending = true;
                 },
             ),
@@ -571,6 +589,48 @@ impl Studio {
                 }),
             ));
 
+        // ---- Plain-words health (condensed summary) ---------------
+        // One card a normal user can read: is it playing, how smooth,
+        // how heavy, are the screens up. Every number here also lives
+        // in the technical details below; this card just translates.
+        {
+            let playing = self.playing.as_ref();
+            let state_word = if err_txt.is_empty() {
+                if state_txt == "video" || state_txt == "playing" { "Playing" }
+                else if state_txt == "not running" { "Stopped" }
+                else { "Running" }
+            } else { "Attention needed" };
+            let fps_now = self.perf_last_fps;
+            let smooth_word = if fps_now >= 55.0 { "buttery" }
+                else if fps_now >= 28.0 { "smooth" }
+                else if fps_now > 0.0 { "choppy — raise the cap or waiting frames" }
+                else { "—" };
+            let mem_mb: f64 = playing.map(|n| n.private_mb).unwrap_or(0.0);
+            let mem_word = if mem_mb > 900.0 { "heavy — try Battery Saver" }
+                else if mem_mb > 450.0 { "healthy" }
+                else if mem_mb > 0.0 { "light" } else { "—" };
+            let disp_word = playing
+                .map(|n| if n.monitors.is_empty() { "no screens".to_string() }
+                    else { format!("{} screen{}", n.monitors.len(), if n.monitors.len()==1 {""} else {"s"}) })
+                .unwrap_or_else(|| "—".into());
+            let rows = vec![
+                Self::perf_row(&p, "Wallpaper", state_word.to_string()),
+                Self::perf_row(&p, "Motion", format!("{fps_now:.0} fps · {smooth_word}")),
+                Self::perf_row(&p, "Memory", format!("{mem_mb:.0} MB · {mem_word}")),
+                Self::perf_row(&p, "Screens", disp_word),
+            ];
+            body = body.child(Self::perf_group(&p, "At a glance", "The short version — full numbers below if you want them.", rows));
+        }
+
+        // ---- Technical details (raw groups, collapsed) --------------
+        let details_btn = Self::card_button(&p, "perf-details-toggle",
+            if self.perf_details_open { "Hide technical details".into() } else { "Show technical details".into() }, cx, |this, cx| {
+                this.perf_details_open = !this.perf_details_open;
+                cx.notify();
+            });
+        body = body.child(Self::perf_group(&p, "Technical details", "Counters, handles and governor internals.", vec![details_btn]));
+
+        if self.perf_details_open {
         body = body
             .child(Self::perf_group(&p, "Live stats", "Engine state, decoders and presents right now.", live_rows));
 
@@ -739,6 +799,7 @@ impl Studio {
         }
         body = body
             .child(Self::perf_group(&p, "Displays", "One row per engine output.", display_rows));
+        } // perf_details_open
 
         // Start-with-Windows: engine startup task, toggled off the
         // background executor (Preferences' pattern). State word from
