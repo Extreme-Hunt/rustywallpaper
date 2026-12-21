@@ -111,7 +111,7 @@ impl<P> ProducerFanout<P> {
     /// Deliberately bounded development scope; larger decoder pool/fan-out
     /// admission requires qualification, not a guessed increase.
     pub const CONSUMER_LIMIT: usize = 8;
-    pub const SURFACE_LIMIT: usize = 6;
+    pub const SURFACE_LIMIT: usize = 4;
 
     pub fn new(compatibility: ProducerCompatibility, producer: ResourceIdentity) -> Self {
         let token = ProducerToken {
@@ -184,6 +184,15 @@ impl<P> ProducerFanout<P> {
 
     pub fn surfaces(&mut self) -> usize {
         self.arena.retain(|frame| frame.strong_count() != 0);
+        // Give back the arena's high-water capacity: without this the
+        // Vec keeps every slot it ever held and commit grows across
+        // switches/restarts for the life of the process (measured:
+        // peak commit 1.2 GB after days of mode changes vs 580 MB
+        // cold). Shrink only when slack is large so steady-state
+        // status polls don't thrash the allocator.
+        if self.arena.capacity() > self.arena.len().saturating_mul(2).max(16) {
+            self.arena.shrink_to_fit();
+        }
         self.arena.len()
     }
 

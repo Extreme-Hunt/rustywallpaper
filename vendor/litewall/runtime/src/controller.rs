@@ -216,6 +216,10 @@ pub(crate) struct Controller {
     pub(crate) memory_low_active: bool,
     pub(crate) kernel_memory_low: bool,
     pub(crate) soft_memory_recheck_at: Option<Instant>,
+    /// Last periodic idle trim (media pools + working set), so a
+    /// long-running engine doesn't hold its warm-up footprint
+    /// forever. Trimming is cheap and only touches cold pages.
+    pub(crate) last_idle_trim_at: Option<Instant>,
     pub(crate) last_memory_pressure: litewall_win::session::MemoryPressure,
     pub(crate) memory_query_ok: bool,
     pub(crate) memory_transitions: u64,
@@ -365,6 +369,7 @@ impl Controller {
             memory_low_active: false,
             kernel_memory_low: false,
             soft_memory_recheck_at: None,
+            last_idle_trim_at: None,
             last_memory_pressure: litewall_win::session::MemoryPressure::default(),
             memory_query_ok: false,
             memory_transitions: 0,
@@ -2461,6 +2466,20 @@ impl Controller {
         if changed {
             self.memory_transitions += 1;
             self.gate_dirty = true;
+        }
+        // Periodic idle trim: a long-running engine otherwise holds
+        // its warm-up footprint (decoder pools, arena capacity)
+        // forever. Media trim + working-set trim only touch cold
+        // pages; gate on 60s so a busy tick never double-trims.
+        let trim_due = self
+            .last_idle_trim_at
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(60));
+        if trim_due && self.config.active && !self.memory_low_active {
+            self.last_idle_trim_at = Some(Instant::now());
+            if let Some(media) = &self.media {
+                media.trim_memory();
+            }
+            litewall_win::process::trim_working_set();
         }
     }
 
