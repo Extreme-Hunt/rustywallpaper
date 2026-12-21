@@ -92,6 +92,74 @@ fn scan_library_inner(sync: bool) -> Vec<PathBuf> {
     videos
 }
 
+/// The lighter re-encode of `video` (Muivly's "Lighten" shape):
+/// `library/light/<stem>.mp4`. The original is never modified or
+/// deleted — the light copy is a separate file the studio may play
+/// instead when `use_light_copies` is on. Missing = no light copy.
+pub fn light_path_for(video: &Path) -> PathBuf {
+    let stem = video
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "wallpaper".into());
+    library_dir().join("light").join(format!("{stem}.mp4"))
+}
+
+pub fn light_copy_exists(video: &Path) -> bool {
+    light_path_for(video).is_file()
+}
+
+/// The file the engine should actually play for `video`: the light
+/// copy when the user opted in and one exists, else the original.
+pub fn playable_path(video: &Path, use_light: bool) -> PathBuf {
+    if use_light {
+        let light = light_path_for(video);
+        if light.is_file() {
+            return light;
+        }
+    }
+    video.to_path_buf()
+}
+
+/// Encode `src` to its light copy with ffmpeg: scale to at most the
+/// largest screen width (2560 cap here; the caller passes the real
+/// max), ONE reference frame, CRF 18, audio copied. The decoder's
+/// picture buffers are refs × frame size — both belong to the file,
+/// so shrinking the file shrinks the floor no engine knob reaches.
+/// Blocking: call on the background executor only.
+pub fn make_light_copy(src: &Path, max_width: u32) -> Result<PathBuf, String> {
+    let dst = light_path_for(src);
+    std::fs::create_dir_all(dst.parent().expect("light dir")).map_err(|e| e.to_string())?;
+    let w = max_width.clamp(640, 3840);
+    let vf = format!("scale='min({w},iw)':-2");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-y", "-i",
+        ])
+        .arg(src)
+        .args([
+            "-vf", &vf,
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", "18",
+            "-refs", "1",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+        ])
+        .arg(&dst)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("ffmpeg not found ({e}) — install it or put it on PATH"))?;
+    if status.success() && dst.is_file() {
+        Ok(dst)
+    } else {
+        let _ = std::fs::remove_file(&dst);
+        Err(format!("ffmpeg failed (exit {status})"))
+    }
+}
+
 /// The poster the engine should use for `video`: the generated PNG beside the
 /// library when present, else the video path itself (always a real file).
 pub fn poster_path_for(video: &Path) -> String {
@@ -534,6 +602,13 @@ pub struct Settings {
     pub quality_preset: String,
     #[serde(default = "volume_default")]
     pub audio_volume: i32,
+    /// Lighter copies (Muivly "Lighten"): when on, a wallpaper with a
+    /// re-encoded light copy in `library/light/` plays THAT file
+    /// (screen-sized, 1 reference frame) instead of the original.
+    /// The original is never touched or deleted; off is byte-identical
+    /// to pre-feature behaviour. Studio-side only.
+    #[serde(default)]
+    pub use_light_copies: bool,
 }
 
 pub fn hundred_u16() -> u16 {
@@ -653,6 +728,7 @@ impl Default for Settings {
             filter_drawer_open: false,
             quality_preset: "high".into(),
             audio_volume: 50,
+            use_light_copies: false,
         }
     }
 }

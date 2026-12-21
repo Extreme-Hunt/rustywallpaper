@@ -2231,6 +2231,25 @@ impl Studio {
                             this.ctx_armed = None;
                             this.copy_wallpaper_path(&video, cx);
                         }
+                        "light-make" => {
+                            this.ctx_menu = None;
+                            this.ctx_armed = None;
+                            this.make_light_for(&video, cx);
+                        }
+                        "light-use" => {
+                            this.ctx_menu = None;
+                            this.ctx_armed = None;
+                            this.settings.use_light_copies = !this.settings.use_light_copies;
+                            save_settings(&this.settings);
+                            let on = this.settings.use_light_copies;
+                            this.selected = Some(idx);
+                            this.toast(
+                                if on { "Lighter copies on — this wallpaper uses its light copy" }
+                                else { "Lighter copies off — originals play" },
+                                cx,
+                            );
+                            this.apply(cx);
+                        }
                         "reset" => {
                             this.ctx_menu = None;
                             this.ctx_armed = None;
@@ -2281,6 +2300,32 @@ impl Studio {
                 cx,
             ))
             .child(row("ctx-copy", "Copy path".into(), false, "copy", cx))
+            .child(row(
+                "ctx-light-make",
+                if crate::state::light_copy_exists(&video) {
+                    "Re-make lighter copy…".into()
+                } else {
+                    "Make lighter copy…".into()
+                },
+                false,
+                "light-make",
+                cx,
+            ))
+            .child(row(
+                "ctx-light-use",
+                if crate::state::light_copy_exists(&video) {
+                    if self.settings.use_light_copies {
+                        "Use original instead".into()
+                    } else {
+                        "Use lighter copy".into()
+                    }
+                } else {
+                    "Use lighter copy (make one first)".into()
+                },
+                false,
+                "light-use",
+                cx,
+            ))
             .child(div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(p.divider))
             .child(row(
                 "ctx-reset",
@@ -2578,6 +2623,9 @@ impl Studio {
             return;
         };
         let video = self.videos[i].clone();
+        // Lighter copy when opted in: play the re-encode, keep the
+        // original file untouched on disk either way.
+        let video = crate::state::playable_path(&video, self.settings.use_light_copies);
         let path = video.to_string_lossy().into_owned();
         let settings = engine_settings(&self.settings);
         let fit = self.fit.name().to_string();
@@ -2674,6 +2722,7 @@ impl Studio {
             .and_then(|i| self.videos.get(i))
             .cloned()
             .unwrap_or_else(|| std::path::PathBuf::from(now.path.clone()));
+        let shared = crate::state::playable_path(&shared, self.settings.use_light_copies);
         if shared.as_os_str().is_empty() {
             return Vec::new();
         }
@@ -2688,6 +2737,16 @@ impl Studio {
                     .get(name)
                     .cloned()
                     .unwrap_or_else(|| shared.to_string_lossy().into_owned());
+                let raw = if self.settings.use_light_copies {
+                    crate::state::playable_path(
+                        std::path::Path::new(&raw),
+                        true,
+                    )
+                    .to_string_lossy()
+                    .into_owned()
+                } else {
+                    raw
+                };
                 // Slideshow: a "playlist:<id>" assignment rotates through
                 // that playlist at its interval (engine PlaylistCursor).
                 // The engine still wants a concrete path+poster (the
@@ -2945,6 +3004,8 @@ impl Studio {
     pub(crate) fn remove_from_library(&mut self, path: &Path, cx: &mut Context<Self>) {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(poster_path(path));
+        // The light copy belongs to this wallpaper; it goes with it.
+        let _ = std::fs::remove_file(crate::state::light_path_for(path));
         if let Some(pos) = self.favorites.iter().position(|p| p == path) {
             self.favorites.remove(pos);
             state::save_favorite_paths(&self.favorites);
@@ -2952,6 +3013,54 @@ impl Studio {
         self.refresh(cx);
         self.toast("Removed from Library", cx);
         cx.notify();
+    }
+
+    /// Encode a lighter copy of `video` (screen-sized, 1 reference
+    /// frame) beside the library in `library/light/`. The original
+    /// file is never touched. Runs on the background executor; the
+    /// toast reports the saved size ratio when it lands.
+    pub(crate) fn make_light_for(&mut self, video: &Path, cx: &mut Context<Self>) {
+        let src = video.to_path_buf();
+        let max_w = self
+            .playing
+            .as_ref()
+            .map(|n| n.monitors.iter().map(|m| m.1).max().unwrap_or(2560))
+            .unwrap_or(2560);
+        self.busy = Some("lighten");
+        self.toast("Making a lighter copy — this can take a minute…", cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let before = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+                    let made = crate::state::make_light_copy(&src, max_w);
+                    let after = made
+                        .as_ref()
+                        .ok()
+                        .and_then(|p| std::fs::metadata(p).ok())
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    (made, before, after)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    (Ok(_), before, after) if after > 0 => {
+                        let pct = if before > 0 { after * 100 / before.max(1) } else { 0 };
+                        this.toast(
+                            format!("Lighter copy saved ({pct}% of original size)"),
+                            cx,
+                        );
+                    }
+                    (Err(e), _, _) => this.toast(format!("Lighter copy failed: {e}"), cx),
+                    _ => this.toast("Lighter copy failed", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Copies the wallpaper's full path (frame-rust's "Copy ID" —
