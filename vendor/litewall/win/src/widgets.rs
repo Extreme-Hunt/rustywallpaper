@@ -1,7 +1,7 @@
 //! Desktop layered-window manager (`DesktopWidgetsController`) hosting all 31 native widgets:
 //! - Software Direct2D layered windows (`WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`)
-//! - Strict `Lock in Place` (`WS_EX_TRANSPARENT` click-through on non-interactive widgets;
-//!   interactive toggles/sliders/dock/calendar/media/spotlight work without accidental dragging)
+//! - Strict `Lock in Place` (`WS_EX_TRANSPARENT` click-through only while locked;
+//!   unlocked widgets receive mouse so they can be dragged, interactive ones included)
 //! - Smooth drag-to-move when unlocked + monitor work-area clamping + coordinate persistence
 //! - Desktop Z-order (`above Progman/SHELLDLL_DefView, below normal app windows`, visible on `Win+D`)
 //! - Adaptive per-widget refresh deadlines (`0%` CPU on silence/hidden/fullscreen/idle)
@@ -1006,6 +1006,28 @@ impl DesktopWidgetsController {
         let Some(win) = self.windows.get_mut(uid) else {
             return;
         };
+        // Unlocked: every press arms a drag first (5 px threshold in
+        // handle_mouse_move). Slider zones on interactive widgets are
+        // hit-tested on release instead, so pressing a slider track can
+        // still move the whole widget.
+        if !eff_locked {
+            let mut cur = POINT::default();
+            let mut rc = RECT::default();
+            let _ = unsafe { GetCursorPos(&mut cur) };
+            let _ = unsafe { GetWindowRect(win.hwnd, &mut rc) };
+            win.drag_start = Some(DragState {
+                start_cursor_x: cur.x,
+                start_cursor_y: cur.y,
+                start_win_x: rc.left,
+                start_win_y: rc.top,
+                dragging: false,
+            });
+            unsafe {
+                let _ = SetCapture(win.hwnd);
+            }
+            return;
+        }
+        // Locked: no drag. Slider zones still drive their value.
         let (lx, ly) = Self::client_px_to_dip(win, x_px, y_px);
         if let Some((_, hz)) = Self::hit_test(win, lx, ly) {
             if matches!(
@@ -1033,24 +1055,6 @@ impl DesktopWidgetsController {
                     }
                     _ => {}
                 }
-                return;
-            }
-        }
-
-        if !eff_locked {
-            let mut cur = POINT::default();
-            let mut rc = RECT::default();
-            let _ = unsafe { GetCursorPos(&mut cur) };
-            let _ = unsafe { GetWindowRect(win.hwnd, &mut rc) };
-            win.drag_start = Some(DragState {
-                start_cursor_x: cur.x,
-                start_cursor_y: cur.y,
-                start_win_x: rc.left,
-                start_win_y: rc.top,
-                dragging: false,
-            });
-            unsafe {
-                let _ = SetCapture(win.hwnd);
             }
         }
     }
@@ -2339,7 +2343,12 @@ unsafe extern "system" fn widget_wndproc(
             if !is_down && payload.last_move_packed.swap(packed, Ordering::AcqRel) == packed {
                 return LRESULT(0);
             }
-            if !is_down && !payload.interactive.load(Ordering::Acquire) {
+            // Unlocked widgets must see moves or drags never start; catalog
+            // interactivity gates hovers/clicks on locked widgets only.
+            if !is_down
+                && !payload.interactive.load(Ordering::Acquire)
+                && payload.locked.load(Ordering::Acquire)
+            {
                 return LRESULT(0);
             }
             let mut tme = TRACKMOUSEEVENT {
@@ -2361,7 +2370,7 @@ unsafe extern "system" fn widget_wndproc(
         }
         WM_MOUSELEAVE => {
             payload.last_move_packed.store(u64::MAX, Ordering::Release);
-            if !payload.interactive.load(Ordering::Acquire) {
+            if !payload.interactive.load(Ordering::Acquire) && payload.locked.load(Ordering::Acquire) {
                 return LRESULT(0);
             }
             push_widget_event(
