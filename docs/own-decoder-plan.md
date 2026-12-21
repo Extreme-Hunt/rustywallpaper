@@ -86,11 +86,19 @@ Already in place (verified 2026-12-21):
 
 Still open, in payoff order:
 
-1. **Pool audit on switch**: confirm an old source's reader + its pool
-   threads actually exit on wallpaper switch (thread count before/
-   after 6 switches). If pools linger, force `Flush` + reader drop is
-   already there — check `RTWorkQ` thread lifetime instead. Cheap
-   probe, do before any other MF work.
+1. **Pool audit on switch — DONE 2026-12-21 (probe, PID 30212, 12
+   switches, one long-lived engine).** Threads: 30 -> 33 -> 36 ->
+   35 -> 35 -> 33 (round 1), 37 at round-2 end. Private oscillates
+   302-520 MB by wallpaper (codec/ref differences), peak climbs
+   383 -> 589 -> 655 MB across switches. Verdict: pool threads do
+   NOT accumulate per switch (count wobbles 30-37, no staircase) —
+   but the wobble itself is the finding: MF keeps a shared pool
+   alive and re-shapes it per source, and the peak-commit climb is
+   restart-transient pool overlap (old + new surfaces coexisting),
+   the same churn measured before. Nothing to fix in the reader
+   lifecycle; the tax is the shared pool's existence, which only
+   the swap removes. Round-2 evidence in
+   `scratch/poolprobe.json` (session artifact, not committed).
 2. **Fine-grained threading MFT option**: Xbox/Windows MF exposes
    decoder thread controls for *software* decode
    (`MF_SOURCE_READER_DISABLE_DXVA` path) — irrelevant on the HW path;
