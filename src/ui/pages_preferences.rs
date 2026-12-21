@@ -16,7 +16,7 @@ use gpui_kit::*;
 
 use crate::engine;
 use crate::palette::Palette;
-use crate::state::{automation_summary, load_settings, save_settings, Settings};
+use crate::state::{automation_summary, load_playlists, load_settings, save_settings, Settings};
 use crate::{glyph, Studio};
 
 impl Studio {
@@ -511,7 +511,13 @@ impl Studio {
                     .filter(|x| !x.is_empty())
                     .or_else(|| self.settings.monitor_assignments.get(&name).cloned())
                     .unwrap_or_else(|| shared_path.clone());
-                let short = crate::file_name(&shown);
+                // A "playlist:<id>" assignment shows the playlist's name
+                // (slideshow), not the literal value.
+                let pl_name = |raw: &str| -> Option<String> {
+                    let pid = raw.strip_prefix("playlist:")?;
+                    load_playlists().iter().find(|l| l.id == pid).map(|l| format!("⟳ {}", l.name))
+                };
+                let short = pl_name(&shown).unwrap_or_else(|| crate::file_name(&shown));
                 let assigned = self.settings.monitor_assignments.contains_key(&name);
                 let cur_idx = self
                     .videos
@@ -519,31 +525,52 @@ impl Studio {
                     .position(|v| v.to_string_lossy() == shown)
                     .unwrap_or(usize::MAX);
                 let step = |this: &mut Self, name: &str, dir: i32, cx: &mut Context<Self>| {
-                    if this.videos.is_empty() {
+                    // The cycle: every library video, then every playlist
+                    // (slideshow), wrapping. Playlists sit after videos.
+                    let lists = load_playlists();
+                    let total = this.videos.len() + lists.len();
+                    if total == 0 {
                         return;
                     }
-                    let cur = this
-                        .settings
-                        .monitor_assignments
-                        .get(name)
-                        .and_then(|p| {
-                            this.videos
-                                .iter()
-                                .position(|v| v.to_string_lossy() == *p)
-                        })
-                        .unwrap_or_else(|| {
-                            this.selected
-                                .unwrap_or_else(|| this.playing.as_ref().and_then(|n| {
+                    let cur_raw = this.settings.monitor_assignments.get(name).cloned();
+                    let cur = match cur_raw.as_deref() {
+                        Some(raw) if raw.starts_with("playlist:") => {
+                            let pid = raw.strip_prefix("playlist:").unwrap_or("");
+                            this.videos.len()
+                                + lists.iter().position(|l| l.id == pid).unwrap_or(0)
+                        }
+                        Some(raw) => this
+                            .videos
+                            .iter()
+                            .position(|v| v.to_string_lossy() == raw)
+                            .unwrap_or_else(|| {
+                                this.selected
+                                    .unwrap_or_else(|| {
+                                        this.playing.as_ref().and_then(|n| {
+                                            this.videos
+                                                .iter()
+                                                .position(|v| v.to_string_lossy() == n.path)
+                                        }).unwrap_or(0)
+                                    })
+                            }),
+                        None => this
+                            .selected
+                            .unwrap_or_else(|| {
+                                this.playing.as_ref().and_then(|n| {
                                     this.videos
                                         .iter()
                                         .position(|v| v.to_string_lossy() == n.path)
-                                }).unwrap_or(0))
-                        });
-                    let n = this.videos.len() as i32;
-                    let next = ((cur as i32 + dir).rem_euclid(n).max(0) as usize).min(this.videos.len() - 1);
-                    let path = this.videos[next].to_string_lossy().into_owned();
-                    let _ = crate::state::poster_for(&this.videos[next]);
-                    this.settings.monitor_assignments.insert(name.to_string(), path);
+                                }).unwrap_or(0)
+                            }),
+                    };
+                    let next = ((cur as i32 + dir).rem_euclid(total as i32).max(0) as usize) % total;
+                    let value = if next < this.videos.len() {
+                        let _ = crate::state::poster_for(&this.videos[next]);
+                        this.videos[next].to_string_lossy().into_owned()
+                    } else {
+                        format!("playlist:{}", lists[next - this.videos.len()].id)
+                    };
+                    this.settings.monitor_assignments.insert(name.to_string(), value);
                     save_settings(&this.settings);
                     this.sync_monitor_assignments(cx);
                     cx.notify();

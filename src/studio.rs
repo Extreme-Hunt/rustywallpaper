@@ -2103,16 +2103,37 @@ impl Studio {
         now.monitors
             .iter()
             .map(|(name, _, _, _, _, _)| {
-                let path = self
+                let raw = self
                     .settings
                     .monitor_assignments
                     .get(name)
                     .cloned()
                     .unwrap_or_else(|| shared.to_string_lossy().into_owned());
-                let poster = poster_path_for(std::path::Path::new(&path));
+                // Slideshow: a "playlist:<id>" assignment rotates through
+                // that playlist at its interval (engine PlaylistCursor).
+                // The engine still wants a concrete path+poster (the
+                // cursor's first item) alongside the playlist id.
+                if let Some(pid) = raw.strip_prefix("playlist:") {
+                    let lists = load_playlists();
+                    if let Some(pl) = lists.iter().find(|l| l.id == pid) {
+                        if let Some(first) = pl.items.first() {
+                            let first_s = first.to_string_lossy().into_owned();
+                            return json!({
+                                "monitor": name,
+                                "path": first_s.clone(),
+                                "poster": poster_path_for(first),
+                                "fit": fit,
+                                "settings": settings,
+                                "playlist": pid,
+                                "playlist_index": 0,
+                            });
+                        }
+                    }
+                }
+                let poster = poster_path_for(std::path::Path::new(&raw));
                 json!({
                     "monitor": name,
-                    "path": path,
+                    "path": raw,
                     "poster": poster,
                     "fit": fit,
                     "settings": settings,
