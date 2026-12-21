@@ -118,14 +118,14 @@ pub fn winui_decelerate(t: f32) -> f32 {
 
 /// Page-transition length: WinUI navigation runs 220 ms vertically,
 /// 200 ms horizontally (rustyfiles `NavTransition::duration_ms`).
-pub const PAGE_TRANSITION_MS: u64 = 220;
+pub const PAGE_TRANSITION_MS: u64 = 90;
 /// Entrances for short-lived surfaces (selector, drawer, dialogs).
 pub const ENTRANCE_MS: u64 = 150;
 /// How long the selection capsule takes to glide to the next row.
 pub const GLIDE_MS: u64 = 120;
 /// Slide distance for a page transition, logical px (rustyfiles:
 /// 28 horizontal / 24 vertical; pages here move vertically).
-pub const PAGE_SLIDE_PX: f32 = 24.0;
+pub const PAGE_SLIDE_PX: f32 = 0.0;
 /// Opacity finishes in the first 45% of a page transition, so text reads
 /// crisply while the slide settles (rustyfiles `FADE_PORTION`).
 pub const PAGE_FADE_PORTION: f32 = 0.45;

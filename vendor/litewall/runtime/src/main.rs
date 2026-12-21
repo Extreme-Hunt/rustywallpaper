@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod controller;
+mod status;
 mod playlists;
 
 use litewall_core::build;

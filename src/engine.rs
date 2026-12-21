@@ -253,6 +253,11 @@ pub struct Now {
     pub paused: bool,
     pub blocker: String,
     pub blocker_text: String,
+    /// Per-output pause reasons (monitor -> reason), empty when no
+    /// output is paused. One entry per held output, so the studio can
+    /// say which display is covered/fullscreen instead of one global
+    /// blocker for all three.
+    pub pause_reasons: std::collections::BTreeMap<String, String>,
     pub presents: u64,
     pub outputs: usize,
     /// Shared decoders alive right now (1 for a normal multi-monitor share, 2 mid-reveal).
@@ -327,6 +332,25 @@ pub fn status() -> Option<Now> {
             || v.get("gates").and_then(Value::as_f64).map(|g| g > 0.0).unwrap_or(false),
         blocker: s("blocker"),
         blocker_text: s("blocker_text"),
+        pause_reasons: v
+            .get("outputs")
+            .and_then(Value::as_array)
+            .map(|outs| {
+                outs.iter()
+                    .filter_map(|o| {
+                        let reason = o.get("pause_reason")?.as_str()?.trim();
+                        if reason.is_empty() {
+                            None
+                        } else {
+                            Some((
+                                o.get("monitor")?.as_str()?.to_string(),
+                                reason.to_string(),
+                            ))
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         presents: counters.get("presents").and_then(Value::as_u64).unwrap_or(0),
         outputs: v.get("outputs").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
         decoders: v.get("decoder_count").and_then(Value::as_u64).unwrap_or(0),

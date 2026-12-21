@@ -1,5 +1,6 @@
 //! Studio UI modules: chrome (shell), pages, inspector, shared controls.
 
+pub mod cards;
 pub mod chrome;
 pub mod inspector;
 pub mod liquid;

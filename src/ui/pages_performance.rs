@@ -21,25 +21,14 @@ fn top_num(raw: &serde_json::Value, key: &str) -> String {
 }
 
 impl Studio {
+    /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn perf_heading(p: &Palette, text: &str) -> AnyElement {
-        div()
-            .pt_2()
-            .pb_1()
-            .text_sm()
-            .text_color(p.text)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(text.to_string())
-            .into_any_element()
+        Self::pref_heading(p, text)
     }
 
+    /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn perf_caption(p: &Palette, text: &str) -> AnyElement {
-        div()
-            .pb_1()
-            .text_xs()
-            .text_color(p.text_secondary)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(text.to_string())
-            .into_any_element()
+        Self::pref_caption(p, text)
     }
 
     pub(crate) fn perf_row(p: &Palette, label: &str, value: String) -> AnyElement {
@@ -229,6 +218,17 @@ impl Studio {
                                     .text_xs()
                                     .text_color(if *primary { p.accent } else { muted })
                                     .child(if *primary { "Primary" } else { "" }),
+                            )
+                            .child(
+                                // Per-output pause scope: a held display
+                                // names its gate here instead of reading
+                                // as a global freeze. Empty = presenting.
+                                div()
+                                    .text_xs()
+                                    .text_color(p.danger)
+                                    .child(
+                                        n.pause_reasons.get(name).cloned().unwrap_or_default(),
+                                    ),
                             )
                             .into_any_element(),
                     );

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct State {
@@ -58,6 +59,18 @@ pub fn library_dir() -> PathBuf {
 }
 
 pub fn scan_library() -> Vec<PathBuf> {
+    scan_library_inner(true)
+}
+
+/// [`scan_library`] without the `library.json` sync: the boot path —
+/// first paint must not stat every video and rewrite the engine's
+/// library file before the window is on screen. The full scan (sync
+/// included) runs right after, on the background executor.
+pub fn scan_library_fast() -> Vec<PathBuf> {
+    scan_library_inner(false)
+}
+
+fn scan_library_inner(sync: bool) -> Vec<PathBuf> {
     let mut videos: Vec<PathBuf> = std::fs::read_dir(library_dir())
         .map(|entries| {
             entries
@@ -73,7 +86,9 @@ pub fn scan_library() -> Vec<PathBuf> {
         })
         .unwrap_or_default();
     videos.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
-    sync_library_json(&videos);
+    if sync {
+        sync_library_json(&videos);
+    }
     videos
 }
 
@@ -389,6 +404,10 @@ pub struct Settings {
     /// Behavior: global hotkeys master switch (the four bindings below)
     #[serde(default)]
     pub hotkeys: bool,
+    /// Selector shortcut (`Win+W` default, `Ctrl+Alt+W` also always lives).
+    /// Studio-side only: never enters the engine doc. Empty = defaults.
+    #[serde(default)]
+    pub hotkey_selector: String,
     #[serde(default)]
     pub hotkey_pause: String,
     #[serde(default)]
@@ -551,6 +570,7 @@ impl Default for Settings {
             power_mode: "reduce".into(),
             adaptive_mode: "auto".into(),
             hotkeys: false,
+            hotkey_selector: String::new(),
             hotkey_pause: String::new(),
             hotkey_mute: String::new(),
             hotkey_next: String::new(),
@@ -747,7 +767,28 @@ pub fn animated_thumb_if_exists(video: &Path) -> Option<PathBuf> {
 /// generation succeeded. Best-effort: any failure is `None` and the
 /// tile keeps its static poster (frame-rust falls back the same way).
 /// Call OFF the render path only.
+///
+/// Single-flight per video AND globally one-at-a-time (`Mutex`):
+/// hover sweeps and import bursts must never queue concurrent full-file
+/// Media Foundation decodes — that was the studio RAM spike (each job
+/// holds a multi-MB frame buffer plus a decoder pool).
 pub fn animated_thumb(video: &Path) -> Option<PathBuf> {
+    static IN_FLIGHT: Mutex<Option<PathBuf>> = Mutex::new(None);
+    {
+        let mut guard = IN_FLIGHT.lock().ok()?;
+        if guard.is_some() {
+            return None;
+        }
+        *guard = Some(video.to_path_buf());
+    }
+    let result = animated_thumb_claimed(video);
+    if let Ok(mut guard) = IN_FLIGHT.lock() {
+        *guard = None;
+    }
+    result
+}
+
+fn animated_thumb_claimed(video: &Path) -> Option<PathBuf> {
     let dirp = dir().join("posters");
     std::fs::create_dir_all(&dirp).ok()?;
     let thumb = animated_thumb_path(video);

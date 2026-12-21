@@ -90,27 +90,17 @@ pub(crate) fn widget_catalog_preview(
 }
 
 impl Studio {
+    /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn wgt_heading(p: &Palette, text: &str) -> AnyElement {
-        div()
-            .pt_2()
-            .pb_1()
-            .text_sm()
-            .text_color(p.text)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(text.to_string())
-            .into_any_element()
+        Self::pref_heading(p, text)
     }
 
+    /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn wgt_caption(p: &Palette, text: &str) -> AnyElement {
-        div()
-            .pb_1()
-            .text_xs()
-            .text_color(p.text_secondary)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(text.to_string())
-            .into_any_element()
+        Self::pref_caption(p, text)
     }
 
+    /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn wgt_button(
         p: &Palette,
         id: impl Into<ElementId>,
@@ -119,23 +109,7 @@ impl Studio {
         cx: &mut Context<Self>,
         pick: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        div()
-            .id(id)
-            .h(px(28.))
-            .px_3()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(p.divider)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .bg(if on { p.selection } else { p.tile_bg })
-            .text_color(if on { p.text } else { p.text_secondary })
-            .hover(|s| s.bg(p.tile_hover))
-            .child(label)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
-            .into_any_element()
+        Self::pref_button(p, id, label, on, cx, pick)
     }
 
     pub(crate) fn render_widgets(&mut self, sc: &layout::Scene, cx: &mut Context<Self>) -> AnyElement {
@@ -319,17 +293,57 @@ impl Studio {
         // Render any missing catalog previews once, then insert them into the
         // cache so later renders are pure map lookups.
         {
-            let mut fresh: Vec<(String, std::path::PathBuf)> = Vec::new();
-            for entry in litewall_core::widgets::WIDGET_CATALOG {
-                let cached = self.widget_previews.get(entry.slug).filter(|p| p.is_file());
-                if cached.is_none() {
-                    if let Some(p) = widget_preview_png(entry.slug, entry, None) {
-                        fresh.push((entry.slug.to_string(), p));
-                    }
+            // Render missing catalog previews off the UI thread (D2D over
+            // BGRA, tens of ms each × 31 = a visible tab-switch stall).
+            // Render only checks existence here; the spawn inserts results.
+            let missing: Vec<litewall_core::widgets::WidgetCatalogEntry> =
+                litewall_core::widgets::WIDGET_CATALOG
+                    .iter()
+                    .filter(|e| {
+                        !self
+                            .widget_previews
+                            .get(e.slug)
+                            .map(|p| p.is_file())
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+            if !missing.is_empty() {
+                let want: Vec<(String, std::path::PathBuf)> = missing
+                    .iter()
+                    .map(|e| {
+                        (
+                            e.slug.to_string(),
+                            state::dir()
+                                .join("widget-previews")
+                                .join(format!("{}.png", e.slug)),
+                        )
+                    })
+                    .collect();
+                cx.spawn(async move |this, cx| {
+                    let done = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut out = Vec::new();
+                            for e in &missing {
+                                if let Some(p) = widget_preview_png(e.slug, e, None) {
+                                    out.push((e.slug.to_string(), p));
+                                }
+                            }
+                            out
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        for (slug, path) in done {
+                            this.widget_previews.insert(slug, path);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                for (slug, path) in want {
+                    self.widget_previews.insert(slug, path);
                 }
-            }
-            for (slug, path) in fresh {
-                self.widget_previews.insert(slug, path);
             }
         }
         for entry in litewall_core::widgets::WIDGET_CATALOG {
@@ -657,17 +671,30 @@ impl Studio {
                             "prev|{}|{}|{}|{}|{}|{}|{}",
                             w.uid, w.surface, w.accent_rgb, w.text_mode, w.scale_pct, w.opacity_pct, w.param
                         );
-                        let hires_path = if self.widget_preview_stamp != stamp {
-                            let rendered = entry.and_then(|e| {
-                                widget_preview_png_hires(&format!("sel-{}", w.uid), e, Some(w))
-                            });
-                            if let Some(pp) = &rendered {
-                                self.widget_previews.insert(w.uid.clone(), pp.clone());
-                            }
-                            self.widget_preview_stamp = stamp.clone();
-                            rendered
+                        let hires_path = if self.widget_preview_stamp == stamp {
+                            self.widget_previews.get(&format!("{}-hires", w.uid)).cloned()
                         } else {
-                            self.widget_preview_stamp = stamp;
+                            // render off-thread; this frame shows the 480px still
+                            let key = format!("{}-hires", w.uid);
+                            let w2 = w.clone();
+                            let key2 = key.clone();
+                            cx.spawn(async move |this, cx| {
+                                let rendered = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        litewall_core::widgets::find_catalog(&w2.kind).and_then(
+                                            |e| widget_preview_png_hires(&key, e, Some(&w2)),
+                                        )
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if let Some(pp) = rendered {
+                                        this.widget_previews.insert(key2, pp);
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
                             self.widget_previews.get(&w.uid).cloned()
                         };
                         let (nw, nh) = entry
@@ -783,7 +810,7 @@ impl Studio {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Click an active widget to edit it here. The Preview tab shows it big.")
+                    .child("Click an active widget to edit it here. Its preview shows beside the editor at full size.")
                     .into_any_element(),
             ),
             Some(w) => {
@@ -802,17 +829,34 @@ impl Studio {
                     "{}|{}|{}|{}|{}|{}",
                     w.uid, w.surface, w.accent_rgb, w.text_mode, w.scale_pct, w.opacity_pct
                 );
-                let preview_path = if self.widget_preview_stamp != stamp {
-                    let rendered = litewall_core::widgets::find_catalog(&w.kind)
-                        .and_then(|e| widget_preview_png(&format!("sel-{}", w.uid), e, Some(w)));
-                    if let Some(p) = &rendered {
-                        self.widget_previews.insert(w.uid.clone(), p.clone());
-                    }
+                if self.widget_preview_stamp != stamp {
                     self.widget_preview_stamp = stamp.clone();
-                    rendered
-                } else {
-                    self.widget_previews.get(&w.uid).cloned()
-                };
+                    let key = format!("sel-{}", w.uid);
+                    let w2 = w.clone();
+                    let key2 = key.clone();
+                    cx.spawn(async move |this, cx| {
+                        let rendered = cx
+                            .background_executor()
+                            .spawn(async move {
+                                litewall_core::widgets::find_catalog(&w2.kind).and_then(|e| {
+                                    widget_preview_png(&key, e, Some(&w2))
+                                })
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(pp) = rendered {
+                                this.widget_previews.insert(key2, pp);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+                let preview_path = self
+                    .widget_previews
+                    .get(&format!("sel-{}", w.uid))
+                    .cloned()
+                    .or_else(|| self.widget_previews.get(&w.uid).cloned());
                 if let Some(path) = preview_path {
                     rk.push(
                         div()
@@ -1215,15 +1259,15 @@ impl Studio {
             )
             .into_any_element();
 
+        // The editor list stays visible on both tabs; Preview is a
+        // pane beside it, not a replacement (spec §4).
+        let _ = self.widgets_tab;
         h_flex()
             .w_full()
             .h_full()
             .gap(px(12.))
-            .child(if self.widgets_tab == 1 {
-                preview_pane
-            } else {
-                left_pane
-            })
+            .child(left_pane)
+            .child(preview_pane)
             .child(right_pane)
             .into_any_element()
     }

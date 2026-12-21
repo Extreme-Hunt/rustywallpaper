@@ -16,25 +16,14 @@ use crate::state::{save_playlists, this_secs, PlaylistDoc};
 use crate::{glyph, playlist_save_form, Studio};
 
 impl Studio {
+    /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn pl_heading(p: &Palette, text: &str) -> AnyElement {
-        div()
-            .pt_2()
-            .pb_1()
-            .text_sm()
-            .text_color(p.text)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(text.to_string())
-            .into_any_element()
+        Self::pref_heading(p, text)
     }
 
+    /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn pl_caption(p: &Palette, text: &str) -> AnyElement {
-        div()
-            .pb_1()
-            .text_xs()
-            .text_color(p.text_secondary)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(text.to_string())
-            .into_any_element()
+        Self::pref_caption(p, text)
     }
 
     /// A full-width bordered field/button row (picker, cyclers, actions).

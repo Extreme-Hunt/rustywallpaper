@@ -7,6 +7,10 @@ pub mod capability;
 pub mod d3d;
 pub mod preloader;
 pub mod session;
+mod present;
+mod sample;
+mod transitions;
+pub(crate) use session::*;
 
 pub use d3d::{configure_reader, AdapterDomain, VideoFormat, VideoPresenter};
 pub use preloader::{PreloadedAsset, WallpaperPreloader};

@@ -1,17 +1,20 @@
-//! UI font registration + resolution, ported from RustyFiles
-//! (`crates/rf-app/src/ui_font.rs` + `themes/fonts.rs`), slimmed:
+//! UI font registration + resolution, mirroring RustyFiles exactly
+//! (`crates/rf-app/src/ui_font.rs` + `themes/fonts.rs` +
+//! `settings.rs::apply_component_theme`):
 //!
-//! - Register RustyFiles' bundled **Inal Sans** faces (OFL, under
-//!   `assets/fonts/`) so the `Inal Sans` choice works on any machine.
-//! - The default family story is RustyFiles': **Segoe UI Variable Text**
-//!   when installed (Windows 11), else Segoe UI, else the first installed
-//!   sans. The kit resolves `.SystemUIFont` on its own; we probe by name
-//!   via `all_font_names` (same approach as RF's `default_family`).
-//! - The user's explicit `font_family` setting wins over the default.
+//! - Default: `C:\Windows\Fonts\SegUIVar.ttf` exists ->
+//!   `"Segoe UI Variable Text"`, else `".SystemUIFont"`. RustyFiles
+//!   never probes `all_font_names()` for that name (Windows does not
+//!   list it that way, which is how a stale serif used to win here).
+//! - An explicit `font_family` setting wins only if it resolves
+//!   against the installed families (or is the bundled Inal Sans).
+//! - Inal Sans registers LAZILY, only when chosen (`prepare`), so a
+//!   start with any other font does not pay for reading the bundled
+//!   faces (RF `ui_font::prepare`).
 //!
-//! Applied to the kit via `Theme.font_family` (all roles follow it) and
-//! to the studio text via `TextStyle::font_family` on the root. The text
-//! size goes through `Theme.font_size` + the window rem size.
+//! Applied to the kit via `Theme.font_family` (all roles follow it)
+//! and to the studio text via `TextStyle::font_family` on the root.
+//! The text size goes through `Theme.font_size` + the window rem size.
 
 use gpui_kit::component::Theme;
 use gpui_kit::{App, SharedString};
@@ -26,66 +29,86 @@ const BUNDLED_FONTS: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/InalSans-Bold.ttf"),
 ];
 
-/// Registers the bundled faces once (called from `main` before any window
-/// opens; safe to call again).
-pub fn register_fonts(cx: &mut App) {
-    static REGISTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static REGISTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hands Inal Sans to the text system once. A failure is logged and
+/// the font list simply goes without it (RF `ui_font::register`).
+pub fn register(cx: &App) {
     use std::sync::atomic::Ordering;
     if REGISTERED.swap(true, Ordering::Relaxed) {
         return;
     }
-    let text = cx.text_system();
     let fonts: Vec<std::borrow::Cow<'static, [u8]>> = BUNDLED_FONTS
         .iter()
         .map(|b| std::borrow::Cow::Borrowed(*b))
         .collect();
-    let _ = text.add_fonts(fonts);
-}
-
-/// RustyFiles' default story: prefer Segoe UI Variable Text, else Segoe UI,
-/// else the first installed sans.
-pub fn default_family(cx: &App) -> String {
-    let available = cx.text_system().all_font_names();
-    if available.iter().any(|n| n == "Segoe UI Variable Text") {
-        "Segoe UI Variable Text".to_string()
-    } else if available.iter().any(|n| n == "Segoe UI") {
-        "Segoe UI".to_string()
-    } else {
-        available
-            .iter()
-            .find(|n| !n.contains("Emoji") && !n.contains("Symbol"))
-            .cloned()
-            .unwrap_or_default()
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        log::warn!("could not load the built-in font Inal Sans: {e:#}");
+        REGISTERED.store(false, Ordering::Relaxed);
     }
 }
 
-/// The effective UI family for a settings value (empty = default story).
+/// Registers Inal Sans when `family` names it, before the theme asks
+/// for it (RF `ui_font::prepare`).
+pub fn prepare(family: &str, cx: &App) {
+    if family.trim().eq_ignore_ascii_case(BUNDLED_NAME) {
+        register(cx);
+    }
+}
+
+/// RustyFiles' default story: Segoe UI Variable Text when the
+/// variable font file is installed, else the system UI font. The
+/// file check is the point — never an `all_font_names` probe.
+pub fn default_family() -> String {
+    if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
+        "Segoe UI Variable Text".to_string()
+    } else {
+        ".SystemUIFont".to_string()
+    }
+}
+
+/// The effective UI family for a settings value (empty = the default
+/// story; an unresolvable name falls back to the default).
 pub fn font(cx: &App, setting: &str) -> SharedString {
     let want = setting.trim();
-    if want == BUNDLED_NAME {
+    if want.eq_ignore_ascii_case(BUNDLED_NAME) {
         return BUNDLED_NAME.into();
     }
     if !want.is_empty() && cx.text_system().all_font_names().iter().any(|n| n == want) {
         return want.into();
     }
-    default_family(cx).into()
+    default_family().into()
 }
 
-/// Installed system families for the Preferences picker, plus the bundled
-/// name (always offered). Cousin/mono-symbol families filtered like RF.
+/// Installed system families for the Preferences picker, RF's
+/// `font_choices` shape: Inal Sans first (registered on demand --
+/// opening the list is a chosen use), then the installed families
+/// sorted, internal `.`/`@` faces and cousin/mono/symbol families
+/// filtered out. The picker prepends its own "Default" row.
 pub fn system_families(cx: &App) -> Vec<String> {
+    register(cx);
     let mut names: Vec<String> = cx
         .text_system()
         .all_font_names()
         .into_iter()
         .filter(|n| {
-            !n.contains("Cascadia") && !n.contains("Emoji") && !n.contains("Symbols") && !n.contains("Wingdings")
+            let t = n.trim();
+            !t.is_empty()
+                && !t.starts_with('.')
+                && !t.starts_with('@')
+                && !n.contains("Cascadia")
+                && !n.contains("Emoji")
+                && !n.contains("Symbols")
+                && !n.contains("Wingdings")
         })
         .collect();
-    names.sort();
+    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
     names.dedup();
-    if !names.iter().any(|n| n == BUNDLED_NAME) {
-        names.push(BUNDLED_NAME.to_string());
+    if let Some(i) = names.iter().position(|n| n == BUNDLED_NAME) {
+        let own = names.remove(i);
+        names.insert(0, own);
+    } else {
+        names.insert(0, BUNDLED_NAME.to_string());
     }
     names
 }

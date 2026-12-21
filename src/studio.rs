@@ -141,6 +141,15 @@ pub(crate) struct Studio {
     _activation_sub: Subscription,
     /// the selector overlay is up (hotkey or picker)
     selector: bool,
+    /// Launcher query shown in the selector header; typing refines the grid.
+    selector_query: String,
+    /// Kept in the selector window state enum: the pre-selector window state
+    /// (hidden/minimized/normal) is restored on close/apply — the app
+    /// "stays as it is" after the shortcut. `None` = selector hidden.
+    selector_prev: Option<WinState>,
+    /// Selector hotkey field (Preferences, Enter commits).
+    pub(crate) selector_hotkey_state: Entity<InputState>,
+    _selector_hotkey_sub: Subscription,
     /// highlighted tile in the selector
     cursor: usize,
     p: Palette,
@@ -176,6 +185,8 @@ pub(crate) struct Studio {
     /// Tile context menu (right-click): the library index it targets +
     /// the window point it opened at. `None` = closed.
     pub(crate) ctx_menu: Option<(usize, Point<Pixels>)>,
+    /// Header transport overflow menu (`…` on the right of the tabs row).
+    pub(crate) hdr_menu: bool,
     /// Two-click arm for the context menu's Remove row (same idx).
     pub(crate) ctx_armed: Option<usize>,
     /// Drag-over import overlay (frame-rust's drop overlay): true while
@@ -319,7 +330,7 @@ pub(crate) struct Studio {
     pub(crate) page_anim_from: i32,
     pub(crate) page_anim_at: std::time::Instant,
     /// Toasts (bottom-right): (text, shown-at) notifications for actions
-    /// that used to only set the footer note.
+    /// that used to only set a transient note.
     pub(crate) toasts: Vec<(String, std::time::Instant)>,
     /// Apply shimmer/pending feedback: the id of the command in flight.
     pub(crate) busy: Option<&'static str>,
@@ -789,6 +800,16 @@ impl Studio {
                 }
             },
         );
+        // library.json sync off the boot path (first paint already
+        // listed the names): stat every video in the background.
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async { crate::state::scan_library() })
+                .await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         // the status poll: state.json is written by the engine, not by this process
         cx.spawn(async move |this, cx| {
             let mut lib_stamp: Option<std::time::SystemTime> = None;
@@ -868,6 +889,9 @@ impl Studio {
             if !window.is_window_active() {
                 let was_up = this.selector || this.palette_open;
                 this.selector = false;
+                if this.selector_prev.is_some() {
+                    this.restore_win_state(window);
+                }
                 this.palette_open = false;
                 if was_up {
                     cx.notify();
@@ -875,9 +899,14 @@ impl Studio {
             }
         });
 
-        // the selector's global hotkey (Ctrl+Alt+W) and the tray icon: a small poll on the
-        // background timer
-        hotkey::start();
+        // the selector's global hotkey (default Win+W, plus Ctrl+Alt+W) and the tray icon:
+        // a small poll on the background timer
+        let start_binding = if settings0.hotkey_selector.trim().is_empty() {
+            crate::hotkey::DEFAULT_LABEL.to_string()
+        } else {
+            settings0.hotkey_selector.clone()
+        };
+        hotkey::start(&start_binding);
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(50)).await;
             if hotkey::take()
@@ -905,7 +934,9 @@ impl Studio {
         })
         .detach();
 
-        let videos = scan_library();
+        // First paint must not stat every video + rewrite
+        // library.json synchronously: list names now, sync off-thread.
+        let videos = crate::state::scan_library_fast();
         let playlists = load_playlists();
         let playlist_sel = (!playlists.is_empty()).then_some(0);
         let (playlist_secs, playlist_shuffle, playlist_looped) = playlists
@@ -925,6 +956,40 @@ impl Studio {
             },
         );
         // Preferences: the pause-apps field (Enter adds the app).
+        let selector_hotkey_state = cx.new(|cx| {
+            let cur = if settings0.hotkey_selector.trim().is_empty() {
+                crate::hotkey::DEFAULT_LABEL.to_string()
+            } else {
+                settings0.hotkey_selector.clone()
+            };
+            InputState::new(window, cx)
+                .placeholder("e.g. Ctrl+Alt+W")
+                .default_value(cur)
+        });
+        let selector_hotkey_sub = cx.subscribe_in(
+            &selector_hotkey_state,
+            window,
+            |this, input, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let typed = input.read(cx).value().trim().to_string();
+                    let eff = if typed.is_empty() {
+                        crate::hotkey::DEFAULT_LABEL.to_string()
+                    } else {
+                        typed
+                    };
+                    this.settings.hotkey_selector =
+                        if eff == crate::hotkey::DEFAULT_LABEL { String::new() } else { eff.clone() };
+                    crate::hotkey::set_user_binding(&eff);
+                    save_settings(&this.settings);
+                    if crate::hotkey::parse(&eff).is_none() {
+                        this.toast("Shortcut not understood — kept Win+W", cx);
+                    } else if eff != crate::hotkey::DEFAULT_LABEL {
+                        this.toast(&format!("Selector shortcut: {eff}"), cx);
+                    }
+                    cx.notify();
+                }
+            },
+        );
         let pause_app_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("app.exe"));
         let pause_app_sub = cx.subscribe_in(
@@ -1086,6 +1151,10 @@ impl Studio {
             focus: cx.focus_handle(),
             _activation_sub: activation_sub,
             selector: false,
+            selector_query: String::new(),
+            selector_prev: None,
+            selector_hotkey_state,
+            _selector_hotkey_sub: selector_hotkey_sub,
             cursor: 0,
             p: start_palette,
             glass: Glass::default(),
@@ -1116,6 +1185,7 @@ impl Studio {
             filter_media_only: false,
             filter_custom_only: false,
             ctx_menu: None,
+            hdr_menu: false,
             ctx_armed: None,
             drag_hover: false,
             hover_anim_idx: None,
@@ -1706,6 +1776,7 @@ impl Studio {
             tray::Action::Selector => self.open_selector(window, cx),
             tray::Action::Studio => {
                 self.selector = false;
+                self.selector_prev = None;
                 show_window(window);
                 cx.notify();
             }
@@ -1785,6 +1856,7 @@ impl Studio {
     pub(crate) fn set_font_family(&mut self, family: String, cx: &mut Context<Self>) {
         self.settings.font_family = family;
         let _ = save_settings(&self.settings);
+        crate::ui_font::prepare(&self.settings.font_family, cx);
         let resolved = crate::ui_font::font(cx, &self.settings.font_family).to_string();
         self.look.font_family = resolved.clone();
         crate::ui_font::apply_to_theme(cx, &resolved, self.look.text_px);
@@ -1801,14 +1873,14 @@ impl Studio {
         cx.notify();
     }
 
-    /// Shows a toast (bottom-right, auto-dismissing). The footer note
+    /// Shows a toast (bottom-right, auto-dismissing). The transient note
     /// stays for status text; toasts are for completed actions.
     pub(crate) fn toast(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.toasts.push((text.into(), StdInstant::now()));
         cx.notify();
     }
 
-    /// Marks a footer command in flight (the Apply shimmer). Cleared by
+    /// Marks a header command in flight (the Apply shimmer). Cleared by
     /// the command's own completion update.
     pub(crate) fn set_busy(&mut self, id: Option<&'static str>, cx: &mut Context<Self>) {
         self.busy = id;
@@ -1826,6 +1898,10 @@ impl Studio {
     }
 
     /// Switches page; stamps the transition so the entering page animates.
+    pub(crate) fn filter_on(&self, i: usize) -> bool {
+        self.filter_mode == i as i32
+    }
+
     pub(crate) fn goto_page(&mut self, page: i32, cx: &mut Context<Self>) {
         if self.page != page {
             self.page_anim_from = self.page;
@@ -1857,15 +1933,23 @@ impl Studio {
     /// navigation, rustyfiles `nav_anim::frame`): while the transition
     /// runs the body paints offset + faded; at rest it is untouched.
     pub(crate) fn page_transition(&self, body: AnyElement) -> AnyElement {
-        match self.page_frame() {
-            Some(f) => div()
+        if self.page_frame().is_some() {
+            // 90 ms fade only. Nothing repaints on its own during a tab
+            // switch, so drive the fade from GPUI's animation clock
+            // instead of sampling elapsed time once at render.
+            div()
                 .relative()
                 .size_full()
-                .top(px(f.dy))
-                .opacity(f.opacity)
                 .child(body)
-                .into_any_element(),
-            None => body,
+                .with_animation(
+                    ("page-in", self.page as u32),
+                    Animation::new(Duration::from_millis(motion::PAGE_TRANSITION_MS))
+                        .with_easing(motion::ease_out_quint()),
+                    |el, t| el.opacity(t),
+                )
+                .into_any_element()
+        } else {
+            body
         }
     }
 
@@ -2120,16 +2204,20 @@ impl Studio {
         cx.notify();
     }
 
-    /// The wallpaper selector: the picker overlay comes up over the studio, the window is
-    /// brought to the front and owns the keyboard. Arrow keys/tab-less grid navigation,
-    /// Enter applies the highlighted tile, Esc dismisses.
+    /// Launcher-style wallpaper selector (Hyprland prompt): type to
+    /// refine, arrows/jk move, Enter applies, Esc dismisses. The window
+    /// state before the shortcut (hidden/minimized/normal) is restored
+    /// on close/apply — selector use never changes app visibility.
     fn open_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.videos = scan_library();
         if self.videos.is_empty() {
             return;
         }
-        self.cursor = self.selected.unwrap_or(0).min(self.videos.len() - 1);
+        self.selector_query.clear();
+        self.selected = self.cursor_at(self.selected.unwrap_or(0));
+        self.cursor = 0;
         self.selector = true;
+        self.selector_prev = Some(win_state(window));
         // posters (frame-0 previews) may not exist yet: make them off the UI thread
         let missing: Vec<PathBuf> = self
             .videos
@@ -2155,23 +2243,65 @@ impl Studio {
         cx.notify();
     }
 
-    fn close_selector(&mut self, cx: &mut Context<Self>) {
+    /// Filtered library indices for the launcher query (name substring).
+    fn launcher_list(&self) -> Vec<usize> {
+        let q = self.selector_query.to_ascii_lowercase();
+        self.videos
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| {
+                q.is_empty()
+                    || v.file_name()
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase().contains(&q))
+                        .unwrap_or(false)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn cursor_at(&self, video_idx: usize) -> Option<usize> {
+        self.launcher_list().iter().position(|&i| i == video_idx)
+    }
+
+    /// Restores the pre-selector window state: the app stays as it was.
+    fn restore_win_state(&mut self, window: &mut Window) {
+        match self.selector_prev.take() {
+            Some(WinState::Hidden) => {
+                let hwnd = hwnd_of(window);
+                if hwnd != 0 {
+                    unsafe {
+                        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+                        let _ = ShowWindow(
+                            windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void),
+                            SW_HIDE,
+                        );
+                    }
+                }
+            }
+            Some(WinState::Minimized) => window.minimize_window(),
+            Some(WinState::Normal) | None => {}
+        }
+    }
+
+    fn close_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selector = false;
+        self.restore_win_state(window);
         cx.notify();
     }
 
     /// Apply the tile at `i` and drop the selector (the switch happens behind it).
-    fn choose(&mut self, i: usize, cx: &mut Context<Self>) {
+    fn choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if i >= self.videos.len() {
             return;
         }
         self.selected = Some(i);
         self.selector = false;
+        self.restore_win_state(window);
         self.apply(cx);
     }
 
     fn move_cursor(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
-        let n = self.videos.len() as i32;
+        let n = self.launcher_list().len() as i32;
         if n == 0 {
             return;
         }
@@ -2429,6 +2559,19 @@ impl Studio {
         .detach();
     }
 
+    /// Advances the library selection by one (clamped). The header
+    /// transport Prev/Next and the old sidebar row shared this math;
+    /// now only the header uses it.
+    pub(crate) fn step_selection(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.videos.is_empty() {
+            return;
+        }
+        let cur = self.selected.unwrap_or(0) as i32;
+        let next = (cur + delta).clamp(0, self.videos.len() as i32 - 1);
+        self.selected = Some(next as usize);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_pause(&mut self, cx: &mut Context<Self>) {
         let paused = self.playing.as_ref().map(|p| p.paused).unwrap_or(false);
         self.busy = Some("pause");
@@ -2456,7 +2599,7 @@ impl Studio {
     }
 
     /// Frame-rust transport verbs, wired to the same engine calls the
-    /// footer uses so the header glyphs, the live pill and Space all
+    /// header uses so the header glyphs, the live pill and Space all
     /// share one path. Mute flips the studio's `audio_muted` setting and
     /// re-sends the document (the engine's `audio` block owns it); Next
     /// is the engine's `--next` verb (playlist rotation step).
@@ -2529,7 +2672,7 @@ impl Studio {
     }
 
     /// Applies a quality preset: fps cap + visual vector into Settings,
-    /// persisted at once; the footer Apply (or a playing re-apply) is
+    /// persisted at once; the header Apply (or a playing re-apply) is
     /// what reaches the engine, exactly like every other setting here.
     /// Frame-rust's display-mode pivot values mapped to the engine's
     /// `monitor_mode` spellings (`per-monitor` | `duplicate` | `span`).
@@ -2598,6 +2741,7 @@ impl Studio {
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.videos = scan_library();
+        self.recent_paths = recent_paths();
         if self.selected.map(|i| i >= self.videos.len()).unwrap_or(false) {
             self.selected = None;
         }
@@ -2689,13 +2833,17 @@ impl Studio {
         let accent = p.accent;
         let hover = p.hover;
 
-        let n = self.videos.len();
+        let list = self.launcher_list();
+        let n = list.len();
+        if self.cursor >= n {
+            self.cursor = n.saturating_sub(1);
+        }
         // Cursor ring glide (same `Glide` as the library list): the accent
         // ring aims at the cursor tile every frame (x within its row, y
         // across rows); off-screen/scrolled targets jump via `at`.
         let (cur_row, cur_col) = (self.cursor / 3, self.cursor % 3);
-        let tile_step_x = 228.0 + 12.0;
-        let tile_step_y = 128.0 + 24.0 + 12.0; // image + label line + row gap
+        let tile_step_x = 284.0 + 12.0;
+        let tile_step_y = 160.0 + 24.0 + 12.0; // image + label line + row gap
         let ring_running = self.sel_glide.is_some() && self.sel_glide_col == Some(self.cursor)
             && self.sel_glide.as_ref().unwrap().running(StdInstant::now(), self.animations());
         let _ = ring_running;
@@ -2722,7 +2870,8 @@ impl Studio {
         let mut i = 0;
         while i < n {
             let row: Vec<AnyElement> = (i..(i + 3).min(n))
-                .map(|k| {
+                .map(|pos| {
+                    let k = list[pos];
                     let video = self.videos[k].clone();
                     let name = video
                         .file_name()
@@ -2730,26 +2879,29 @@ impl Studio {
                         .unwrap_or_default();
                     let poster = poster_path(&video);
                     let has_poster = poster.exists();
-                    let picked = self.cursor == k;
+                    let picked = self.cursor == pos;
                     let playing = self.selected == Some(k);
                     v_flex()
-                        .id(("tile", k))
-                        .w(px(228.))
+                        .id(("tile", pos))
+                        .w(px(284.))
                         .gap_1()
                         .child(
                             div()
-                                .w(px(228.))
-                                .h(px(128.))
+                                .w(px(284.))
+                                .h(px(160.))
                                 .rounded(px(8.))
                                 .overflow_hidden()
                                 .border_2()
                                 .border_color(border)
                                 .when(has_poster, |d| {
                                     d.child(
-                                        img(poster.clone())
-                                            .w_full()
-                                            .h_full()
-                                            .object_fit(ObjectFit::Cover),
+                                        img(
+                                            state::animated_thumb_if_exists(&video)
+                                                .unwrap_or_else(|| poster.clone()),
+                                        )
+                                        .w_full()
+                                        .h_full()
+                                        .object_fit(ObjectFit::Cover),
                                     )
                                 })
                                 .when(!has_poster, |d| {
@@ -2774,7 +2926,7 @@ impl Studio {
                                     r.child(div().text_color(accent).child("playing"))
                                 }),
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.choose(k, cx)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.choose(k, window, cx)))
                         .into_any_element()
                 })
                 .collect();
@@ -2788,14 +2940,47 @@ impl Studio {
             .text_color(fg)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(
-                |this, ev: &KeyDownEvent, _, cx| match ev.keystroke.key.as_str() {
-                    "escape" => this.close_selector(cx),
-                    "enter" => this.choose(this.cursor, cx),
-                    "left" => this.move_cursor(-1, 0, cx),
-                    "right" | "tab" => this.move_cursor(1, 0, cx),
-                    "up" => this.move_cursor(0, -1, cx),
-                    "down" => this.move_cursor(0, 1, cx),
-                    _ => {}
+                |this, ev: &KeyDownEvent, window, cx| {
+                    match ev.keystroke.key.as_str() {
+                        "escape" => this.close_selector(window, cx),
+                        "enter" => {
+                            let list = this.launcher_list();
+                            if let Some(&vi) = list.get(this.cursor) {
+                                this.choose(vi, window, cx);
+                            }
+                        }
+                        "left" => this.move_cursor(-1, 0, cx),
+                        "right" | "tab" => this.move_cursor(1, 0, cx),
+                        "up" => this.move_cursor(0, -1, cx),
+                        "down" => this.move_cursor(0, 1, cx),
+                        "backspace" => {
+                            this.selector_query.pop();
+                            this.cursor = 0;
+                            cx.notify();
+                        }
+                        "delete" => {
+                            this.selector_query.clear();
+                            this.cursor = 0;
+                            cx.notify();
+                        }
+                        k if k.len() == 1
+                            && !ev.keystroke.modifiers.control
+                            && !ev.keystroke.modifiers.alt
+                            && !ev.keystroke.modifiers.platform =>
+                        {
+                            // j/k navigate; any other printable refines.
+                            match k {
+                                "j" => this.move_cursor(0, 1, cx),
+                                "k" => this.move_cursor(0, -1, cx),
+                                _ => {
+                                    this.selector_query.push_str(k);
+                                    this.cursor = 0;
+                                    cx.notify();
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                 },
             ))
             .child(
@@ -2831,6 +3016,24 @@ impl Studio {
                                 }
                             })
                             .child(div().text_base().child("Wallpapers"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(
+                                        if self.selector_query.is_empty() {
+                                            muted
+                                        } else {
+                                            accent
+                                        },
+                                    )
+                                    .child(
+                                        if self.selector_query.is_empty() {
+                                            format!("{} · Enter apply · Esc close", hotkey::label())
+                                        } else {
+                                            format!("\"{}\" · {} shown", self.selector_query, n)
+                                        },
+                                    ),
+                            )
                             // one artwork: the accent-recolored mark; the
                             // "Wallpapers" text beside it is live text
                     )
@@ -2838,7 +3041,7 @@ impl Studio {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(format!("{} · Enter apply · Esc close", hotkey::LABEL)),
+                            .child(format!("{} of {} · ↑↓←→/jk · Enter ⏎ · Esc", n, self.videos.len())),
                     ),
             )
             .child(
@@ -2862,7 +3065,7 @@ impl Studio {
                                         .absolute()
                                         .left(px(rx + 16.0))
                                         .top(px(ry))
-                                        .w(px(228.))
+                                        .w(px(284.))
                                         .h(px(128.))
                                         .rounded(px(8.))
                                         .border_2()
@@ -2942,7 +3145,7 @@ impl Render for Studio {
 
         // Flex shell (2026-12-21): the vendored LiteWallpaper rect table
         // (`layout::layout`) no longer places the studio's chrome — the
-        // sidebar, columns and footer are flex panes that breathe with
+        // sidebar and columns are flex panes that breathe with
         // the window instead of clipping at one size. `sc` survives only
         // for the flow pages' right-pane widths (`sc.right.w`) and the
         // sidebar/inspector widths.
@@ -2951,13 +3154,22 @@ impl Render for Studio {
         let h = f32::from(vp.height);
         let sc = layout::layout(w, (h - 34.0).max(200.0), self.page, self.inspector_tab);
 
-        let sel_video = self.selected.and_then(|i| self.videos.get(i)).cloned();
+        let on_library = self.page == layout::PAGE_WALLPAPER;
+        let sel_video = if on_library {
+            self.selected.and_then(|i| self.videos.get(i)).cloned()
+        } else {
+            None
+        };
         let sel_name = sel_video
             .as_ref()
             .and_then(|v| v.file_name())
             .map(|x| x.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let sel_poster = sel_video.as_ref().map(|v| poster_path(v));
+        let sel_poster = if on_library {
+            sel_video.as_ref().map(|v| poster_path(v))
+        } else {
+            None
+        };
         let sel_size = sel_video
             .as_ref()
             .and_then(|v| v.metadata().ok())
@@ -3412,6 +3624,7 @@ impl Render for Studio {
             || self.filter_custom_only
             || self.filter_mode != 0;
         let drawer_open_now = self.settings.filter_drawer_open;
+        let sort_label = ["Manual", "Name", "Size"][self.sort_mode.clamp(0, 2) as usize];
         let command_bar = h_flex()
             .flex_none()
             .w_full()
@@ -3421,6 +3634,118 @@ impl Render for Studio {
             .py_2()
             .border_b_1()
             .border_color(border)
+            .child(
+                // Library search (was the sidebar rail's first row).
+                div()
+                    .id("lib-search")
+                    .w(px(150.))
+                    .flex_none()
+                    .h(px(32.))
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(Hsla { a: 0.45, ..p.text })
+                    .bg(Hsla { h: 0.6, s: 0.08, l: 0.08, a: 1.0 })
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .child(Input::new(&self.search_state).appearance(false).px_0()),
+            )
+            .child(
+                // Grid/List view toggle (WE shape), persisted studio-side.
+                div()
+                    .id("library-view-toggle")
+                    .w(px(34.))
+                    .flex_none()
+                    .h(px(32.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(hover)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(if self.settings.library_grid { accent } else { muted })
+                    .hover(|s| s.bg(sel))
+                    .child(glyph(
+                        if self.settings.library_grid {
+                            '\u{E8A9}'
+                        } else {
+                            '\u{E8FD}'
+                        },
+                        13.,
+                        muted,
+                    ))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.settings.library_grid = !this.settings.library_grid;
+                        save_settings(&this.settings);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("sort-combo")
+                    .w(px(88.))
+                    .flex_none()
+                    .h(px(32.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(hover)
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(sel))
+                    .child(div().text_xs().text_color(muted).child(sort_label))
+                    .child(glyph('\u{E70D}', 12., muted))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.sort_mode = (this.sort_mode + 1) % 3;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(32.))
+                    .gap_1()
+                    .children(
+                        ["All", "Favorites", "Recent", "Playing"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, name)| {
+                                let on = self.filter_on(i);
+                                let mut pill = div()
+                                    .id(("filter", i))
+                                    .flex_none()
+                                    .px_2()
+                                    .h_full()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(hover))
+                                    .child(div().child(name))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.filter_mode = i as i32;
+                                        cx.notify();
+                                    }));
+                                pill = if on {
+                                    pill.bg(sel).text_color(fg)
+                                } else {
+                                    pill.text_color(faint)
+                                };
+                                pill.into_any_element()
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+            )
             .child(
                 div()
                     .id("lib-filter-toggle")
@@ -3496,6 +3821,16 @@ impl Render for Studio {
                             })
                             .collect::<Vec<_>>(),
                     ),
+            )
+            .child(
+                Button::new("add-wallpaper")
+                    .label("+ Add")
+                    .flex_none()
+                    .h(px(32.))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        open_folder(&library_dir());
+                        this.refresh(cx);
+                    })),
             );
         // The Filter Results drawer (frame-rust): Show-only checkboxes
         // stacked on the pill set. Local kinds only — RW's library is
@@ -3709,11 +4044,6 @@ impl Render for Studio {
                 )
             .into_any_element();
 
-        // ---------- sidebar (flow) ----------
-        // ---------- sidebar (flow) ----------
-        let sidebar = self.render_sidebar(&sc, cx);
-
-
         // ---------- main column / inspector ----------
         let drawer_open = self.drawer_for;
         let main: AnyElement = if self.page == layout::PAGE_PREFERENCES {
@@ -3750,12 +4080,10 @@ impl Render for Studio {
             )
         };
 
-        // ---------- footer (full-width strip under the columns) ----------
-        let footer = self.render_footer(sel_poster.clone(), cx);
 
         // Live status pill (frame-rust's top-center pill): green dot +
         // playing wallpaper + fit, with a pause/resume glyph. Replaces the
-        // bare state text; the footer keeps the long-form status line.
+        // bare state text; the inspector keeps the long-form status.
         let live_pill: AnyElement = match &self.playing {
             Some(pl) if pl.active() => {
                 let dot_color = if pl.paused {
@@ -3764,7 +4092,6 @@ impl Render for Studio {
                     Hsla { h: 0.38, s: 0.70, l: 0.50, a: 1.0 }
                 };
                 let name = crate::file_name(&pl.path);
-                let paused_now = pl.paused;
                 div()
                     .id("live-pill")
                     .flex()
@@ -3787,27 +4114,6 @@ impl Render for Studio {
                             } else {
                                 format!("{name} · {}", pl.fit)
                             }),
-                    )
-                    .child(
-                        div()
-                            .id("live-pill-toggle")
-                            .w(px(22.))
-                            .h(px(18.))
-                            .flex_none()
-                            .rounded(px(4.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(muted)
-                            .hover(|s| s.bg(hover).text_color(fg))
-                            .child(glyph(
-                                if paused_now { '\u{E768}' } else { '\u{E769}' },
-                                11.,
-                                muted,
-                            ))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.toggle_pause(cx);
-                            })),
                     )
                     .into_any_element()
             }
@@ -3872,7 +4178,10 @@ impl Render for Studio {
                         _ => {}
                     }
                 } else if key == "escape" {
-                    if this.ctx_menu.is_some() {
+                    if this.hdr_menu {
+                        this.hdr_menu = false;
+                        cx.notify();
+                    } else if this.ctx_menu.is_some() {
                         this.ctx_menu = None;
                         this.ctx_armed = None;
                         cx.notify();
@@ -3905,6 +4214,10 @@ impl Render for Studio {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    if this.hdr_menu {
+                        this.hdr_menu = false;
+                        cx.notify();
+                    }
                     if this.ctx_menu.is_some() {
                         this.ctx_menu = None;
                         this.ctx_armed = None;
@@ -3934,18 +4247,20 @@ impl Render for Studio {
                 this.drag_hover = false;
                 this.import_paths(paths.0.iter(), cx);
             }))
-            // frame-rust's Wallpaper Engine folder-tab header: filled
-            // accent active tab (38px, taller than idle 36px), mono
-            // counts, live pill, then the transport group (pause /
-            // mute / next) frame-rust puts in the header.
+            // Header (one row, two groups): quiet underline tabs on
+            // the left, the live pill centered, and ONE transport
+            // cluster on the right — Apply (primary), pause, prev,
+            // next — with Restore/Refresh/Mute behind the `...`
+            // overflow. No giant filled tab blocks: the active tab is
+            // text + a 2px accent underline, so the row reads calm.
             .child(
                 TitleBar::new().bg(p.window_bg).child(
                     h_flex()
                         .w_full()
+                        .h(px(38.))
                         .items_center()
                         .gap_1()
-                        .px_2()
-                        .child(div().w(px(sc.sidebar.w)).flex_none())
+                        .px(px(10.))
                         .children(
                             [
                                 ("Installed", layout::PAGE_WALLPAPER, Some(self.videos.len())),
@@ -3964,58 +4279,36 @@ impl Render for Studio {
                                 let on = self.page == page_id;
                                 div()
                                     .id(("top-tab", page_id as u32))
-                                    .h(px(if on { 38. } else { 36. }))
-                                    .px_4()
+                                    .h_full()
+                                    .px(px(10.))
                                     .flex()
                                     .items_center()
-                                    .gap_2()
-                                    .rounded_t(px(5.))
-                                    .border_1()
-                                    .border_b_0()
-                                    .border_color(if on {
-                                        accent
-                                    } else {
-                                        Hsla {
-                                            h: 0.0,
-                                            s: 0.0,
-                                            l: 1.0,
-                                            a: 0.07,
-                                        }
-                                    })
+                                    .gap(px(6.))
+                                    .border_b_2()
+                                    .border_color(if on { accent } else { Hsla { a: 0.0, ..p.window_bg } })
                                     .cursor_pointer()
-                                    .when(on, |d| {
-                                        d.bg(accent)
-                                            .text_color(p.accent_text)
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    })
+                                    .text_color(if on { fg } else { muted })
+                                    .when(on, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                                     .when(!on, |d| {
-                                        d.bg(Hsla {
-                                            h: 0.0,
-                                            s: 0.0,
-                                            l: 1.0,
-                                            a: 0.055,
-                                        })
-                                        .text_color(muted)
-                                        .hover(|s| {
-                                            s.bg(Hsla {
-                                                h: 0.0,
-                                                s: 0.0,
-                                                l: 1.0,
-                                                a: 0.11,
-                                            })
-                                            .text_color(fg)
-                                        })
+                                        d.hover(|s| s.text_color(fg))
                                     })
-                                    .child(label)
+                                    .child(div().text_sm().child(label))
                                     .when_some(count, |d, n| {
                                         d.child(
                                             div()
                                                 .font_family("Cascadia Mono, Consolas, monospace")
                                                 .text_size(px(11.))
-                                                .opacity(0.72)
+                                                .text_color(muted)
                                                 .child(format!("{n}")),
                                         )
                                     })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _: &MouseDownEvent, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                        }),
+                                    )
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.goto_page(page_id, cx);
                                     }))
@@ -4023,83 +4316,222 @@ impl Render for Studio {
                             })
                             .collect::<Vec<_>>(),
                         )
-                        .child(div().flex_1().flex().justify_center().child(live_pill))
+                        .child(div().flex_1().min_w_0().flex().justify_center().child(live_pill))
                         .child(
-                            // Transport group (frame-rust header controls):
-                            // pause/resume, mute, next — same verbs as the
-                            // footer/pill so every surface agrees.
-                            h_flex()
-                                .gap_1()
+                            // Transport: Apply + pause/prev/next + overflow.
+                            // Restore, Refresh and Mute live in the menu so
+                            // the row stays one calm cluster.
+                            div()
+                                .relative()
+                                .flex_none()
                                 .child(
-                                    div()
-                                        .id("hdr-pause")
-                                        .w(px(28.))
-                                        .h(px(28.))
-                                        .rounded(px(4.))
-                                        .flex()
+                                    h_flex()
+                                        .gap(px(4.))
                                         .items_center()
-                                        .justify_center()
-                                        .text_color(muted)
-                                        .hover(|s| s.bg(hover).text_color(fg))
-                                        .child(glyph(
-                                            if self
-                                                .playing
-                                                .as_ref()
-                                                .map(|pl| pl.paused)
-                                                .unwrap_or(false)
-                                            {
-                                                '\u{E768}'
-                                            } else {
-                                                '\u{E769}'
-                                            },
-                                            12.,
-                                            muted,
-                                        ))
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.toggle_pause(cx);
-                                        })),
+                                        .child(
+                                            div()
+                                                .id("hdr-apply")
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|_, _: &MouseDownEvent, window, cx| {
+                                                        window.prevent_default();
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .h(px(28.))
+                                                .px(px(12.))
+                                                .rounded(px(6.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .bg(accent)
+                                                .text_color(p.accent_text)
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .cursor_pointer()
+                                                .tooltip(crate::ui::tip::tip(&p, "Apply selected wallpaper"))
+                                                .child(if self.busy == Some("apply") {
+                                                    "Applying..."
+                                                } else {
+                                                    "Apply"
+                                                })
+                                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                    this.apply(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("hdr-pause")
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|_, _: &MouseDownEvent, window, cx| {
+                                                        window.prevent_default();
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .w(px(28.))
+                                                .h(px(28.))
+                                                .rounded(px(6.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(
+                                                    if self.playing.as_ref().map(|pl| pl.paused).unwrap_or(false) {
+                                                        accent
+                                                    } else {
+                                                        muted
+                                                    },
+                                                )
+                                                .hover(|s| s.bg(hover).text_color(fg))
+                                                .tooltip(crate::ui::tip::tip(&p, if self.playing.as_ref().map(|pl| pl.paused).unwrap_or(false) { "Resume wallpaper" } else { "Pause wallpaper" }))
+                                                .child(glyph(
+                                                    if self
+                                                        .playing
+                                                        .as_ref()
+                                                        .map(|pl| pl.paused)
+                                                        .unwrap_or(false)
+                                                    {
+                                                        '\u{E768}'
+                                                    } else {
+                                                        '\u{E769}'
+                                                    },
+                                                    12.,
+                                                    muted,
+                                                ))
+                                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                    this.toggle_pause(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("hdr-prev")
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|_, _: &MouseDownEvent, window, cx| {
+                                                        window.prevent_default();
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .w(px(28.))
+                                                .h(px(28.))
+                                                .rounded(px(6.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(muted)
+                                                .hover(|s| s.bg(hover).text_color(fg))
+                                                .tooltip(crate::ui::tip::tip(&p, "Previous library wallpaper"))
+                                                .child(glyph('\u{E70E}', 12., muted))
+                                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                    this.step_selection(-1, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("hdr-next")
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|_, _: &MouseDownEvent, window, cx| {
+                                                        window.prevent_default();
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .w(px(28.))
+                                                .h(px(28.))
+                                                .rounded(px(6.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(muted)
+                                                .hover(|s| s.bg(hover).text_color(fg))
+                                                .tooltip(crate::ui::tip::tip(&p, "Next wallpaper (playback)"))
+                                                .child(glyph('\u{E893}', 12., muted))
+                                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                    this.next_wallpaper(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("hdr-menu-btn")
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|_, _: &MouseDownEvent, window, cx| {
+                                                        window.prevent_default();
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .w(px(28.))
+                                                .h(px(28.))
+                                                .rounded(px(6.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(if self.hdr_menu { accent } else { muted })
+                                                .when(self.hdr_menu, |d| d.bg(hover))
+                                                .hover(|s| s.bg(hover).text_color(fg))
+                                                .tooltip(crate::ui::tip::tip(&p, "More actions"))
+                                                .child(glyph('\u{E712}', 14., muted))
+                                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                    this.hdr_menu = !this.hdr_menu;
+                                                    cx.notify();
+                                                })),
+                                        ),
                                 )
-                                .child(
-                                    div()
-                                        .id("hdr-mute")
-                                        .h(px(28.))
-                                        .px_2()
-                                        .rounded(px(4.))
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .text_xs()
-                                        .text_color(if self.settings.audio_muted {
-                                            muted
-                                        } else {
-                                            accent
-                                        })
-                                        .hover(|s| s.bg(hover))
-                                        .child(if self.settings.audio_muted {
-                                            "Muted"
-                                        } else {
-                                            "Audio"
-                                        })
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.toggle_mute(cx);
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id("hdr-next")
-                                        .h(px(28.))
-                                        .px_2()
-                                        .rounded(px(4.))
-                                        .flex()
-                                        .items_center()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .hover(|s| s.bg(hover).text_color(fg))
-                                        .child("Next ▸")
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.next_wallpaper(cx);
-                                        })),
-                                ),
+                                .when(self.hdr_menu, |d| {
+                                    let muted2 = muted;
+                                    let accent2 = accent;
+                                    let hover2 = hover;
+                                    let danger = p.danger;
+                                    let row = |id: &'static str, label: String, active: bool, verb: &'static str, cx: &mut Context<Self>| {
+                                        div()
+                                            .id(id)
+                                            .h(px(30.))
+                                            .px(px(12.))
+                                            .rounded(px(4.))
+                                            .flex()
+                                            .items_center()
+                                            .text_sm()
+                                            .cursor_pointer()
+                                            .text_color(if active { accent2 } else { fg })
+                                            .hover(|s| s.bg(hover2))
+                                            .child(label)
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                this.hdr_menu = false;
+                                                match verb {
+                                                    "restore" => this.stop(cx),
+                                                    "refresh" => this.refresh(cx),
+                                                    "mute" => this.toggle_mute(cx),
+                                                    "nextlib" => this.step_selection(1, cx),
+                                                    _ => {}
+                                                }
+                                                cx.notify();
+                                            }))
+                                    };
+                                    let _ = (muted2, danger);
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .right(px(0.))
+                                            .top(px(34.))
+                                            .child(
+                                                v_flex()
+                                                    .w(px(220.))
+                                                    .p(px(4.))
+                                                    .gap(px(2.))
+                                                    .rounded(px(8.))
+                                                    .border_1()
+                                                    .border_color(border)
+                                                    .bg(p.card_bg)
+                                                    .shadow_lg()
+                                                    .child(row("hdr-m-restore", "Restore (stop wallpaper)".into(), false, "restore", cx))
+                                                    .child(row("hdr-m-refresh", "Refresh library".into(), false, "refresh", cx))
+                                                    .child(row("hdr-m-nextlib", "Next library wallpaper".into(), false, "nextlib", cx))
+                                                    .child(div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(border))
+                                                    .child(row("hdr-m-mute", if self.settings.audio_muted { "Unmute wallpaper".into() } else { "Mute wallpaper".into() }, !self.settings.audio_muted, "mute", cx))
+                                                    .into_any_element(),
+                                            ),
+                                    )
+                                }),
                         ),
                 ),
             )
@@ -4120,7 +4552,6 @@ impl Render for Studio {
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
-                                    .child(sidebar)
                                     .child(
                                         div()
                                             .flex_1()
@@ -4132,8 +4563,7 @@ impl Render for Studio {
                                             .pb_3()
                                             .child(main),
                                     ),
-                            )
-                            .child(footer),
+                            ),
                     )
                     .child(self.toast_layer())
                     .when(self.palette_open, |d| {
@@ -4195,6 +4625,32 @@ fn glass_washes(dark: bool, surface: u8) -> (f32, f32) {
 }
 
 /// Brings the studio window back from the tray (or the taskbar) and to the front.
+#[derive(Clone, Copy, PartialEq)]
+enum WinState {
+    Hidden,
+    Minimized,
+    Normal,
+}
+
+/// Pure read of the window's visibility for selector restore.
+fn win_state(window: &Window) -> WinState {
+    let hwnd = hwnd_of(window);
+    if hwnd == 0 {
+        return WinState::Normal;
+    }
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        let h = windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void);
+        if !IsWindowVisible(h).as_bool() {
+            WinState::Hidden
+        } else if IsIconic(h).as_bool() {
+            WinState::Minimized
+        } else {
+            WinState::Normal
+        }
+    }
+}
+
 fn show_window(window: &Window) {
     let hwnd = hwnd_of(window);
     if hwnd != 0 {
@@ -4331,7 +4787,8 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            crate::ui_font::register_fonts(cx);
+            // Inal Sans registers lazily when the setting (or the font
+            // list) names it — no boot-time register_fonts (RF story).
             let rusty_text = rustyfiles_settings();
             let text = rusty_text.as_str();
             // studio settings: accent + font + text size (RustyFiles' story)
@@ -4343,6 +4800,7 @@ fn main() {
             );
             let (accent_base, font_family, text_px) = {
                 let base = accent_base.unwrap_or(if p.dark { 0x2DD4BF } else { 0x0F766E });
+                crate::ui_font::prepare(&ui_settings.font_family, cx);
                 let fam = crate::ui_font::font(cx, &ui_settings.font_family).to_string();
                 let px = crate::state::rem_for_percent(ui_settings.text_percent);
                 (base, fam, px)

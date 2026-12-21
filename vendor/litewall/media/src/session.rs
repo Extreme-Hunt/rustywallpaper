@@ -54,13 +54,13 @@ pub const VIDEO_FAILED_MESSAGE: u32 = WM_APP + 6;
 pub const VIDEO_RETIRED_MESSAGE: u32 = WM_APP + 9;
 pub const VIDEO_WAITING_MESSAGE: u32 = WM_APP + 10;
 
-const READ_TIMEOUT_TICKS: i64 = 30_000_000;
-const OCCLUSION_PROBE_TICKS: i64 = 5_000_000;
-const RETIREMENT_TICKS: i64 = 30_000_000;
-const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
-const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+pub(crate) const READ_TIMEOUT_TICKS: i64 = 30_000_000;
+pub(crate) const OCCLUSION_PROBE_TICKS: i64 = 5_000_000;
+pub(crate) const RETIREMENT_TICKS: i64 = 30_000_000;
+pub(crate) const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
+pub(crate) const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
 
-fn now_ticks() -> i64 {
+pub(crate) fn now_ticks() -> i64 {
     use std::sync::OnceLock;
     use std::time::Instant;
     static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -209,13 +209,13 @@ impl Clone for Binding {
     }
 }
 
-struct BindingControl {
-    binding: Binding,
-    alive: AtomicBool,
-    remove: AtomicBool,
-    installed: AtomicBool,
-    retired: AtomicBool,
-    retirement_notified: AtomicBool,
+pub(crate) struct BindingControl {
+    pub(crate) binding: Binding,
+    pub(crate) alive: AtomicBool,
+    pub(crate) remove: AtomicBool,
+    pub(crate) installed: AtomicBool,
+    pub(crate) retired: AtomicBool,
+    pub(crate) retirement_notified: AtomicBool,
 }
 
 // `Binding` is immutable after publication and the mutable flags are atomics;
@@ -224,7 +224,7 @@ unsafe impl Send for BindingControl {}
 unsafe impl Sync for BindingControl {}
 
 #[derive(Clone)]
-enum SamplePayload {
+pub(crate) enum SamplePayload {
     Media(IMFSample),
     Bgra {
         pixels: Arc<Vec<u8>>,
@@ -239,31 +239,31 @@ unsafe impl Send for SamplePayload {}
 unsafe impl Sync for SamplePayload {}
 
 #[derive(Clone, Copy)]
-struct SendHwnd(windows::Win32::Foundation::HWND);
+pub(crate) struct SendHwnd(windows::Win32::Foundation::HWND);
 
 // HWND is process-wide and thread-agnostic for posting. No Rust reference or
 // borrowed object is carried across the thread boundary.
 unsafe impl Send for SendHwnd {}
 unsafe impl Sync for SendHwnd {}
 
-struct CallbackState {
+pub(crate) struct CallbackState {
     result: Option<ReadResult>,
     request: ProducerToken,
     closing: bool,
 }
 
-struct ReadResult {
-    status: HRESULT,
-    flags: u32,
-    pts: i64,
-    sample: Option<SamplePayload>,
-    token: ProducerToken,
+pub(crate) struct ReadResult {
+    pub(crate) status: HRESULT,
+    pub(crate) flags: u32,
+    pub(crate) pts: i64,
+    pub(crate) sample: Option<SamplePayload>,
+    pub(crate) token: ProducerToken,
 }
 
-struct CallbackShared {
-    state: Mutex<CallbackState>,
-    available: Event,
-    flushed: Event,
+pub(crate) struct CallbackShared {
+    pub(crate) state: Mutex<CallbackState>,
+    pub(crate) available: Event,
+    pub(crate) flushed: Event,
 }
 
 impl CallbackShared {
@@ -300,7 +300,7 @@ impl CallbackShared {
 }
 
 #[implement(IMFSourceReaderCallback)]
-struct ReaderCallback {
+pub(crate) struct ReaderCallback {
     shared: Arc<CallbackShared>,
 }
 
@@ -350,13 +350,13 @@ impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
     }
 }
 
-struct Reader {
-    reader: Option<IMFSourceReader>,
-    callback_interface: Option<IMFSourceReaderCallback>,
-    callback: Option<Arc<CallbackShared>>,
-    pending: bool,
-    flushing: bool,
-    closed: bool,
+pub(crate) struct Reader {
+    pub(crate) reader: Option<IMFSourceReader>,
+    pub(crate) callback_interface: Option<IMFSourceReaderCallback>,
+    pub(crate) callback: Option<Arc<CallbackShared>>,
+    pub(crate) pending: bool,
+    pub(crate) flushing: bool,
+    pub(crate) closed: bool,
 }
 
 impl Reader {
@@ -425,7 +425,7 @@ impl Drop for Reader {
     }
 }
 
-enum DomainMedia {
+pub(crate) enum DomainMedia {
     Video,
     Gif {
         frames: Vec<Arc<Vec<u8>>>,
@@ -442,84 +442,84 @@ enum DomainMedia {
     },
 }
 
-struct ProducerState {
-    id: u64,
-    asset_file: Option<OwnedHandle>,
-    source: Reader,
-    timeline: policy::Timeline,
-    epoch: u64,
-    assignment_epoch: u64,
-    generations: Generations,
-    format: VideoFormat,
-    media: DomainMedia,
-    eos: bool,
-    trimmed: bool,
-    empty_reads: u32,
-    corrupt_reads: u32,
-    resolved_width: u32,
-    resolved_height: u32,
-    decoder_array_size: u32,
-    pending_since: i64,
+pub(crate) struct ProducerState {
+    pub(crate) id: u64,
+    pub(crate) asset_file: Option<OwnedHandle>,
+    pub(crate) source: Reader,
+    pub(crate) timeline: policy::Timeline,
+    pub(crate) epoch: u64,
+    pub(crate) assignment_epoch: u64,
+    pub(crate) generations: Generations,
+    pub(crate) format: VideoFormat,
+    pub(crate) media: DomainMedia,
+    pub(crate) eos: bool,
+    pub(crate) trimmed: bool,
+    pub(crate) empty_reads: u32,
+    pub(crate) corrupt_reads: u32,
+    pub(crate) resolved_width: u32,
+    pub(crate) resolved_height: u32,
+    pub(crate) decoder_array_size: u32,
+    pub(crate) pending_since: i64,
 }
 
-struct DomainState {
-    lease: Lease,
-    native: Option<Arc<AdapterDomain>>,
-    assignment: Config,
-    effective_rate: i32,
-    producer: ProducerState,
-    fanout: Option<ProducerFanout<SamplePayload>>,
-    running: bool,
-    retiring: bool,
-    closed: bool,
-    quarantined: bool,
-    removed: bool,
-    retirement_end: i64,
-    failure: String,
-    closed_reads: u64,
-    closed_decoded: u64,
-    closed_high_water: usize,
-    sw_fallback_attempted: bool,
-    post_warmup_trimmed: bool,
+pub(crate) struct DomainState {
+    pub(crate) lease: Lease,
+    pub(crate) native: Option<Arc<AdapterDomain>>,
+    pub(crate) assignment: Config,
+    pub(crate) effective_rate: i32,
+    pub(crate) producer: ProducerState,
+    pub(crate) fanout: Option<ProducerFanout<SamplePayload>>,
+    pub(crate) running: bool,
+    pub(crate) retiring: bool,
+    pub(crate) closed: bool,
+    pub(crate) quarantined: bool,
+    pub(crate) removed: bool,
+    pub(crate) retirement_end: i64,
+    pub(crate) failure: String,
+    pub(crate) closed_reads: u64,
+    pub(crate) closed_decoded: u64,
+    pub(crate) closed_high_water: usize,
+    pub(crate) sw_fallback_attempted: bool,
+    pub(crate) post_warmup_trimmed: bool,
 }
 
-struct PresenterRecord {
-    control: Arc<BindingControl>,
-    domain: usize,
-    output: Arc<OutputRecord>,
-    identity: PresenterIdentity,
-    native: Option<VideoPresenter>,
-    current: Option<FrameRef<SamplePayload>>,
-    gpu_key: Option<PresenterIdentity>,
-    complete: Option<windows::Win32::Graphics::Direct3D11::ID3D11Query>,
-    demand: policy::Demand,
-    previously_active: bool,
-    first: bool,
-    first_after_loop: bool,
-    rendered: bool,
-    previous_present_us: i64,
-    last_submit_ticks: i64,
-    next_cap_due_ticks: i64,
-    last_occlusion_probe: i64,
-    submitted_at: i64,
-    presents: u64,
-    width: u32,
-    height: u32,
-    fit: String,
-    transition_last_sample: Option<SamplePayload>,
-    transition_complete: Option<windows::Win32::Graphics::Direct3D11::ID3D11Query>,
-    transition_next_tick: i64,
+pub(crate) struct PresenterRecord {
+    pub(crate) control: Arc<BindingControl>,
+    pub(crate) domain: usize,
+    pub(crate) output: Arc<OutputRecord>,
+    pub(crate) identity: PresenterIdentity,
+    pub(crate) native: Option<VideoPresenter>,
+    pub(crate) current: Option<FrameRef<SamplePayload>>,
+    pub(crate) gpu_key: Option<PresenterIdentity>,
+    pub(crate) complete: Option<windows::Win32::Graphics::Direct3D11::ID3D11Query>,
+    pub(crate) demand: policy::Demand,
+    pub(crate) previously_active: bool,
+    pub(crate) first: bool,
+    pub(crate) first_after_loop: bool,
+    pub(crate) rendered: bool,
+    pub(crate) previous_present_us: i64,
+    pub(crate) last_submit_ticks: i64,
+    pub(crate) next_cap_due_ticks: i64,
+    pub(crate) last_occlusion_probe: i64,
+    pub(crate) submitted_at: i64,
+    pub(crate) presents: u64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) fit: String,
+    pub(crate) transition_last_sample: Option<SamplePayload>,
+    pub(crate) transition_complete: Option<windows::Win32::Graphics::Direct3D11::ID3D11Query>,
+    pub(crate) transition_next_tick: i64,
     /// Outgoing domain held alive for the reveal (item 1): while a transition
     /// runs, the old producer keeps decoding and its latest frame is blitted into the
     /// presenter's prev texture each transition tick, so the unrevealed side keeps
     /// playing. Released (detach + begin_empty retire) when the transition finishes.
-    transition_old_domain: Option<usize>,
-    transition_old_identity: Option<PresenterIdentity>,
-    transition_old_format: Option<VideoFormat>,
-    transition_old_seq: u64,
-    traced_revision: u64,
-    retired: bool,
-    preunlock_priming: bool,
+    pub(crate) transition_old_domain: Option<usize>,
+    pub(crate) transition_old_identity: Option<PresenterIdentity>,
+    pub(crate) transition_old_format: Option<VideoFormat>,
+    pub(crate) transition_old_seq: u64,
+    pub(crate) traced_revision: u64,
+    pub(crate) retired: bool,
+    pub(crate) preunlock_priming: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,59 +556,59 @@ pub struct MediaSwapRequest {
     pub preloaded: Option<crate::preloader::PreloadedAsset>,
 }
 
-struct MediaShared {
-    control: SendHwnd,
-    config: Config,
-    changed: Event,
-    ack: Event,
-    snapshot_done: Event,
-    owner_done: Event,
-    stop: AtomicBool,
-    snapshot_requested: AtomicBool,
-    finished: AtomicBool,
-    native_refresh_requested: AtomicBool,
-    trim_requested: AtomicBool,
-    presentation_blocked_hint: AtomicBool,
-    device_invalidation_requested: AtomicBool,
-    fullscreen_active: AtomicBool,
-    audio_muted_effective: AtomicBool,
+pub(crate) struct MediaShared {
+    pub(crate) control: SendHwnd,
+    pub(crate) config: Config,
+    pub(crate) changed: Event,
+    pub(crate) ack: Event,
+    pub(crate) snapshot_done: Event,
+    pub(crate) owner_done: Event,
+    pub(crate) stop: AtomicBool,
+    pub(crate) snapshot_requested: AtomicBool,
+    pub(crate) finished: AtomicBool,
+    pub(crate) native_refresh_requested: AtomicBool,
+    pub(crate) trim_requested: AtomicBool,
+    pub(crate) presentation_blocked_hint: AtomicBool,
+    pub(crate) device_invalidation_requested: AtomicBool,
+    pub(crate) fullscreen_active: AtomicBool,
+    pub(crate) audio_muted_effective: AtomicBool,
     /// Shared spectrum snapshot cell (frame-rust port): the owner thread's
     /// `AudioController` publishes here; `VideoSession::audio_spectrum` reads.
-    spectrum: Arc<Mutex<crate::fft::AudioSpectrumSnapshot>>,
-    ignore_dxgi_occlusion: AtomicBool,
-    force_software_decode: AtomicBool,
-    settings_dirty: AtomicBool,
-    live_dirty: AtomicBool,
-    swap_dirty: AtomicBool,
-    adaptive_dirty: AtomicBool,
-    adaptive: Mutex<AdaptiveDirective>,
-    detected_tier: AtomicU8,
-    sw_decode_active: AtomicBool,
-    bindings: Mutex<Vec<Arc<BindingControl>>>,
-    last_outputs: Mutex<HashMap<u64, OutputIdentity>>,
-    settings: Mutex<SettingsRequest>,
-    fit_updates: Mutex<Vec<(Option<OutputIdentity>, String)>>,
-    span_crops: Mutex<Vec<(OutputIdentity, Option<windows::Win32::Foundation::RECT>)>>,
-    resizes: Mutex<Vec<(OutputIdentity, u32, u32)>>,
-    swap_requests: Mutex<Vec<MediaSwapRequest>>,
-    swap_done: Event,
-    swap_result: Mutex<Result<()>>,
-    info: Mutex<Json>,
-    error: Mutex<String>,
-    output_errors: Mutex<HashMap<u64, (OutputIdentity, String)>>,
-    device_error: AtomicBool,
-    counters: Counters,
-    publications: OwnerTrace,
-    trace: OwnerTrace,
-    owner_tid: AtomicU64,
-    gate_acks: AtomicU64,
-    admissions: AtomicU64,
-    timer_arms: AtomicU64,
-    timer_disarms: AtomicU64,
-    first_output: Arc<OutputRecord>,
+    pub(crate) spectrum: Arc<Mutex<crate::fft::AudioSpectrumSnapshot>>,
+    pub(crate) ignore_dxgi_occlusion: AtomicBool,
+    pub(crate) force_software_decode: AtomicBool,
+    pub(crate) settings_dirty: AtomicBool,
+    pub(crate) live_dirty: AtomicBool,
+    pub(crate) swap_dirty: AtomicBool,
+    pub(crate) adaptive_dirty: AtomicBool,
+    pub(crate) adaptive: Mutex<AdaptiveDirective>,
+    pub(crate) detected_tier: AtomicU8,
+    pub(crate) sw_decode_active: AtomicBool,
+    pub(crate) bindings: Mutex<Vec<Arc<BindingControl>>>,
+    pub(crate) last_outputs: Mutex<HashMap<u64, OutputIdentity>>,
+    pub(crate) settings: Mutex<SettingsRequest>,
+    pub(crate) fit_updates: Mutex<Vec<(Option<OutputIdentity>, String)>>,
+    pub(crate) span_crops: Mutex<Vec<(OutputIdentity, Option<windows::Win32::Foundation::RECT>)>>,
+    pub(crate) resizes: Mutex<Vec<(OutputIdentity, u32, u32)>>,
+    pub(crate) swap_requests: Mutex<Vec<MediaSwapRequest>>,
+    pub(crate) swap_done: Event,
+    pub(crate) swap_result: Mutex<Result<()>>,
+    pub(crate) info: Mutex<Json>,
+    pub(crate) error: Mutex<String>,
+    pub(crate) output_errors: Mutex<HashMap<u64, (OutputIdentity, String)>>,
+    pub(crate) device_error: AtomicBool,
+    pub(crate) counters: Counters,
+    pub(crate) publications: OwnerTrace,
+    pub(crate) trace: OwnerTrace,
+    pub(crate) owner_tid: AtomicU64,
+    pub(crate) gate_acks: AtomicU64,
+    pub(crate) admissions: AtomicU64,
+    pub(crate) timer_arms: AtomicU64,
+    pub(crate) timer_disarms: AtomicU64,
+    pub(crate) first_output: Arc<OutputRecord>,
 }
 
-struct SettingsRequest {
+pub(crate) struct SettingsRequest {
     common: PlaybackSettings,
     rate: i32,
     changed: bool,
@@ -616,18 +616,18 @@ struct SettingsRequest {
 }
 
 #[derive(Clone)]
-struct OutputSettings {
+pub(crate) struct OutputSettings {
     output: OutputIdentity,
     settings: PlaybackSettings,
     rate: i32,
 }
 
 impl MediaShared {
-    fn bindings(&self) -> Vec<Arc<BindingControl>> {
+    pub(crate) fn bindings(&self) -> Vec<Arc<BindingControl>> {
         self.bindings.lock().unwrap().clone()
     }
 
-    fn post(&self, message: u32, output: &OutputRecord) {
+    pub(crate) fn post(&self, message: u32, output: &OutputRecord) {
         let _ = unsafe {
             PostMessageW(
                 Some(self.control.0),
@@ -644,8 +644,8 @@ pub struct VideoSession {
     owner: Option<JoinHandle<()>>,
 }
 
-struct MediaApartment {
-    initialized: bool,
+pub(crate) struct MediaApartment {
+    pub(crate) initialized: bool,
 }
 
 impl MediaApartment {
@@ -1315,7 +1315,7 @@ impl Drop for VideoSession {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum OwnerWake {
+pub(crate) enum OwnerWake {
     Control,
     Timer,
     Budget,
@@ -1324,14 +1324,14 @@ enum OwnerWake {
     Capacity,
 }
 
-struct WaitEntry {
+pub(crate) struct WaitEntry {
     kind: OwnerWake,
     identity: PresenterIdentity,
 }
 
-struct OwnerWaitSet {
-    handles: Vec<windows::Win32::Foundation::HANDLE>,
-    entries: Vec<WaitEntry>,
+pub(crate) struct OwnerWaitSet {
+    pub(crate) handles: Vec<windows::Win32::Foundation::HANDLE>,
+    pub(crate) entries: Vec<WaitEntry>,
 }
 
 impl OwnerWaitSet {
@@ -1388,7 +1388,7 @@ impl OwnerWaitSet {
     }
 }
 
-fn propvariant_i64(value: i64) -> PROPVARIANT {
+pub(crate) fn propvariant_i64(value: i64) -> PROPVARIANT {
     {
         let inner = PROPVARIANT_0_0 {
             vt: VT_I8,
@@ -1403,9 +1403,9 @@ fn propvariant_i64(value: i64) -> PROPVARIANT {
     }
 }
 
-const MF_E_INVALIDREQUEST_HR: u32 = 0xC00D_36B2;
+pub(crate) const MF_E_INVALIDREQUEST_HR: u32 = 0xC00D_36B2;
 
-fn retry_mf_invalid_request<F>(mut op: F) -> windows::core::Result<()>
+pub(crate) fn retry_mf_invalid_request<F>(mut op: F) -> windows::core::Result<()>
 where
     F: FnMut() -> windows::core::Result<()>,
 {
@@ -1427,7 +1427,7 @@ where
     last
 }
 
-fn open_video_reader(wide: &[u16], native: &AdapterDomain, hw: bool) -> Result<(Reader, VideoFormat)> {
+pub(crate) fn open_video_reader(wide: &[u16], native: &AdapterDomain, hw: bool) -> Result<(Reader, VideoFormat)> {
     let callback_shared = CallbackShared::new()?;
     let callback_interface: IMFSourceReaderCallback = ReaderCallback {
         shared: callback_shared.clone(),
@@ -1478,6 +1478,10 @@ fn open_video_reader(wide: &[u16], native: &AdapterDomain, hw: bool) -> Result<(
         },
         "video processing mode",
     )?;
+    // frame-rust sets low-latency on its source-reader attributes too:
+    // it trims decoder lookahead/buffering, which is pure surface-pool
+    // waste on a wallpaper that must not lag a reveal.
+    let _ = unsafe { attributes.SetUINT32(&MF_LOW_LATENCY, 1) };
     let reader = hr(
         unsafe {
             MFCreateSourceReaderFromURL(windows::core::PCWSTR(wide.as_ptr()), &attributes)
@@ -1502,7 +1506,7 @@ fn open_video_reader(wide: &[u16], native: &AdapterDomain, hw: bool) -> Result<(
     ))
 }
 
-fn build_producer_compatibility(
+pub(crate) fn build_producer_compatibility(
     native: &AdapterDomain,
     asset: AssetRevision,
     format: &VideoFormat,
@@ -1542,29 +1546,29 @@ fn build_producer_compatibility(
     }
 }
 
-struct MediaOwner {
-    shared: Arc<MediaShared>,
-    domains: Vec<DomainState>,
+pub(crate) struct MediaOwner {
+    pub(crate) shared: Arc<MediaShared>,
+    pub(crate) domains: Vec<DomainState>,
     /// readers replaced by a hot swap: closed in the background, reaped off the command path
-    retired_readers: Vec<Reader>,
+    pub(crate) retired_readers: Vec<Reader>,
     /// outgoing producers held open for a reveal (item 1), by domain index. Their
     /// readers are NOT in `retired_readers` until the reveal ends; `begin_empty`
     /// skips these domains so they are not retired mid-reveal.
-    held_reveal_domains: Vec<usize>,
-    presenters: Vec<PresenterRecord>,
-    dispatch: PresenterDispatcher,
-    ledger: AdapterDomains,
-    next_producer: u64,
-    timer: Option<OwnedHandle>,
-    armed_due: Option<i64>,
-    qos: ThreadQos,
-    audio: crate::audio::AudioController,
-    audio_domain: Option<usize>,
-    fps_cap: u32,
-    adaptive: AdaptiveDirective,
-    initial_info: bool,
-    was_active: bool,
-    waits: OwnerWaitSet,
+    pub(crate) held_reveal_domains: Vec<usize>,
+    pub(crate) presenters: Vec<PresenterRecord>,
+    pub(crate) dispatch: PresenterDispatcher,
+    pub(crate) ledger: AdapterDomains,
+    pub(crate) next_producer: u64,
+    pub(crate) timer: Option<OwnedHandle>,
+    pub(crate) armed_due: Option<i64>,
+    pub(crate) qos: ThreadQos,
+    pub(crate) audio: crate::audio::AudioController,
+    pub(crate) audio_domain: Option<usize>,
+    pub(crate) fps_cap: u32,
+    pub(crate) adaptive: AdaptiveDirective,
+    pub(crate) initial_info: bool,
+    pub(crate) was_active: bool,
+    pub(crate) waits: OwnerWaitSet,
 }
 
 impl MediaOwner {
@@ -2487,7 +2491,7 @@ impl MediaOwner {
         }
     }
 
-    fn fallback_domain_to_software(&mut self, domain_index: usize) -> Result<()> {
+    pub(crate) fn fallback_domain_to_software(&mut self, domain_index: usize) -> Result<()> {
         if domain_index >= self.domains.len() {
             return Err(Error::new("domain out of range"));
         }
@@ -3526,7 +3530,7 @@ impl MediaOwner {
         }
     }
 
-    fn service_retired_readers(&mut self) {
+    pub(crate) fn service_retired_readers(&mut self) {
         let mut index = 0;
         while index < self.retired_readers.len() {
             let reader = &mut self.retired_readers[index];
@@ -3553,7 +3557,7 @@ impl MediaOwner {
     /// consumer from the old fanout, drop the held domain from the reveal hold list,
     /// and retire the old domain via `begin_empty` (its reader then closes through
     /// the normal retire path). Called when the transition finishes or is cleared.
-    fn release_transition_old(&mut self, p_idx: usize) {
+    pub(crate) fn release_transition_old(&mut self, p_idx: usize) {
         let Some(old_domain) = self.presenters[p_idx].transition_old_domain.take() else {
             return;
         };
@@ -3589,7 +3593,7 @@ impl MediaOwner {
     /// Blits the held outgoing producer's latest frame into the presenter's prev
     /// texture (item 1), so the unrevealed side of the reveal keeps playing.
     /// Returns true when a new outgoing frame was blitted.
-    fn blit_transition_old(&mut self, p_idx: usize) -> bool {
+    pub(crate) fn blit_transition_old(&mut self, p_idx: usize) -> bool {
         let Some(old_domain) = self.presenters[p_idx].transition_old_domain else {
             return false;
         };
@@ -3643,179 +3647,6 @@ impl MediaOwner {
                 true
             }
             Err(_) => false,
-        }
-    }
-
-    fn service_transitions(&mut self, content_deadline: &mut i64) {
-        const TRANSITION_FRAME_TICKS: i64 = 166_667; // ~60 FPS
-        self.service_retired_readers();
-        let now = now_ticks();
-        let nonblocking = self.shared.bindings().len() > 1;
-        let ignore_occ = self.shared.ignore_dxgi_occlusion.load(Ordering::Relaxed);
-        for p_idx in 0..self.presenters.len() {
-            if self.presenters[p_idx].retired {
-                continue;
-            }
-            let identity = self.presenters[p_idx].identity;
-            let domain_idx = self.presenters[p_idx].domain;
-            let eligible = self.dispatch.find(identity).is_some_and(|s| {
-                s.eligible && !(s.capacity_waiting && !s.capacity_ready)
-            });
-            let active_and_started = self.presenters[p_idx]
-                .native
-                .as_ref()
-                .is_some_and(|n| n.transition_active() && n.transition_started());
-            if !eligible || !active_and_started {
-                if !eligible {
-                    if let Some(native) = self.presenters[p_idx].native.as_mut() {
-                        if native.transition_active() {
-                            native.clear_transition_state();
-                        }
-                    }
-                    self.presenters[p_idx].transition_last_sample = None;
-                    self.presenters[p_idx].transition_complete = None;
-                    self.presenters[p_idx].transition_next_tick = 0;
-                    self.release_transition_old(p_idx);
-                }
-                continue;
-            }
-            let next_tick = self.presenters[p_idx].transition_next_tick;
-            if next_tick > now {
-                *content_deadline = (*content_deadline).min(next_tick);
-                continue;
-            }
-            if self.presenters[p_idx].current.is_some() {
-                match self.release_gpu(p_idx) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        *content_deadline = (*content_deadline).min(now + 40_000);
-                        continue;
-                    }
-                    Err(_) => continue,
-                }
-            }
-            if let Some(query) = self.presenters[p_idx].transition_complete.clone() {
-                let done = self.domains[domain_idx]
-                    .native
-                    .as_ref()
-                    .and_then(|d| d.complete(Some(&query)).ok())
-                    .unwrap_or(true);
-                if !done {
-                    *content_deadline = (*content_deadline).min(now + 40_000);
-                    continue;
-                }
-                self.presenters[p_idx].transition_complete = None;
-            }
-
-            // Item 1: keep the outgoing side playing — blit the held old
-            // producer's latest frame into the prev texture BEFORE advancing the
-            // reveal, so this tick's frame already shows the current old frame.
-            let _blitted = self.blit_transition_old(p_idx);
-
-            let finished = {
-                let Some(native) = self.presenters[p_idx].native.as_mut() else {
-                    continue;
-                };
-                let (_alpha, done) = native.advance_transition(now);
-                done
-            };
-            let promoted_dcomp = if finished {
-                self.presenters[p_idx]
-                    .native
-                    .as_mut()
-                    .is_some_and(|n| n.finish_transition())
-            } else {
-                false
-            };
-            if finished {
-                // Reveal over: the outgoing producer can retire now (back to one
-                // decoder). finish_transition above already dropped the prev tex.
-                self.release_transition_old(p_idx);
-            }
-
-            let presents = self.presenters[p_idx].presents as u32;
-            let (is_image, is_bgra, is_sw_nv12, fmt_w, fmt_h) = {
-                let dom = &self.domains[domain_idx];
-                (
-                    matches!(dom.producer.media, DomainMedia::Image { .. }),
-                    dom.producer.format.is_bgra,
-                    dom.producer.format.is_sw_nv12,
-                    dom.producer.format.width,
-                    dom.producer.format.height,
-                )
-            };
-            let mut sample_opt = self.presenters[p_idx].transition_last_sample.clone();
-            if sample_opt.is_none() && !is_image {
-                sample_opt = self.domains[domain_idx]
-                    .fanout
-                    .as_ref()
-                    .and_then(|f| f.latest())
-                    .map(|f| f.payload.clone());
-            }
-
-            let rendered = {
-                let Some(native) = self.presenters[p_idx].native.as_mut() else {
-                    continue;
-                };
-                if is_image {
-                    native.reblit_staging(presents)
-                } else if let Some(ref payload) = sample_opt {
-                    match payload {
-                        SamplePayload::Media(sample) => {
-                            native.render_sample(sample, presents, is_bgra, is_sw_nv12, fmt_w, fmt_h)
-                        }
-                        SamplePayload::Bgra {
-                            pixels,
-                            width,
-                            height,
-                        } => native.render_bgra(
-                            pixels,
-                            *width,
-                            *height,
-                            (*width as usize) * 4,
-                            presents,
-                        ),
-                    }
-                } else if promoted_dcomp {
-                    Err(Error::new("no transition sample for dcomp"))
-                } else {
-                    native.reblit_staging(presents)
-                }
-            };
-
-            if let Ok(query) = rendered {
-                self.presenters[p_idx].transition_complete = Some(query);
-                if let Some(native) = self.presenters[p_idx].native.as_ref() {
-                    let res = native.submit(nonblocking);
-                    if res == DXGI_STATUS_OCCLUDED_HR && !ignore_occ {
-                        if let Some(native_mut) = self.presenters[p_idx].native.as_mut() {
-                            native_mut.clear_transition_state();
-                        }
-                        self.presenters[p_idx].output.set_presentation_blocked(true);
-                        self.presenters[p_idx].transition_last_sample = None;
-                        self.presenters[p_idx].transition_complete = None;
-                        self.presenters[p_idx].transition_next_tick = 0;
-                        self.release_transition_old(p_idx);
-                        continue;
-                    }
-                    if res >= 0 {
-                        self.presenters[p_idx].presents += 1;
-                        self.shared
-                            .counters
-                            .presents
-                            .fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            }
-
-            if finished {
-                self.presenters[p_idx].transition_last_sample = None;
-                self.presenters[p_idx].transition_next_tick = 0;
-            } else {
-                let next_at = now + TRANSITION_FRAME_TICKS;
-                self.presenters[p_idx].transition_next_tick = next_at;
-                *content_deadline = (*content_deadline).min(next_at);
-            }
         }
     }
 
@@ -4229,402 +4060,7 @@ impl MediaOwner {
         }
     }
 
-    fn present_next(&mut self) -> Result<()> {
-        let now = now_ticks();
-        let Some(identity) = self.dispatch.next(now).map(|state| state.identity) else {
-            return Ok(());
-        };
-        let Some(index) = self
-            .presenters
-            .iter()
-            .position(|presenter| presenter.identity == identity)
-        else {
-            return Err(Error::new("native presenter association"));
-        };
-        let domain_index = self.presenters[index].domain;
-        let Some(future) = self.domains[domain_index]
-            .fanout
-            .as_mut()
-            .and_then(|fanout| fanout.pending(identity))
-        else {
-            return Ok(());
-        };
-        let record = self.presenters[index].output.admission.read(true, None);
-        let raw_gates = record.effective(litewall_core::now_us());
-        let preunlock_prime = litewall_core::adaptive::allow_preunlock_prime(
-            raw_gates,
-            self.presenters[index].presents,
-            false,
-            self.presenters[index].output.presentation_blocked(),
-        );
-        let policy = if preunlock_prime {
-            policy::Policy::new(0)
-        } else {
-            policy::Policy::new(raw_gates)
-        };
-        let (capacity_ready, due) = {
-            let state = self.dispatch.find(identity).unwrap();
-            (state.capacity_ready, state.due)
-        };
-        let (token_ok, due_ok) = {
-            let token = self.domains[domain_index]
-                .fanout
-                .as_ref()
-                .map(|fanout| fanout.token())
-                .unwrap_or_default();
-            (future.token == token, due.is_some_and(|due| due <= now))
-        };
-        if self.shared.stop.load(Ordering::Relaxed)
-            || !token_ok
-            || !self.presenters[index].demand.ready(
-                &policy,
-                &self.domains[domain_index].producer.generations,
-                now,
-                capacity_ready,
-            )
-            || !due_ok
-        {
-            return Ok(());
-        }
-        let period = self.domains[domain_index]
-            .producer
-            .timeline
-            .scale(future.duration)?;
-        if now - due.unwrap_or(now) > period {
-            self.shared.counters.stale.fetch_add(1, Ordering::Relaxed);
-            if let Some(fanout) = self.domains[domain_index].fanout.as_mut() {
-                let _ = fanout.drop(identity);
-            }
-            if let Some(state) = self.dispatch.find_mut(identity) {
-                state.pending = false;
-            }
-            self.presenters[index].demand.cancel();
-            self.presenters[index].rendered = false;
-            return Ok(());
-        }
-        let eff_fps_cap = litewall_core::adaptive::effective_fps_cap(
-            self.fps_cap,
-            self.adaptive.adaptive_fps_cap,
-        );
-        let mut next_cap_due_after_present = None;
-        if eff_fps_cap > 0
-            && !self.presenters[index].first
-            && self.presenters[index].last_submit_ticks != 0
-            && !self.presenters[index].rendered
-        {
-            let period_cap = 10_000_000i64 / i64::from(eff_fps_cap);
-            let tol = (period_cap / 12).clamp(10_000, 30_000);
-            let prev_due = self.presenters[index].next_cap_due_ticks;
-            if prev_due != 0 && now < prev_due - tol {
-                if let Some(fanout) = self.domains[domain_index].fanout.as_mut() {
-                    let _ = fanout.drop(identity);
-                }
-                if let Some(state) = self.dispatch.find_mut(identity) {
-                    state.pending = false;
-                    state.due = None;
-                }
-                self.presenters[index].demand.cancel();
-                return Ok(());
-            }
-            let next_due = if prev_due == 0 {
-                now + period_cap
-            } else {
-                let stepped = prev_due + period_cap;
-                if stepped <= now {
-                    now + period_cap
-                } else {
-                    stepped
-                }
-            };
-            next_cap_due_after_present = Some(next_due);
-        } else if eff_fps_cap > 0 && self.presenters[index].first && !self.presenters[index].rendered
-        {
-            let period_cap = 10_000_000i64 / i64::from(eff_fps_cap);
-            next_cap_due_after_present = Some(now + period_cap);
-        }
-        if !self.presenters[index].rendered {
-            if !self.domains[domain_index]
-                .fanout
-                .as_mut()
-                .is_some_and(|fanout| fanout.submit(identity, future.clone()))
-            {
-                return Err(Error::new("exclusive scoped shared GPU use"));
-            }
-            self.presenters[index].current = Some(future.clone());
-            self.presenters[index].gpu_key = Some(identity);
-            if let Some(state) = self.dispatch.find_mut(identity) {
-                state.gpu_pending = true;
-            }
-            self.shared.counters.demand.fetch_add(1, Ordering::Relaxed);
-            let presents = self.presenters[index].presents as u32;
-            let (is_image, is_bgra, is_sw_nv12, fmt_w, fmt_h) = {
-                let domain = &self.domains[domain_index];
-                (
-                    matches!(domain.producer.media, DomainMedia::Image { .. }),
-                    domain.producer.format.is_bgra,
-                    domain.producer.format.is_sw_nv12,
-                    domain.producer.format.width,
-                    domain.producer.format.height,
-                )
-            };
-            let transition_was_active = self.presenters[index]
-                .native
-                .as_ref()
-                .is_some_and(|native| native.transition_active());
-            let was_first_transition_frame =
-                transition_was_active && self.presenters[index].transition_next_tick == 0;
-            let mut finished_on_frame = false;
-            if let Some(native) = self.presenters[index].native.as_mut() {
-                if native.transition_active() {
-                    let (_alpha, done) = native.advance_transition(now);
-                    finished_on_frame = done;
-                    if done {
-                        let _ = native.finish_transition();
-                    }
-                }
-            }
-            if finished_on_frame {
-                // Reveal over on the present path: retire the held outgoing producer.
-                self.release_transition_old(index);
-            }
-            if !finished_on_frame
-                && self.presenters[index]
-                    .native
-                    .as_ref()
-                    .is_some_and(|n| n.transition_active())
-            {
-                if !is_image {
-                    self.presenters[index].transition_last_sample = Some(future.payload.clone());
-                }
-                self.presenters[index].transition_next_tick = now + 166_667;
-            } else if finished_on_frame {
-                self.presenters[index].transition_last_sample = None;
-                self.presenters[index].transition_complete = None;
-                self.presenters[index].transition_next_tick = 0;
-            }
-            if was_first_transition_frame && std::env::var_os("RW_DEBUG").is_some() {
-                let swap_t = SWAP_DONE_TICKS.load(Ordering::Relaxed);
-                if swap_t > 0 {
-                    eprintln!(
-                        "swap_t: first transition frame p{index} {}ms after swap done",
-                        (now - swap_t) / 10_000
-                    );
-                }
-            }
-            let render_outcome = {
-                let Some(native) = self.presenters[index].native.as_mut() else {
-                    return Ok(());
-                };
-                let result = match &future.payload {
-                    SamplePayload::Media(sample) => {
-                        native.render_sample(sample, presents, is_bgra, is_sw_nv12, fmt_w, fmt_h)
-                    }
-                    SamplePayload::Bgra {
-                        pixels,
-                        width,
-                        height,
-                    } => native.render_bgra(
-                        pixels,
-                        *width,
-                        *height,
-                        (*width as usize) * 4,
-                        presents,
-                    ),
-                };
-                result.map(|query| (query, native.decoder_array_size))
-            };
-            let (query, decoder_array) = match render_outcome {
-                Ok(pair) => pair,
-                Err(err) => {
-                    if !is_bgra
-                        && !is_sw_nv12
-                        && !self.domains[domain_index].sw_fallback_attempted
-                        && matches!(self.domains[domain_index].producer.media, DomainMedia::Video)
-                        && self.fallback_domain_to_software(domain_index).is_ok()
-                    {
-                        return Ok(());
-                    }
-                    return Err(err);
-                }
-            };
-            self.presenters[index].complete = Some(query);
-            if decoder_array != 0
-                && self.domains[domain_index].producer.decoder_array_size != decoder_array
-            {
-                self.domains[domain_index].producer.decoder_array_size = decoder_array;
-                self.shared.info.lock().unwrap().set("format", {
-                    let mut format = self.domains[domain_index].producer.format.json.clone();
-                    format.set("decoder_array_size", f64::from(decoder_array));
-                    format
-                });
-            }
-            self.presenters[index].submitted_at = now_ticks();
-            self.presenters[index].rendered = true;
-        }
-        let Some(native) = self.presenters[index].native.as_ref() else {
-            return Ok(());
-        };
-        let nonblocking = self.shared.bindings().len() > 1;
-        let result = native.submit(nonblocking);
-        if result == DXGI_STATUS_OCCLUDED_HR
-            && !self.shared.ignore_dxgi_occlusion.load(Ordering::Relaxed)
-        {
-            self.presenters[index].output.set_presentation_blocked(true);
-            self.presenters[index].last_occlusion_probe = now_ticks();
-            self.shared
-                .presentation_blocked_hint
-                .store(true, Ordering::Release);
-            self.presenters[index].output.set_last_useful_present_us(0);
-            self.presenters[index].demand.cancel();
-            if let Some(state) = self.dispatch.find_mut(identity) {
-                state.due = None;
-            }
-            self.shared
-                .post(VIDEO_WAITING_MESSAGE, &self.presenters[index].output);
-            return Ok(());
-        }
-        if nonblocking && result == DXGI_ERROR_WAS_STILL_DRAWING_HR {
-            if self.dispatch.busy(identity) == litewall_core::presenters::Busy::Unsupported {
-                self.retire_presenter(index, true);
-            }
-            return Ok(());
-        }
-        if result < 0
-            && nonblocking
-            && self.domains[domain_index]
-                .native
-                .as_ref()
-                .is_some_and(|native| unsafe { native.device.GetDeviceRemovedReason() }.is_ok())
-        {
-            self.retire_presenter(index, true);
-            return Ok(());
-        }
-        if let Err(error) = check_hr(result, "content Present1") {
-            let removed = self.domains[domain_index]
-                .native
-                .as_ref()
-                .is_some_and(|native| unsafe { native.device.GetDeviceRemovedReason() }.is_err());
-            let reason = capability::describe(&error);
-            if removed || self.shared.bindings().len() <= 1 {
-                self.fail_domain(domain_index, &reason, false);
-            } else {
-                self.shared.output_errors.lock().unwrap().insert(
-                    self.presenters[index].output.identity.id,
-                    (self.presenters[index].output.identity, reason.clone()),
-                );
-                self.retire_presenter(index, true);
-            }
-            return Ok(());
-        }
-        if let Some(state) = self.dispatch.find_mut(identity) {
-            state.busy_returned = false;
-        }
-        if !self.domains[domain_index]
-            .fanout
-            .as_mut()
-            .is_some_and(|fanout| fanout.presented(identity, future.sequence))
-        {
-            return Err(Error::new("current shared frame acceptance"));
-        }
-        self.presenters[index].rendered = false;
-        self.presenters[index].presents += 1;
-        self.presenters[index].last_submit_ticks = now;
-        if let Some(next_due) = next_cap_due_after_present {
-            self.presenters[index].next_cap_due_ticks = next_due;
-        }
-        self.shared
-            .counters
-            .presents
-            .fetch_add(1, Ordering::Relaxed);
-        if let Some(state) = self.dispatch.find_mut(identity) {
-            state.pending = false;
-            state.capacity_ready = false;
-            state.due = None;
-            state.retry_at = None;
-        }
-        let present_us = now_ticks() / 10;
-        self.shared
-            .counters
-            .last_present_us
-            .store(present_us, Ordering::Relaxed);
-        self.presenters[index]
-            .output
-            .set_presentation_period_us(std::cmp::max(1, period / 10));
-        self.presenters[index]
-            .output
-            .set_last_useful_present_us(present_us);
-        if self.presenters[index].previous_present_us != 0 {
-            let interval = present_us - self.presenters[index].previous_present_us;
-            let minimum = self
-                .shared
-                .counters
-                .minimum_present_interval_us
-                .load(Ordering::Relaxed);
-            self.shared
-                .counters
-                .minimum_present_interval_us
-                .store(minimum.min(interval), Ordering::Relaxed);
-            if self.presenters[index].first_after_loop {
-                let min = self
-                    .shared
-                    .counters
-                    .loop_seam_min_us
-                    .load(Ordering::Relaxed);
-                let max = self
-                    .shared
-                    .counters
-                    .loop_seam_max_us
-                    .load(Ordering::Relaxed);
-                self.shared
-                    .counters
-                    .loop_seam_min_us
-                    .store(min.min(interval), Ordering::Relaxed);
-                self.shared
-                    .counters
-                    .loop_seam_max_us
-                    .store(max.max(interval), Ordering::Relaxed);
-                self.shared
-                    .counters
-                    .loop_seams
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        self.presenters[index].first_after_loop = false;
-        self.presenters[index].previous_present_us = present_us;
-        self.shared.trace.record(
-            OwnerKind::Present,
-            self.presenters[index].traced_revision,
-            raw_gates,
-        );
-        if due.is_some_and(|due| now_ticks() - due > period) {
-            self.shared.counters.late.fetch_add(1, Ordering::Relaxed);
-        }
-        self.presenters[index].demand.cancel();
-        self.shared.counters.due.store(false, Ordering::Relaxed);
-        if self.presenters[index].presents == 5 && !self.domains[domain_index].post_warmup_trimmed {
-            self.domains[domain_index].post_warmup_trimmed = true;
-            if let Some(native) = &self.domains[domain_index].native {
-                native.trim();
-            }
-        }
-        if self.presenters[index].first {
-            self.presenters[index].first = false;
-            let no_failure = self
-                .domains
-                .iter()
-                .all(|domain| domain.closed || domain.retiring || domain.failure.is_empty());
-            if no_failure {
-                *self.shared.error.lock().unwrap() = String::new();
-                self.shared.info.lock().unwrap().remove("error");
-            }
-            self.shared
-                .post(VIDEO_READY_MESSAGE, &self.presenters[index].output);
-            self.update_info();
-        }
-        Ok(())
-    }
-
-    fn release_gpu(&mut self, index: usize) -> Result<bool> {
+    pub(crate) fn release_gpu(&mut self, index: usize) -> Result<bool> {
         if self.presenters[index].current.is_none() {
             return Ok(true);
         }
@@ -4654,7 +4090,7 @@ impl MediaOwner {
         Ok(true)
     }
 
-    fn retire_presenter(&mut self, index: usize, notify: bool) {
+    pub(crate) fn retire_presenter(&mut self, index: usize, notify: bool) {
         if index >= self.presenters.len() || self.presenters[index].retired {
             return;
         }
@@ -4677,7 +4113,7 @@ impl MediaOwner {
         }
     }
 
-    fn fail_domain(&mut self, index: usize, reason: &str, recovery: bool) {
+    pub(crate) fn fail_domain(&mut self, index: usize, reason: &str, recovery: bool) {
         if index >= self.domains.len() || self.domains[index].retiring {
             return;
         }
@@ -5082,7 +4518,7 @@ impl MediaOwner {
                 continue;
             };
             let shared = self.shared.clone();
-            let processed = process_sample(&shared, &mut self.domains[index], result);
+            let processed = crate::sample::process_sample(&shared, &mut self.domains[index], result);
             if let Err(error) = processed {
                 let reason = capability::describe(&error);
                 self.fail_domain(index, &reason, false);
@@ -5416,7 +4852,7 @@ impl MediaOwner {
         }
     }
 
-    fn update_info(&mut self) {
+    pub(crate) fn update_info(&mut self) {
         let mut rows = Json::array();
         for presenter in &mut self.presenters {
             let mut row = Json::object();
@@ -5612,125 +5048,4 @@ impl MediaOwner {
             );
         *self.shared.info.lock().unwrap() = info;
     }
-}
-
-fn process_sample(
-    shared: &MediaShared,
-    domain: &mut DomainState,
-    result: ReadResult,
-) -> Result<()> {
-    domain.producer.source.pending = false;
-    shared.counters.read_pending.store(false, Ordering::Relaxed);
-    let fanout = domain
-        .fanout
-        .as_mut()
-        .ok_or_else(|| Error::new("compatible producer sharing domain"))?;
-    if !fanout.callback(result.token) {
-        shared.counters.stale.fetch_add(1, Ordering::Relaxed);
-        return Ok(());
-    }
-    check_hr(result.status.0, "async media read")?;
-    if result.flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
-        domain.producer.corrupt_reads += 1;
-        if domain.producer.corrupt_reads <= 5 {
-            shared.counters.stale.fetch_add(1, Ordering::Relaxed);
-            return Ok(());
-        }
-        return Err(Error::new("source error flag"));
-    }
-    if result.flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-        let reader = domain
-            .producer
-            .source
-            .reader
-            .as_ref()
-            .ok_or_else(|| Error::new("resolved decoded type"))?;
-        let actual = hr(
-            unsafe { reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32) },
-            "resolved decoded type",
-        )?;
-        let subtype = hr(
-            unsafe { actual.GetGUID(&MF_MT_SUBTYPE) },
-            "resolved subtype",
-        )?;
-        let (width, height) = capability::mf_size(&actual, &MF_MT_FRAME_SIZE)?;
-        let format = &domain.producer.format;
-        let expected_sub = if format.is_bgra {
-            MFVideoFormat_RGB32
-        } else {
-            MFVideoFormat_NV12
-        };
-        let padded_width = (format.width + 63) & !63;
-        let padded_height = (format.height + 63) & !63;
-        if subtype != expected_sub
-            || width < format.width
-            || width > padded_width
-            || height < format.height
-            || height > padded_height
-            || (domain.producer.resolved_width != 0
-                && (width != domain.producer.resolved_width
-                    || height != domain.producer.resolved_height))
-        {
-            return Err(Error::new("unsupported decoded format change"));
-        }
-        domain.producer.resolved_width = width;
-        domain.producer.resolved_height = height;
-        if !domain.producer.trimmed {
-            domain.producer.trimmed = true;
-            if let Some(native) = &domain.native {
-                native.trim();
-            }
-        }
-        shared.info.lock().unwrap().set("format", {
-            let mut format = domain.producer.format.json.clone();
-            format
-                .set("decoded_coded_width", f64::from(width))
-                .set("decoded_coded_height", f64::from(height));
-            format
-        });
-    }
-    domain.producer.eos = result.flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
-    if let Some(sample_payload) = result.sample {
-        let SamplePayload::Media(sample_ref) = &sample_payload else {
-            return Ok(());
-        };
-        let pts = unsafe { sample_ref.GetSampleTime() }.unwrap_or(result.pts);
-        let nominal_duration = if domain.producer.format.rate == 0 {
-            333_333
-        } else {
-            (10_000_000i64 * i64::from(domain.producer.format.denominator)
-                / i64::from(domain.producer.format.rate))
-            .clamp(10_000, 10_000_000)
-        };
-        let raw_duration = unsafe { sample_ref.GetSampleDuration() }.unwrap_or(0);
-        let duration = if raw_duration <= 0 || raw_duration > 10_000_000 {
-            nominal_duration
-        } else {
-            raw_duration
-        };
-        if domain.producer.timeline.observe(pts, duration).is_err() {
-            domain.producer.corrupt_reads += 1;
-            if domain.producer.corrupt_reads <= 5 {
-                shared.counters.stale.fetch_add(1, Ordering::Relaxed);
-                return Ok(());
-            }
-            return Err(Error::new("non-monotonic presentation timestamp"));
-        }
-        let due = domain.producer.timeline.deadline(pts, now_ticks())?;
-        if fanout
-            .publish(result.token, sample_payload, pts, duration, due)
-            .is_none()
-        {
-            return Err(Error::new("bounded shared decoded frame publication"));
-        }
-        domain.producer.corrupt_reads = 0;
-        shared.counters.decoded.fetch_add(1, Ordering::Relaxed);
-        domain.producer.empty_reads = 0;
-    } else if !domain.producer.eos {
-        domain.producer.empty_reads += 1;
-        if domain.producer.empty_reads > 32 {
-            return Err(Error::new("too many empty reads"));
-        }
-    }
-    Ok(())
 }

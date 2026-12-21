@@ -1,6 +1,6 @@
-//! Vendored from LiteWallpaper (HM-dev3/lite-wallpaper, crates/litewall-ui/src/social_links.rs) — the
-//! layout geometry the RustyWallpaper studio draws with, unmodified.
-//! Central, immutable registry for the official social profiles.
+//! Creator links + wallpaper sources (shape vendored from LiteWallpaper).
+//! Central, immutable registry. Creator links are Noah's (@pham-noah +
+//! his community Discord); the old HM-dev3/@hasib_on profiles are gone.
 //!
 //! This is the single source of truth for profile names, handles and URLs.
 //! The UI maps `platform` to a monochrome icon; the registry stores no icons.
@@ -8,11 +8,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SocialPlatform {
     Github,
-    Telegram,
-    X,
-    Instagram,
-    Tiktok,
-    Facebook,
+    Discord,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,10 +35,10 @@ pub struct SupportLink {
 }
 
 pub const SUPPORT_LINK: SupportLink = SupportLink {
-    name: "Support Lite Wallpaper",
+    name: "Support RustyWallpaper",
     label: "Support",
-    subtitle: "buymeacoffee.com/Lite.Wallpaper",
-    url: "https://buymeacoffee.com/Lite.Wallpaper",
+    subtitle: "github.com/pham-noah/rustywallpaper",
+    url: "https://github.com/pham-noah/rustywallpaper",
 };
 
 pub struct WallpaperSources;
@@ -68,42 +64,18 @@ pub struct SocialLinks;
 impl SocialLinks {
     // Kept as `all` to match the requested registry API; the array is immutable.
     #[allow(non_upper_case_globals)]
-    pub const all: [SocialLink; 6] = [
+    pub const all: [SocialLink; 2] = [
         SocialLink {
             platform: SocialPlatform::Github,
             name: "GitHub",
-            subtitle: "@HM-dev3",
-            url: "https://github.com/HM-dev3",
+            subtitle: "@pham-noah",
+            url: "https://github.com/pham-noah",
         },
         SocialLink {
-            platform: SocialPlatform::Telegram,
-            name: "Telegram",
-            subtitle: "@hasib_on",
-            url: "https://t.me/hasib_on",
-        },
-        SocialLink {
-            platform: SocialPlatform::X,
-            name: "X",
-            subtitle: "@hasib_on",
-            url: "https://x.com/hasib_on",
-        },
-        SocialLink {
-            platform: SocialPlatform::Instagram,
-            name: "Instagram",
-            subtitle: "@hasib_on_",
-            url: "https://www.instagram.com/hasib_on_?jplx=MTV6bnNvMDF1c3V1cA==",
-        },
-        SocialLink {
-            platform: SocialPlatform::Tiktok,
-            name: "TikTok",
-            subtitle: "@hasib_on",
-            url: "https://tiktok.com/@hasib_on",
-        },
-        SocialLink {
-            platform: SocialPlatform::Facebook,
-            name: "Facebook",
-            subtitle: "Facebook",
-            url: "https://www.facebook.com/share/19vHjuY2Ys/",
+            platform: SocialPlatform::Discord,
+            name: "Discord",
+            subtitle: "Community server",
+            url: "https://discord.gg/wj9ycNgHV6",
         },
     ];
 
@@ -117,28 +89,20 @@ impl SocialLinks {
 mod tests {
     use super::{SocialLink, SocialLinks, SocialPlatform};
 
-    fn expected() -> [(&'static str, &'static str, &'static str); 6] {
+    fn expected() -> [(&'static str, &'static str, &'static str); 2] {
         [
-            ("GitHub", "@HM-dev3", "https://github.com/HM-dev3"),
-            ("Telegram", "@hasib_on", "https://t.me/hasib_on"),
-            ("X", "@hasib_on", "https://x.com/hasib_on"),
+            ("GitHub", "@pham-noah", "https://github.com/pham-noah"),
             (
-                "Instagram",
-                "@hasib_on_",
-                "https://www.instagram.com/hasib_on_?jplx=MTV6bnNvMDF1c3V1cA==",
-            ),
-            ("TikTok", "@hasib_on", "https://tiktok.com/@hasib_on"),
-            (
-                "Facebook",
-                "Facebook",
-                "https://www.facebook.com/share/19vHjuY2Ys/",
+                "Discord",
+                "Community server",
+                "https://discord.gg/wj9ycNgHV6",
             ),
         ]
     }
 
     #[test]
-    fn registry_has_all_six_profiles_in_order_with_exact_data() {
-        assert_eq!(SocialLinks::all.len(), 6);
+    fn registry_has_all_profiles_in_order_with_exact_data() {
+        assert_eq!(SocialLinks::all.len(), 2);
         for (index, (name, subtitle, url)) in expected().into_iter().enumerate() {
             let link = SocialLinks::all[index];
             assert_eq!(link.name, name);
@@ -151,7 +115,7 @@ mod tests {
     fn registry_is_immutable_by_construction_and_find_is_consistent() {
         // The registry is a const array of Copy values; there is no mutable
         // global or setter. A local copy can be inspected without changing it.
-        let copy: [SocialLink; 6] = SocialLinks::all;
+        let copy: [SocialLink; 2] = SocialLinks::all;
         assert_eq!(copy, SocialLinks::all);
         for link in SocialLinks::all {
             assert_eq!(SocialLinks::find(link.platform), Some(&link));
@@ -175,12 +139,9 @@ mod tests {
     }
 
     #[test]
-    fn instagram_query_parameter_is_preserved_exactly() {
-        let link = SocialLinks::find(SocialPlatform::Instagram).expect("instagram");
-        assert_eq!(
-            link.url,
-            "https://www.instagram.com/hasib_on_?jplx=MTV6bnNvMDF1c3V1cA=="
-        );
+    fn creator_discord_is_noahs_community_server() {
+        let link = SocialLinks::find(SocialPlatform::Discord).expect("discord");
+        assert_eq!(link.url, "https://discord.gg/wj9ycNgHV6");
     }
 
     #[test]
@@ -201,7 +162,10 @@ mod tests {
     #[test]
     fn support_link_is_exact_safe_and_separate_from_social_links() {
         use super::SUPPORT_LINK;
-        assert_eq!(SUPPORT_LINK.url, "https://buymeacoffee.com/Lite.Wallpaper");
+        assert_eq!(
+            SUPPORT_LINK.url,
+            "https://github.com/pham-noah/rustywallpaper"
+        );
         assert!(litewall_core::build::safe_link(SUPPORT_LINK.url));
         assert!(!SocialLinks::all.iter().any(|link| link.url == SUPPORT_LINK.url));
     }

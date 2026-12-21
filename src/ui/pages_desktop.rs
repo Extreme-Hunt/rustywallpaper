@@ -18,28 +18,17 @@ use crate::palette::Palette;
 use crate::{glyph, Studio};
 
 impl Studio {
+    /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn desk_heading(p: &Palette, text: &str) -> AnyElement {
-        div()
-            .pt_2()
-            .pb_1()
-            .text_sm()
-            .text_color(p.text)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(text.to_string())
-            .into_any_element()
+        Self::pref_heading(p, text)
     }
 
+    /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn desk_caption(p: &Palette, text: &str) -> AnyElement {
-        div()
-            .pb_1()
-            .text_xs()
-            .text_color(p.text_secondary)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(text.to_string())
-            .into_any_element()
+        Self::pref_caption(p, text)
     }
 
-    /// A bordered toggle/segment button row (selected = selection fill).
+    /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn desk_button(
         p: &Palette,
         id: impl Into<ElementId>,
@@ -48,44 +37,7 @@ impl Studio {
         cx: &mut Context<Self>,
         pick: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        // Over glass: the liquid button (flat wash, no border); over Mica
-        // the classic bordered button. `on` = chosen/pressed state.
-        if p.liquid {
-            return div()
-                .id(id)
-                .h(px(28.))
-                .px_3()
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .cursor_pointer()
-                .bg(crate::ui::liquid::dropdown_fill(p.dark, false))
-                .hover(|s| s.bg(crate::ui::liquid::dropdown_fill(p.dark, true)))
-                .when(on, |d| d.bg(p.accent).text_color(p.accent_text))
-                .when(!on, |d| d.text_color(p.text))
-                .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
-                .into_any_element();
-        }
-        div()
-            .id(id)
-            .h(px(28.))
-            .px_3()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(p.divider)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .bg(if on { p.selection } else { p.tile_bg })
-            .text_color(if on { p.text } else { p.text_secondary })
-            .hover(|s| s.bg(p.tile_hover))
-            .child(label)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
-            .into_any_element()
+        Self::pref_button(p, id, label, on, cx, pick)
     }
 
     /// One labelled slider row: caption + value, slider beneath.
