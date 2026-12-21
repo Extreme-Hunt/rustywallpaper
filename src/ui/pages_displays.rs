@@ -70,6 +70,23 @@ fn local_monitors() -> Vec<(String, u32, u32, bool, i32, i32)> {
     list
 }
 
+/// Human display name from a raw device path / engine output id.
+/// `\\?.\display#sam0cc8#...` and `\\.\DISPLAY1` both become
+/// "Display N" by trailing UID number when present, else the raw tail
+/// shortener. The raw string stays available as a tooltip — a normal
+/// user never needs the GUID, but an operator can still copy it.
+fn friendly_display_name(raw: &str, idx: usize, primary: bool) -> String {
+    // Positional "Display N" — the number a user can point at. The uid
+    // buried in the device path (`&uid4358`) read as "Display 4358",
+    // which is worse than useless; the raw path lives in the tooltip.
+    let _ = raw;
+    let mut base = format!("Display {}", idx + 1);
+    if primary {
+        base.push_str(" · Primary");
+    }
+    base
+}
+
 impl Studio {
     pub(crate) fn render_displays(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
@@ -205,15 +222,13 @@ impl Studio {
                                                 .gap_0()
                                                 .child(
                                                     div()
+                                                        .id(format!("disp-name-{idx}"))
                                                         .text_sm()
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(gpui_kit::hsla(0., 0., 1., 1.))
                                                         .truncate()
-                                                        .child(format!(
-                                                            "{}{}",
-                                                            name,
-                                                            if *primary { " · primary" } else { "" }
-                                                        )),
+                                                        .tooltip(crate::ui::tip::tip(&p, name.clone()))
+                                                        .child(friendly_display_name(&name, idx, *primary)),
                                                 )
                                                 .child(
                                                     div()
@@ -337,9 +352,8 @@ impl Studio {
                     &p,
                     Some('\u{E7F4}'),
                     &format!(
-                        "{}{} · {}×{}",
-                        name,
-                        if *primary { " · primary" } else { "" },
+                        "{} · {}×{}",
+                        friendly_display_name(&name, idx, *primary),
                         w,
                         h
                     ),

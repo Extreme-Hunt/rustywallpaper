@@ -126,6 +126,13 @@ struct WidgetWindow {
     photo_advance_requested: bool,
     last_photo_rotate_at: Option<Instant>,
 
+    /// Spawn/boot entrance: when this window first became visible.
+    /// The layered-window alpha ramps 0->255 over ~220ms (ease-out)
+    /// so a widget (add, duplicate, enable, engine boot) fades/rises
+    /// in instead of popping. A delete has no window left to animate
+    /// (the studio row animates out); hiding snaps via the same ramp
+    /// in reverse is skipped — the window is destroyed on hide.
+    born_at: Option<Instant>,
     spotlight_active: bool,
     spotlight_query: String,
     spotlight_results: Vec<SpotlightResult>,
@@ -714,7 +721,10 @@ impl DesktopWidgetsController {
                 .dib
                 .as_ref()
                 .is_none_or(|d| d.width != w_px || d.height != h_px);
-            let need_redraw = force_redraw || size_changed || !win.visible || sig != win.last_sig;
+            let animating = win
+                .born_at
+                .is_some_and(|at| at.elapsed().as_millis() < 220);
+            let need_redraw = force_redraw || size_changed || !win.visible || animating || sig != win.last_sig;
 
             if need_redraw {
                 if size_changed {
@@ -731,10 +741,24 @@ impl DesktopWidgetsController {
                             cx: w_px,
                             cy: h_px,
                         };
+                        // Spawn/boot entrance: alpha ramps 0->255 over
+                        // ~220ms ease-out from first visibility, plus a
+                        // 0.92->1.0 scale pulse (the SetWindowPos rect
+                        // below shrinks while animating) — alpha alone
+                        // read as a plain fade; the pulse is the "pop".
+                        let spawn_alpha: u8 = match win.born_at {
+                            Some(at) => {
+                                let ms = at.elapsed().as_millis() as f32;
+                                let tt = (ms / 220.0).clamp(0.0, 1.0);
+                                let e = 1.0 - (1.0 - tt).powi(3);
+                                (255.0 * e).round().clamp(0.0, 255.0) as u8
+                            }
+                            None => 255,
+                        };
                         let blend = BLENDFUNCTION {
                             BlendOp: AC_SRC_OVER as u8,
                             BlendFlags: 0,
-                            SourceConstantAlpha: 255,
+                            SourceConstantAlpha: spawn_alpha,
                             AlphaFormat: AC_SRC_ALPHA as u8,
                         };
                         let _ = unsafe {
@@ -757,7 +781,22 @@ impl DesktopWidgetsController {
                 }
             }
 
-            let px_rect = (x_px, y_px, w_px, h_px);
+            // Entrance scale pulse: while `animating`, present the
+            // window at 92%->100% (ease-out cubic), centered on the
+            // widget's final rect. The DIB content is unchanged; only
+            // the layered window's presented size breathes.
+            let (px_x, px_y, px_w, px_h) = if animating {
+                let ms = win.born_at.map(|at| at.elapsed().as_millis() as f32).unwrap_or(220.0);
+                let tt = (ms / 220.0).clamp(0.0, 1.0);
+                let e = 1.0 - (1.0 - tt).powi(3);
+                let sc = 0.92 + 0.08 * e;
+                let nw = (w_px as f32 * sc).round().max(1.0) as i32;
+                let nh = (h_px as f32 * sc).round().max(1.0) as i32;
+                (x_px + (w_px - nw) / 2, y_px + (h_px - nh) / 2, nw, nh)
+            } else {
+                (x_px, y_px, w_px, h_px)
+            };
+            let px_rect = (px_x, px_y, px_w, px_h);
             let need_z_or_pos = !win.visible
                 || z_order_refresh
                 || win.last_px_rect != px_rect
@@ -772,12 +811,18 @@ impl DesktopWidgetsController {
                     let _ = SetWindowPos(
                         win.hwnd,
                         Some(target_z),
-                        x_px,
-                        y_px,
-                        w_px,
-                        h_px,
+                        px_rect.0,
+                        px_rect.1,
+                        px_rect.2,
+                        px_rect.3,
                         SWP_NOACTIVATE | if !win.visible { SWP_SHOWWINDOW } else { Default::default() },
                     );
+                }
+                if !win.visible {
+                    // Fresh entrance on every show (add/duplicate/enable/
+                    // boot/re-show), not just the first: get_or_insert
+                    // froze re-shows at alpha computed from a stale born_at.
+                    win.born_at = Some(Instant::now());
                 }
                 win.visible = true;
                 win.last_px_rect = px_rect;
@@ -791,9 +836,20 @@ impl DesktopWidgetsController {
         self.last_sync_hm = Some((lt.wHour, lt.wMinute));
     }
 
+    /// True while widget input sits undrained. A hover that arrives
+    /// while the engine sleeps in MsgWait must be due *now* regardless
+    /// of the minute-aligned clock schedule — otherwise the grip only
+    /// appears after the studio (or any foreground change) wakes a sync.
+    pub fn has_pending_input(&self) -> bool {
+        !self.sink.lock().unwrap().events.is_empty()
+    }
+
     pub fn next_deadline(&self, settings: &WidgetsSettings, session_blocked: bool) -> Option<Instant> {
         if !settings.any_active() || session_blocked {
             return None;
+        }
+        if self.has_pending_input() {
+            return Some(Instant::now());
         }
         let Some(base) = self.last_sync_at else {
             return Some(Instant::now());
@@ -813,6 +869,10 @@ impl DesktopWidgetsController {
                 continue;
             }
             if let Some(win) = self.windows.get(&w.uid) {
+                if win.born_at.is_some_and(|at| at.elapsed().as_millis() < 220) {
+                    push_ms(16);
+                    continue;
+                }
                 if win.flip_started_at.is_some() {
                     push_ms(28);
                     continue;
@@ -2260,6 +2320,7 @@ fn create_widget_window(
         cal_custom: false,
         photo_advance_requested: false,
         last_photo_rotate_at: None,
+        born_at: None,
         spotlight_active: false,
         spotlight_query: String::new(),
         spotlight_results: Vec::new(),
@@ -2291,6 +2352,14 @@ fn push_widget_event(payload: &WindowAtomPayload, ev: WidgetWinInput) {
             false
         };
         if coalesced {
+            // Coalescing only rewrites the tail; it must still wake the
+            // loop: the queue was non-empty (or became so) while the
+            // engine sat in MsgWait, and the empty-edge below never fires.
+            let (hwnd, msg) = (s.notify_hwnd, s.notify_msg);
+            drop(s);
+            if hwnd != 0 && msg != 0 {
+                let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) };
+            }
             return;
         }
         let was_empty = s.events.is_empty();

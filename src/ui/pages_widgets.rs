@@ -13,11 +13,28 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use std::time::Duration;
+
 use crate::engine;
 use crate::layout;
+use crate::motion;
 use crate::palette::Palette;
 use crate::state::{self, save_settings};
 use crate::{canon_wallpaper_key, glyph, Studio, WidgetLayoutKey};
+
+/// PNG (width, height) from the file header — catalog thumbs need the
+/// still's real aspect to avoid squashing; a stale/missing file falls
+/// back to a 3:2 box.
+fn image_dims(path: &std::path::Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut hdr = [0u8; 24];
+    f.read_exact(&mut hdr).ok()?;
+    if &hdr[..8] != b"\x89PNG\r\n\x1a\n" { return None; }
+    let w = u32::from_be_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
+    let h = u32::from_be_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]);
+    if w == 0 || h == 0 { None } else { Some((w, h)) }
+}
 
 /// Renders a widget preview PNG for `key` (catalog slug or instance uid),
 /// using the engine's own preview renderer — the same code the desktop
@@ -308,6 +325,10 @@ impl Studio {
         let mut act_rows: Vec<AnyElement> = Vec::new();
         for (i, w) in cfg.widgets.iter().enumerate() {
             let uid = w.uid.clone();
+            // Row-select closure below moves `uid`; capture its own copy
+            // up front so the exit-animation id after the row build can
+            // still name this widget.
+            let uid_anim = uid.clone();
             let uid_vis = uid.clone();
             let uid_lock = uid.clone();
             let uid_del = uid.clone();
@@ -316,8 +337,8 @@ impl Studio {
                 .map(|e| e.name.to_string())
                 .unwrap_or_else(|| kind.clone());
             let on = self.widget_sel.as_deref() == Some(uid.as_str());
-            act_rows.push(
-                h_flex()
+            let anim_id = self.widget_anim_id(&uid);
+            let row_el: AnyElement = h_flex()
                     .id(format!("{}-{}", "wgt-act", uid))
                     .w_full()
                     .h(px(52.))
@@ -407,8 +428,11 @@ impl Studio {
                             .hover(|s| s.bg(p.pressed).text_color(p.danger))
                             .child(glyph('\u{E711}', 13., muted))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                // X deletes immediately (Noah's call, 2026-12-21):
-                                // the small button's whole point is speed.
+                                // X deletes fast (Noah's call): the desktop
+                                // window goes now; the studio row keeps its
+                                // ~180 ms exit fade (widget_dying) instead of
+                                // popping — speed AND choreography.
+                                this.mark_widget_dying(&uid_del);
                                 if let Some(c) = this.widgets_cfg.as_mut() {
                                     c.widgets.retain(|x| x.uid != uid_del);
                                 }
@@ -436,8 +460,38 @@ impl Studio {
                         let _ = i;
                         cx.notify();
                     }))
-                    .into_any_element(),
-            );
+                    .into_any_element();
+            let row_el = if self.animations() {
+                if let Some((_, exit_gen, _)) = self.widget_dying.get(&uid_anim) {
+                    let eg = *exit_gen;
+                    div()
+                        .w_full()
+                        .child(row_el)
+                        .with_animation(
+                            (gpui::SharedString::from(uid_anim.clone()), eg + usize::MAX / 2),
+                            Animation::new(Duration::from_millis(180))
+                                .with_easing(motion::ease_out_quint()),
+                            |el, tt| el.opacity(1.0 - tt).mt(px(6.0 * tt)),
+                        )
+                        .into_any_element()
+                } else if let Some(aid) = anim_id.clone() {
+                    div()
+                        .w_full()
+                        .child(row_el)
+                        .with_animation(
+                            aid,
+                            Animation::new(Duration::from_millis(motion::ENTRANCE_MS))
+                                .with_easing(motion::ease_out_quint()),
+                            |el, tt| el.opacity(tt).mt(px(6.0 * (1.0 - tt))),
+                        )
+                        .into_any_element()
+                } else {
+                    row_el
+                }
+            } else {
+                row_el
+            };
+            act_rows.push(row_el);
         }
         if act_rows.is_empty() {
             act_rows.push(
@@ -482,14 +536,17 @@ impl Studio {
         left_kids.push(
             Self::card_button(&p, "wgt-starter", "Add starter pack".into(), cx, |this, cx| {
                 let pack = litewall_core::widgets::WidgetsSettings::starter_pack(1920, 1080);
+                let mut born: Vec<String> = Vec::new();
                 if let Some(c) = this.widgets_cfg.as_mut() {
                     c.enabled = true;
                     for w in pack.widgets {
                         if !c.widgets.iter().any(|x| x.uid == w.uid) {
+                            born.push(w.uid.clone());
                             c.widgets.push(w);
                         }
                     }
                 }
+                for uid in born { this.mark_widget_born(&uid); }
                 this.send_widgets_config(cx);
                 cx.notify();
             }),
@@ -573,20 +630,42 @@ impl Studio {
                     .hover(|s| s.bg(p.pressed))
                     .items_center()
                     .child(match preview {
-                        Some(path) => div()
-                            .w(px(72.))
-                            .h(px(36.))
-                            .flex_none()
-                            .rounded(px(4.))
-                            .overflow_hidden()
-                            .child(img(path))
-                            .into_any_element(),
+                        // The widget at its REAL aspect on a dark stage.
+                        // The old 72x36 box squashed 340x116 clocks to
+                        // mush and the lightest card fill swallowed
+                        // every dark widget entirely — "the preview
+                        // shows nothing useful" (Noah). Box height follows
+                        // the still's own aspect (max 44px); the stage
+                        // fill is fixed dark so Clear/transparent widgets
+                        // read, in both themes.
+                        Some(path) => {
+                            let (iw, ih) = image_dims(&path).unwrap_or((3, 2));
+                            let aspect = (iw.max(1) as f32) / (ih.max(1) as f32);
+                            let bw = 88.0f32;
+                            let bh = (bw / aspect).clamp(28.0, 48.0);
+                            div()
+                                .w(px(bw))
+                                .h(px(bh))
+                                .flex_none()
+                                .rounded(px(4.))
+                                .overflow_hidden()
+                                .bg(gpui_kit::hsla(0., 0., 0.08, 1.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(img(path).w_full())
+                                .into_any_element()
+                        }
                         None => div()
-                            .w(px(72.))
+                            .w(px(88.))
                             .h(px(36.))
                             .flex_none()
                             .rounded(px(4.))
-                            .bg(p.hover)
+                            .bg(gpui_kit::hsla(0., 0., 0.08, 1.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().text_xs().text_color(p.text_secondary).child("…"))
                             .into_any_element(),
                     })
                     .child(
@@ -626,6 +705,7 @@ impl Studio {
                             new_uid = Some(uid);
                         }
                         if let Some(uid) = new_uid {
+                            this.mark_widget_born(&uid);
                             this.widget_delete_armed = None;
                             this.widget_sel = Some(uid.clone());
                             if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|x| x.uid == uid).cloned()) {
@@ -661,8 +741,8 @@ impl Studio {
                     let mut board: Vec<AnyElement> = Vec::new();
                     for w in &cfg.widgets {
                         match thumb(&format!("sel-{}", w.uid), w, &self.widget_previews) {
-                            Some(path) => board.push(
-                                div()
+                            Some(path) => board.push({
+                                let card_el: AnyElement = div()
                                     .id(format!("wgt-board-{}", w.uid))
                                     .w_full()
                                     .rounded(px(8.))
@@ -671,8 +751,38 @@ impl Studio {
                                     .border_color(border)
                                     .cursor_pointer()
                                     .child(img(path).w_full())
-                                    .into_any_element(),
-                            ),
+                                    .into_any_element();
+                                if self.animations() {
+                                    if let Some((_, exit_gen, _)) = self.widget_dying.get(&w.uid) {
+                                        let eg = *exit_gen;
+                                        div()
+                                            .w_full()
+                                            .child(card_el)
+                                            .with_animation(
+                                                (gpui::SharedString::from(w.uid.clone()), eg + usize::MAX / 2),
+                                                Animation::new(Duration::from_millis(180))
+                                                    .with_easing(motion::ease_out_quint()),
+                                                |el, tt| el.opacity(1.0 - tt).mt(px(6.0 * tt)),
+                                            )
+                                            .into_any_element()
+                                    } else if let Some(aid) = self.widget_anim_id(&w.uid) {
+                                        div()
+                                            .w_full()
+                                            .child(card_el)
+                                            .with_animation(
+                                                aid,
+                                                Animation::new(Duration::from_millis(motion::ENTRANCE_MS))
+                                                    .with_easing(motion::ease_out_quint()),
+                                                |el, tt| el.opacity(tt).mt(px(6.0 * (1.0 - tt))),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        card_el
+                                    }
+                                } else {
+                                    card_el
+                                }
+                            }),
                             None => {
                                 if !spawned {
                                     spawned = true;
@@ -826,7 +936,8 @@ impl Studio {
                                 .hover(|s| s.bg(p.pressed))
                                 .child(format!("Delete {del_name}"))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    // One click, same as the row X.
+                                    // One click, same as the row X (with its exit fade).
+                                    this.mark_widget_dying(&uid_del);
                                     if let Some(c) = this.widgets_cfg.as_mut() {
                                         c.widgets.retain(|x| x.uid != uid_del);
                                     }
@@ -1589,6 +1700,7 @@ impl Studio {
                                         }
                                     }
                                     if let Some(uid) = new_uid {
+                                        this.mark_widget_born(&uid);
                                         this.widget_delete_armed = None;
                                         this.widget_sel = Some(uid.clone());
                                         if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|x| x.uid == uid).cloned()) {

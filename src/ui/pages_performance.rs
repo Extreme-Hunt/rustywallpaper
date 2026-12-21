@@ -42,26 +42,186 @@ impl Studio {
     pub(crate) fn perf_row(p: &Palette, label: &str, value: String) -> AnyElement {
         h_flex()
             .w_full()
-            .h(px(26.))
-            .px_3()
+            .min_h(px(26.))
+            .px_1()
             .items_center()
             .justify_between()
-            .child(div().text_sm().text_color(p.text_secondary).child(label.to_string()))
-            .child(div().text_sm().text_color(p.text).child(value))
+            .gap_3()
+            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text_secondary).child(label.to_string()))
+            .child(div().min_w_0().truncate().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).child(value))
             .into_any_element()
     }
 
-    /// The `shell` every stat group sits in (same radius/border/fill
-    /// as `cards::card`), with the rows stacked inside.
-    fn perf_group(p: &Palette, rows: Vec<AnyElement>) -> AnyElement {
-        v_flex()
+    /// One stat group: heading INSIDE the card shell (small semibold
+    /// caps label over the rows), so groups read as labelled panels,
+    /// not heading-plus-loose-box pairs. Same shell language as
+    /// `cards::card` (radius 8, hover fill, 1px border).
+    fn perf_group(p: &Palette, title: &str, sub: &str, rows: Vec<AnyElement>) -> AnyElement {
+        let mut col = v_flex()
+            .w_full()
+            .gap(px(2.))
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(title.to_string()),
+            );
+        if !sub.is_empty() {
+            col = col.child(div().text_xs().text_color(p.text_secondary).child(sub.to_string()));
+        }
+        col = col.gap(px(4.)).children(rows);
+        div()
             .w_full()
             .rounded(px(8.))
             .bg(p.hover)
             .border_1()
             .border_color(p.border)
-            .p(px(4.))
-            .children(rows)
+            .child(col)
+            .into_any_element()
+    }
+
+    /// Bare metric tile (no border of its own — sits inside a light
+    /// group card): small caps label over a large semibold number,
+    /// optional unit. Numbers first, words second.
+    fn perf_metric(p: &Palette, label: &str, value: String, unit: &str) -> AnyElement {
+        let mut row = h_flex().items_center().gap_1();
+        row = row.child(
+            div()
+                .text_lg()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(p.text)
+                .truncate()
+                .child(value),
+        );
+        if !unit.is_empty() {
+            row = row.child(div().text_xs().text_color(p.text_secondary).child(unit.to_string()));
+        }
+        v_flex()
+            .flex_1()
+            .min_w(px(110.))
+            .gap(px(1.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text_secondary)
+                    .child(label.to_string()),
+            )
+            .child(row)
+            .into_any_element()
+    }
+
+    /// Thin bar under a metric: accent fill = `frac` of the track,
+    /// track = faint tile wash. Only for bounded 0..=100 percents.
+    fn perf_bar(p: &Palette, frac: f32) -> AnyElement {
+        let f = frac.clamp(0.0, 1.0);
+        div()
+            .w_full()
+            .h(px(4.))
+            .rounded_full()
+            .bg(p.tile_bg)
+            .child(
+                div()
+                    .h_full()
+                    .w(px((140.0 * f).max(0.0)))
+                    .max_w_full()
+                    .rounded_full()
+                    .bg(p.accent),
+            )
+            .into_any_element()
+    }
+
+    /// Trend card: the last ~36 poll samples as thin bars (fps) over a
+    /// memory readout. History is sampled in the status poll
+    /// (`perf_hist`), so this render is pure: last N, no computation
+    /// beyond scaling for the eye. Plain verdict on top — a normal
+    /// user reads "Smooth · 142 MB" before any number table.
+    fn perf_trend(&self, p: &Palette) -> AnyElement {
+        let n = self.playing.as_ref();
+        let verdict = match n {
+            Some(n) if n.error.is_empty() && (n.state == "video" || n.state == "playing") => {
+                "Playing smoothly"
+            }
+            Some(n) if !n.error.is_empty() => "Engine error",
+            Some(n) if n.state.is_empty() || n.state == "not-running" => "Nothing playing",
+            Some(_) => "Engine up, not presenting",
+            None => "Polling the engine…",
+        };
+        let fps_now = self.perf_last_fps;
+        let mem_now = n.map(|n| n.private_mb).unwrap_or(0.0);
+        let mem_word = if mem_now > 900.0 {
+            "heavy"
+        } else if mem_now > 450.0 {
+            "healthy"
+        } else if mem_now > 0.0 {
+            "light"
+        } else {
+            "—"
+        };
+        let hist: Vec<(f32, f32)> = self.perf_hist.iter().rev().take(36).cloned().collect();
+        let max_fps = hist.iter().map(|(f, _)| *f).fold(1.0f32, f32::max).max(30.0);
+        let mut bars: Vec<AnyElement> = Vec::new();
+        if hist.is_empty() {
+            bars.push(
+                div()
+                    .text_sm()
+                    .text_color(p.text_secondary)
+                    .child("Collecting samples — the trend fills in over the next few seconds.")
+                    .into_any_element(),
+            );
+        } else {
+            for (f, _) in hist.iter().rev() {
+                let hgt = (f / max_fps * 44.0).clamp(2.0, 44.0);
+                bars.push(
+                    div()
+                        .w(px(5.))
+                        .h(px(hgt))
+                        .rounded_full()
+                        .bg(p.accent)
+                        .flex_none()
+                        .into_any_element(),
+                );
+            }
+        }
+        let mut col = v_flex()
+            .w_full()
+            .gap(px(4.))
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child("Trend"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.text_secondary)
+                    .child(format!(
+                        "{verdict} · {fps_now:.0} fps · {mem_now:.0} MB ({mem_word}) · last minute"
+                    )),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(48.))
+                    .items_end()
+                    .gap(px(2.))
+                    .children(bars),
+            );
+        let _ = &mut col;
+        div()
+            .w_full()
+            .rounded(px(8.))
+            .bg(p.hover)
+            .border_1()
+            .border_color(p.border)
+            .child(col)
             .into_any_element()
     }
 
@@ -146,10 +306,9 @@ impl Studio {
             );
         }
 
-        let mut body = v_flex().w_full().gap_1();
+        let mut body = v_flex().w_full().gap_3();
         body = body
-            .child(Self::perf_heading(&p, "Live stats"))
-            .child(Self::perf_group(&p, live_rows));
+            .child(Self::perf_group(&p, "Live stats", "Engine state, decoders and presents right now.", live_rows));
 
         if let Some(n) = &self.playing {
             let raw = &n.raw;
@@ -179,8 +338,7 @@ impl Studio {
                 counter_rows.push(Self::perf_row(&p, label, num(lc, key)));
             }
             body = body
-                .child(Self::perf_heading(&p, "Lifetime counters"))
-                .child(Self::perf_group(&p, counter_rows));
+                .child(Self::perf_group(&p, "Lifetime counters", "Since the engine started.", counter_rows));
 
             let mut mem_rows: Vec<AnyElement> = Vec::new();
             mem_rows.push(Self::perf_row(&p, "GPU memory", {
@@ -213,8 +371,7 @@ impl Studio {
             }));
             mem_rows.push(Self::perf_row(&p, "Notifications sent", top_num(raw, "notifications_sent")));
             body = body
-                .child(Self::perf_heading(&p, "Memory & handles"))
-                .child(Self::perf_group(&p, mem_rows));
+                .child(Self::perf_group(&p, "Memory & handles", "Private commit, GPU and object counts.", mem_rows));
 
             let mut gov_rows: Vec<AnyElement> = Vec::new();
             let tier = txt("adaptive", "tier");
@@ -222,12 +379,25 @@ impl Studio {
                 gov_rows.push(Self::perf_row(&p, "Tier", tier));
             }
             gov_rows.push(Self::perf_row(&p, "Governor level", num("adaptive", "governor_level")));
-            gov_rows.push(Self::perf_row(&p, "CPU (adaptive)", format!("{}%", num("adaptive", "last_cpu_pct"))));
-            gov_rows.push(Self::perf_row(&p, "Render scale", format!("{}%", num("adaptive", "render_scale_pct"))));
+            let cpu_pct: f32 = raw.get("adaptive").and_then(|b| b.get("last_cpu_pct")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            let scale_pct: f32 = raw.get("adaptive").and_then(|b| b.get("render_scale_pct")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            gov_rows.push(
+                v_flex().w_full().gap(px(2.)).px_1()
+                    .child(div().text_sm().text_color(p.text_secondary).child("CPU load"))
+                    .child(Self::perf_bar(&p, cpu_pct / 100.0))
+                    .child(div().text_xs().text_color(p.text).child(format!("{cpu_pct:.0}% — lower is calmer")))
+                    .into_any_element(),
+            );
+            gov_rows.push(
+                v_flex().w_full().gap(px(2.)).px_1()
+                    .child(div().text_sm().text_color(p.text_secondary).child("Render scale"))
+                    .child(Self::perf_bar(&p, scale_pct / 100.0))
+                    .child(div().text_xs().text_color(p.text).child(format!("{scale_pct:.0}% of full size")))
+                    .into_any_element(),
+            );
             gov_rows.push(Self::perf_row(&p, "Adaptive FPS cap", num("adaptive", "adaptive_fps_cap")));
             body = body
-                .child(Self::perf_heading(&p, "Adaptive governor"))
-                .child(Self::perf_group(&p, gov_rows));
+                .child(Self::perf_group(&p, "Adaptive governor", "Quality governor tier and caps.", gov_rows));
 
             let mut tool_rows: Vec<AnyElement> = Vec::new();
             if !n.taskbar_note.is_empty() {
@@ -247,8 +417,7 @@ impl Studio {
             }
             if !tool_rows.is_empty() {
                 body = body
-                    .child(Self::perf_heading(&p, "Desktop tools"))
-                    .child(Self::perf_group(&p, tool_rows));
+                    .child(Self::perf_group(&p, "Desktop tools", "", tool_rows));
             }
         }
 
@@ -305,8 +474,7 @@ impl Studio {
             ),
         }
         body = body
-            .child(Self::perf_heading(&p, "Displays"))
-            .child(Self::perf_group(&p, display_rows));
+            .child(Self::perf_group(&p, "Displays", "One row per engine output.", display_rows));
 
         // Start-with-Windows: engine startup task, toggled off the
         // background executor (Preferences' pattern). State word from
@@ -319,7 +487,7 @@ impl Studio {
             None => "Asking the engine…",
         };
         body = body
-            .child(Self::perf_heading(&p, "Engine"))
+            .child(Self::section(&p, "Engine"))
             .child(Self::card(
                 &p,
                 Some('\u{E895}'),
@@ -362,8 +530,12 @@ impl Studio {
     /// autostart card inside the body.
     pub(crate) fn render_performance_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
-        // Big four tiles: the numbers a glance wants, before groups.
-        let (state_txt, fps_txt, mem_txt, dec_txt) = match &self.playing {
+        // Hero strip: the four glance numbers, big and quiet. State gets
+        // a live dot (accent when playing, danger on error, secondary
+        // otherwise) so the page reads at a glance instead of a wall of
+        // identical rows. Tiles are short (76px) and sit inside ONE
+        // bordered shell with dividers — not four floating boxes.
+        let (state_txt, fps_txt, mem_txt, dec_txt, up_txt, err_txt) = match &self.playing {
             Some(n) => {
                 let dt = self.perf_prev_at.elapsed().as_secs_f64().max(0.001);
                 let per_sec = if n.presents >= self.perf_prev_presents {
@@ -373,98 +545,125 @@ impl Studio {
                 };
                 (
                     if n.state.is_empty() { "not running".to_string() } else { n.state.clone() },
-                    format!("{per_sec:.1}/s"),
-                    format!("{:.0} MB", n.private_mb),
+                    format!("{per_sec:.1}"),
+                    format!("{:.0}", n.private_mb),
                     format!("{}", n.decoders),
+                    format!("{:.0}s", n.uptime_s),
+                    n.error.clone(),
                 )
             }
-            None => ("polling…".into(), "–".into(), "–".into(), "–".into()),
+            None => ("polling…".into(), "–".into(), "–".into(), "–".into(), "–".into(), String::new()),
         };
-        let tile = |label: &str, value: String| {
-            div()
-                .flex_1()
-                .min_w(px(120.))
-                .p(px(12.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(p.border)
-                .bg(p.hover)
-                .child(
-                    v_flex()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(p.text_secondary)
-                                .child(label.to_string()),
-                        )
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(p.text)
-                                .child(value),
-                        )
-                        .into_any_element(),
-                )
-                .into_any_element()
+        let state_dot = if !err_txt.is_empty() {
+            p.danger
+        } else if state_txt == "video" || state_txt == "playing" {
+            p.accent
+        } else {
+            p.text_secondary
         };
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
+        let hero = |label: &str, value: String, unit: &str, dot: Option<Hsla>| -> AnyElement {
+            let mut col = v_flex().gap(px(1.)).child(
+                div()
+                    .text_xs()
+                    .text_color(p.text_secondary)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(label.to_string()),
+            );
+            let mut row = h_flex().items_center().gap_1p5();
+            row = row.child(
+                div()
+                    .text_xl()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .truncate()
+                    .child(value),
+            );
+            if !unit.is_empty() {
+                row = row.child(div().text_sm().text_color(p.text_secondary).child(unit.to_string()));
+            }
+            if let Some(c) = dot {
+                row = row.child(div().size(px(8.)).rounded_full().bg(c).flex_none());
+            }
+            col = col.child(row);
+            div().flex_1().min_w(px(120.)).px_3().py_2().child(col).into_any_element()
+        };
+        let hero_strip = div()
+            .w_full()
+            .h(px(76.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.hover)
+            .flex()
+            .items_stretch()
+            .child(hero("Engine state", state_txt.clone(), "", Some(state_dot)))
+            .child(div().w(px(1.)).my(px(10.)).bg(p.border).flex_none())
+            .child(hero("Presents", fps_txt, "/s", None))
+            .child(div().w(px(1.)).my(px(10.)).bg(p.border).flex_none())
+            .child(hero("Engine memory", mem_txt, "MB", None))
+            .child(div().w(px(1.)).my(px(10.)).bg(p.border).flex_none())
+            .child(hero("Decoders", dec_txt, "", None))
+            .child(div().w(px(1.)).my(px(10.)).bg(p.border).flex_none())
+            .child(hero("Uptime", up_txt, "", None))
+            .into_any_element();
+        // Scroll contract (the Preferences shape, verbatim lesson):
+        // outer v_flex size_full -> inner relative flex_1 min_h_0 ->
+        // scroll div flex_1 min_h_0 overflow_y_scroll. The old shape
+        // (relative flex_1 wrapper + size_full scroll child, and NO
+        // h_full/min_h_0 on the wrapper) left the scroll viewport
+        // unbounded, so wheel input had nowhere to land and the page
+        // sat frozen at the top (Noah: "I still cannot scroll").
+        v_flex()
+            .size_full()
             .child(
                 div()
-                    .id("performance-body")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.performance_scroll)
-                    .px_5()
-                    .py_4()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
                     .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(1020.))
-                            .mx_auto()
-                            .gap_2()
+                        div()
+                            .id("performance-body")
+                            .flex_1()
+                            .min_h_0()
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.performance_scroll)
+                            .px_5()
+                            .py_4()
                             .child(
                                 v_flex()
-                                    .gap_0()
-                                    .child(
-                                        div()
-                                            .text_lg()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(p.text)
-                                            .child("Performance"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(p.text_secondary)
-                                            .child("What the engine is doing right now. Read-only — settings live on their own pages."),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
                                     .w_full()
-                                    .gap_2()
-                                    .flex_wrap()
-                                    .children([
-                                        tile("Engine state", state_txt),
-                                        tile("Presents", fps_txt),
-                                        tile("Engine memory (private)", mem_txt),
-                                        tile("Decoders", dec_txt),
-                                    ]),
-                            )
-                            .child(self.perf_stats_body(cx)),
+                                    .max_w(px(1020.))
+                                    .mx_auto()
+                                    .gap_3()
+                                    .child(
+                                        v_flex()
+                                            .gap_0()
+                                            .child(
+                                                div()
+                                                    .text_lg()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(p.text)
+                                                    .child("Performance"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(p.text_secondary)
+                                                    .child("What the engine is doing right now. Read-only — settings live on their own pages."),
+                                            ),
+                                    )
+                                    .child(hero_strip)
+                                    .child(self.perf_trend(&p))
+                                    .child(self.perf_stats_body(cx)),
+                            ),
+                    )
+                    .child(
+                        Scrollbar::vertical(&self.performance_scroll)
+                            .id("performance-scrollbar")
+                            .mode(ScrollbarMode::Scrolling),
                     ),
-            )
-            .child(
-                Scrollbar::vertical(&self.performance_scroll)
-                    .id("performance-scrollbar")
-                    .mode(ScrollbarMode::Scrolling),
             )
             .into_any_element()
     }
-
 }

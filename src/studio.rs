@@ -223,6 +223,11 @@ pub(crate) struct Studio {
     /// Performance page: presents at the previous poll (for the presents/s readout)
     perf_prev_presents: u64,
     perf_prev_at: std::time::Instant,
+    /// Performance trend history: newest-last (fps/s, private MB) pairs,
+    /// capped at 60 samples (~72 s at the 1.2 s poll). Render must never
+    /// compute; the poll samples, the page just draws the last N bars.
+    perf_hist: std::collections::VecDeque<(f32, f32)>,
+    perf_last_fps: f32,
     /// Inspector: scroll offset state for Playback/Adjust (content is taller than the panel)
     inspector_scroll: ScrollHandle,
     /// Library list + selector grid scroll state (same contract as the inspector:
@@ -377,6 +382,17 @@ pub(crate) struct Studio {
     pub(crate) widget_opacity_slider: Entity<SliderState>,
     /// Widgets: selected instance uid + its param text field.
     pub(crate) widget_sel: Option<String>,
+    /// Widget spawn animation generations: uid -> generation counter.
+    /// Bumped when a widget is created (catalog add / duplicate /
+    /// starter pack) so its row/board card animates in (fade+rise)
+    /// instead of popping. Entries are pruned once every live widget
+    /// has its current generation (render entry keeps the map tiny).
+    pub(crate) widget_births: std::collections::HashMap<String, u64>,
+    pub(crate) widget_birth_gen: u64,
+    /// Widgets mid-exit-animation: uid -> (birth gen, exit gen, when).
+    /// A delete keeps the row/card mounted ~180 ms fading+dropping
+    /// while the engine window is already gone.
+    pub(crate) widget_dying: std::collections::HashMap<String, (u64, usize, StdInstant)>,
     pub(crate) widget_param_state: Entity<InputState>,
     pub(crate) widget_accent_state: Entity<InputState>,
     _widget_param_sub: Subscription,
@@ -579,8 +595,15 @@ impl Studio {
         for (i, st) in hotkey_states.iter().enumerate() {
             hotkey_subs.push(
                 cx.subscribe_in(st, window, move |this, input, ev: &InputEvent, window, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         let typed = input.read(cx).value().trim().to_string();
+                        let changed = match i {
+                            0 => typed != this.settings.hotkey_pause,
+                            1 => typed != this.settings.hotkey_mute,
+                            2 => typed != this.settings.hotkey_next,
+                            _ => typed != this.settings.hotkey_prev,
+                        };
+                        if !changed { return; }
                         match i {
                             0 => this.settings.hotkey_pause = typed,
                             1 => this.settings.hotkey_mute = typed,
@@ -608,8 +631,10 @@ impl Studio {
         for (state_ent, is_day) in [(&day_path_state, true), (&night_path_state, false)] {
             auto_path_subs.push(
                 cx.subscribe_in(state_ent, window, move |this, input, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         let typed = input.read(cx).value().trim().to_string();
+                        let cur = if is_day { &this.settings.day_path } else { &this.settings.night_path };
+                        if typed == *cur { return; }
                         if is_day {
                             this.settings.day_path = typed;
                         } else {
@@ -703,9 +728,12 @@ impl Studio {
         ] {
             radial_field_subs.push(
                 cx.subscribe_in(state_ent, window, move |this, input, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         let typed = input.read(cx).value().trim().to_string();
                         if let (Some(sel), Some(cfg)) = (this.radial_sel, this.radial_cfg.clone()) {
+                            // Blur with nothing changed used to resend the whole radial doc.
+                            let cur_val = cfg.items.get(sel).map(|it| match kind { 0 => it.label.clone(), 1 => it.target.clone(), _ => it.args.clone() });
+                            if cur_val.as_deref() == Some(typed.as_str()) { return; }
                             let mut next = cfg;
                             if let Some(item) = next.items.get_mut(sel) {
                                 match kind {
@@ -776,9 +804,11 @@ impl Studio {
             .enumerate()
             .map(|(i, state_ent)| {
                 cx.subscribe_in(state_ent, window, move |this, input, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         let typed = input.read(cx).value().trim().to_string();
                         if let Ok(v) = typed.parse::<i32>() {
+                            let already = this.widget_sel.as_ref().and_then(|uid| this.widgets_cfg.as_ref()).and_then(|c| c.widgets.iter().find(|w| Some(&w.uid) == this.widget_sel.as_ref())).map(|w| if i == 0 { w.x } else { w.y });
+                            if already == Some(v) { return; }
                             if let (Some(uid), Some(cfg)) =
                                 (this.widget_sel.clone(), this.widget_cfg_mut())
                             {
@@ -798,7 +828,7 @@ impl Studio {
             &widget_accent_state,
             window,
             |this, input, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let typed = input.read(cx).value().trim().trim_start_matches('#').to_string();
                     if typed.len() == 6 {
                         if let Ok(v) = u32::from_str_radix(&typed, 16) {
@@ -869,6 +899,30 @@ impl Studio {
                         cx.notify();
                     }
                     if this.playing != now {
+                        // Sample the trend history here (the page's
+                        // render must stay pure): presents delta over
+                        // real elapsed time + current private MB.
+                        let at = StdInstant::now();
+                        if let Some(n) = &now {
+                            let dt = at.saturating_duration_since(this.perf_prev_at).as_secs_f32().max(0.001);
+                            let fps = if n.presents >= this.perf_prev_presents {
+                                (n.presents - this.perf_prev_presents) as f32 / dt
+                            } else { 0.0 };
+                            // First sample after boot: perf_prev was 0 at
+                            // engine-uptime ~0; skip the lifetime average.
+                            if this.perf_prev_presents > 0 && n.uptime_s > 2.0 {
+                                this.perf_last_fps = fps;
+                                this.perf_hist.push_back((fps, n.private_mb as f32));
+                                while this.perf_hist.len() > 60 { this.perf_hist.pop_front(); }
+                            }
+                            this.perf_prev_presents = n.presents;
+                            this.perf_prev_at = at;
+                        } else {
+                            this.perf_hist.clear();
+                            this.perf_last_fps = 0.0;
+                            this.perf_prev_presents = 0;
+                            this.perf_prev_at = at;
+                        }
                         this.playing = now;
                         cx.notify();
                     }
@@ -1026,7 +1080,7 @@ impl Studio {
             &selector_hotkey_state,
             window,
             |this, input, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let typed = input.read(cx).value().trim().to_string();
                     let eff = if typed.is_empty() {
                         crate::hotkey::DEFAULT_LABEL.to_string()
@@ -1052,7 +1106,7 @@ impl Studio {
             &pause_app_state,
             window,
             |this, input, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let typed = input.read(cx).value().to_string();
                     let app = typed.trim().to_string();
                     if !app.is_empty() && !this.settings.pause_apps.contains(&app) {
@@ -1073,7 +1127,7 @@ impl Studio {
             &accent_state,
             window,
             |this, input, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let typed = input.read(cx).value().to_string();
                     if let Some(rgb) = crate::state::parse_hex_color(&typed) {
                         this.set_accent_color(rgb, cx);
@@ -1261,6 +1315,8 @@ impl Studio {
             playlist_looped,
             perf_prev_presents: 0,
             perf_prev_at: std::time::Instant::now(),
+            perf_hist: std::collections::VecDeque::new(),
+            perf_last_fps: 0.0,
             inspector_scroll: ScrollHandle::new(),
             library_scroll: ScrollHandle::new(),
             selector_scroll: ScrollHandle::new(),
@@ -1336,6 +1392,9 @@ impl Studio {
             widget_scale_slider,
             widget_opacity_slider,
             widget_sel: None,
+            widget_births: std::collections::HashMap::new(),
+            widget_birth_gen: 0,
+            widget_dying: std::collections::HashMap::new(),
             widget_param_state,
             widget_accent_state,
             _widget_param_sub: widget_param_sub,
@@ -1658,6 +1717,11 @@ impl Studio {
     /// Poll hook: a playing-path change re-resolves the live layout;
     /// otherwise engine-side drags are adopted into the active layout.
     fn widget_on_poll(&mut self, cx: &mut Context<Self>) {
+        let dying_before = self.widget_dying.len();
+        self.prune_widget_deaths();
+        if self.widget_dying.len() != dying_before {
+            cx.notify();
+        }
         if self.widget_send_pending {
             self.widget_send_pending = false;
             self.send_widgets_config(cx);
@@ -1927,6 +1991,40 @@ impl Studio {
 
     /// Shows a toast (bottom-right, auto-dismissing). The transient note
     /// stays for status text; toasts are for completed actions.
+    /// Records a widget spawn so its row animates in this frame.
+    pub(crate) fn mark_widget_born(&mut self, uid: &str) {
+        self.widget_birth_gen = self.widget_birth_gen.wrapping_add(1);
+        let g = self.widget_birth_gen;
+        self.widget_births.insert(uid.to_string(), g);
+    }
+
+    /// Animation id for a widget row/card: stable per (uid, generation),
+    /// so a re-render never replays, and a fresh spawn always replays.
+    /// `ElementId` has no `From<(String, u64)>` in this pin; the tuple
+    /// form it accepts is `(SharedString, usize)` — generation 0 means
+    /// "never spawned this session" (pre-existing widget) and the caller
+    /// renders it statically, so boot doesn't replay 30 entrances at once.
+    pub(crate) fn widget_anim_id(&self, uid: &str) -> Option<(gpui::SharedString, usize)> {
+        let generation = self.widget_births.get(uid).copied()?;
+        Some((gpui::SharedString::from(uid.to_string()), generation as usize))
+    }
+
+    /// Records a widget exit so its row/board card animates out before
+    /// the removal lands (the desktop window is gone immediately; the
+    /// studio row is the only surface left to choreograph).
+    pub(crate) fn mark_widget_dying(&mut self, uid: &str) {
+        let g = self.widget_births.get(uid).copied().unwrap_or(0);
+        self.widget_birth_gen = self.widget_birth_gen.wrapping_add(1);
+        let ng = self.widget_birth_gen;
+        self.widget_dying.insert(uid.to_string(), (g, ng as usize, StdInstant::now()));
+    }
+
+    fn prune_widget_deaths(&mut self) {
+        let now = StdInstant::now();
+        self.widget_dying
+            .retain(|_, (_, _, at)| now.saturating_duration_since(*at) < Duration::from_millis(190));
+    }
+
     pub(crate) fn toast(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.toasts.push((text.into(), StdInstant::now()));
         cx.notify();
