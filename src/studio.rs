@@ -233,6 +233,10 @@ pub(crate) struct Studio {
     pub(crate) rotation_scroll: ScrollHandle,
     pub(crate) performance_scroll: ScrollHandle,
     pub(crate) engine_scroll: ScrollHandle,
+    /// Widgets page middle pane: scroll handle for the board / fitted
+    /// preview (the old pane had none, so a native-size image pushed
+    /// Delete off the bottom of the window).
+    pub(crate) widget_preview_scroll: ScrollHandle,
     /// Desktop/Widgets page scroll panes (same contract).
     pub(crate) desktop_scroll: ScrollHandle,
     pub(crate) widgets_scroll: ScrollHandle,
@@ -1247,6 +1251,7 @@ impl Studio {
             rotation_scroll: ScrollHandle::new(),
             performance_scroll: ScrollHandle::new(),
             engine_scroll: ScrollHandle::new(),
+            widget_preview_scroll: ScrollHandle::new(),
             desktop_scroll: ScrollHandle::new(),
             widgets_scroll: ScrollHandle::new(),
             desktop_tab: 0,
@@ -1667,12 +1672,13 @@ impl Studio {
         self.send_tool_config("radial-config", cx);
         self.send_tool_config("taskbar-hud-config", cx);
         // Widgets go through send_widgets_config (which syncs the profile
-        // and only sends when the edited layout is live); the enabled flag
-        // itself is applied to the edited layout here.
+        // and only sends when the edited layout is live). The master flag
+        // has ONE truth — settings.show_widgets — applied to the edited
+        // layout both ways; the old one-way `if !show { enabled=false }`
+        // left the Widgets-switch flipping a layout flag nothing read
+        // back, so the surface came up "on" with the switch off.
         if let Some(c) = self.widgets_cfg.as_mut() {
-            if !s.show_widgets {
-                c.enabled = false;
-            }
+            c.enabled = s.show_widgets;
         }
         self.send_widgets_config(cx);
         // Desktop icons/files live in Explorer, not the engine docs:

@@ -16,7 +16,7 @@ use gpui_kit::*;
 use crate::engine;
 use crate::layout;
 use crate::palette::Palette;
-use crate::state;
+use crate::state::{self, save_settings};
 use crate::{canon_wallpaper_key, glyph, Studio, WidgetLayoutKey};
 
 /// Renders a widget preview PNG for `key` (catalog slug or instance uid),
@@ -262,8 +262,10 @@ impl Studio {
                 Some('\u{E74C}'),
                 "Desktop widgets",
                 "Widgets on the desktop, on or off.",
-                self.switch_control(&p, "wgt-master", cfg.enabled, cx, |this, cx| {
-                    if let Some(c) = this.widgets_cfg.as_mut() { c.enabled = !c.enabled; }
+                self.switch_control(&p, "wgt-master", self.settings.show_widgets, cx, |this, cx| {
+                    this.settings.show_widgets = !this.settings.show_widgets;
+                    save_settings(&this.settings);
+                    if let Some(c) = this.widgets_cfg.as_mut() { c.enabled = this.settings.show_widgets; }
                     this.send_widgets_config(cx);
                     cx.notify();
                 }),
@@ -287,168 +289,6 @@ impl Studio {
                 left_kids.push(div().text_xs().text_color(muted).child(note).into_any_element());
             }
         }
-
-        left_kids.push(Self::wgt_caption(&p, "CATALOG — CLICK TO ADD"));
-        let mut cat_rows: Vec<AnyElement> = Vec::new();
-        // Render any missing catalog previews once, then insert them into the
-        // cache so later renders are pure map lookups.
-        {
-            // Render missing catalog previews off the UI thread (D2D over
-            // BGRA, tens of ms each × 31 = a visible tab-switch stall).
-            // Render only checks existence here; the spawn inserts results.
-            let missing: Vec<litewall_core::widgets::WidgetCatalogEntry> =
-                litewall_core::widgets::WIDGET_CATALOG
-                    .iter()
-                    .filter(|e| {
-                        !self
-                            .widget_previews
-                            .get(e.slug)
-                            .map(|p| p.is_file())
-                            .unwrap_or(false)
-                    })
-                    .cloned()
-                    .collect();
-            if !missing.is_empty() {
-                let want: Vec<(String, std::path::PathBuf)> = missing
-                    .iter()
-                    .map(|e| {
-                        (
-                            e.slug.to_string(),
-                            state::dir()
-                                .join("widget-previews")
-                                .join(format!("{}.png", e.slug)),
-                        )
-                    })
-                    .collect();
-                cx.spawn(async move |this, cx| {
-                    let done = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let mut out = Vec::new();
-                            for e in &missing {
-                                if let Some(p) = widget_preview_png(e.slug, e, None) {
-                                    out.push((e.slug.to_string(), p));
-                                }
-                            }
-                            out
-                        })
-                        .await;
-                    let _ = this.update(cx, |this, cx| {
-                        for (slug, path) in done {
-                            this.widget_previews.insert(slug, path);
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-                for (slug, path) in want {
-                    self.widget_previews.insert(slug, path);
-                }
-            }
-        }
-        for entry in litewall_core::widgets::WIDGET_CATALOG {
-            let slug = entry.slug.to_string();
-            let name = entry.name.to_string();
-            let summary = entry.summary.to_string();
-            let num = entry.number;
-            let preview = self.widget_previews.get(entry.slug).cloned();
-            cat_rows.push(
-                h_flex()
-                    .id(format!("wgt-cat-{slug}"))
-                    .w_full()
-                    .h(px(54.))
-                    .px_3()
-                    .gap_2()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.hover)
-                    .hover(|s| s.bg(p.pressed))
-                    .items_center()
-                    .child(match preview {
-                        Some(path) => div()
-                            .w(px(72.))
-                            .h(px(36.))
-                            .flex_none()
-                            .rounded(px(4.))
-                            .overflow_hidden()
-                            .child(img(path))
-                            .into_any_element(),
-                        None => div()
-                            .w(px(72.))
-                            .h(px(36.))
-                            .flex_none()
-                            .rounded(px(4.))
-                            .bg(p.hover)
-                            .into_any_element(),
-                    })
-                    .child(
-                        div()
-                            .w(px(28.))
-                            .flex_none()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!("#{num}")),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(div().text_sm().truncate().child(name))
-                            .child(div().text_xs().text_color(muted).truncate().child(summary)),
-                    )
-                    .child(div().text_color(muted).child(glyph('\u{E710}', 12., muted)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        let Some(entry) = litewall_core::widgets::find_catalog(&slug) else { return };
-                        let mut new_uid: Option<String> = None;
-                        if let Some(c) = this.widgets_cfg.as_mut() {
-                            let uid = c.next_uid(entry.slug);
-                            let (x, y) = c.suggest_position(
-                                i32::from(entry.default_w),
-                                i32::from(entry.default_h),
-                                1920,
-                                1080,
-                            );
-                            c.widgets.push(litewall_core::widgets::WidgetInstance::from_catalog(
-                                entry,
-                                uid.clone(),
-                                x,
-                                y,
-                            ));
-                            new_uid = Some(uid);
-                        }
-                        if let Some(uid) = new_uid {
-                            this.widget_delete_armed = None;
-                            this.widget_sel = Some(uid.clone());
-                            if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|x| x.uid == uid).cloned()) {
-                                this.widget_sync_fields(&inst, window, cx);
-                            }
-                            this.toast("Widget added — drag it on the desktop to place it", cx);
-                        }
-                        this.send_widgets_config(cx);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        left_kids.push(v_flex().w_full().gap_1().children(cat_rows).into_any_element());
-
-        left_kids.push(
-            Self::card_button(&p, "wgt-starter", "Add starter pack".into(), cx, |this, cx| {
-                let pack = litewall_core::widgets::WidgetsSettings::starter_pack(1920, 1080);
-                if let Some(c) = this.widgets_cfg.as_mut() {
-                    c.enabled = true;
-                    for w in pack.widgets {
-                        if !c.widgets.iter().any(|x| x.uid == w.uid) {
-                            c.widgets.push(w);
-                        }
-                    }
-                }
-                this.send_widgets_config(cx);
-                cx.notify();
-            }),
-        );
 
         left_kids.push(Self::wgt_caption(&p, "ACTIVE ON DESKTOP"));
         let mut act_rows: Vec<AnyElement> = Vec::new();
@@ -606,6 +446,7 @@ impl Studio {
             );
         }
         left_kids.push(v_flex().w_full().gap_1().children(act_rows).into_any_element());
+
         left_kids.push(
             h_flex()
                 .w_full()
@@ -627,171 +468,415 @@ impl Studio {
                 .child(Self::card_button(&p, "wgt-clear", "Clear all".into(), cx, |this, cx| {
                     if let Some(c) = this.widgets_cfg.as_mut() { c.widgets.clear(); }
                     this.widget_sel = None;
+                    this.widget_delete_armed = None;
                     this.send_widgets_config(cx);
                     cx.notify();
                 }))
                 .into_any_element(),
         );
 
-        // ---- Preview tab: the selected widget big, at native size ----
-        let preview_pane = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .min_h_0()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(border)
-            .bg(p.content_bg)
-            .child({
-                let sel_inst = self
-                    .widget_sel
-                    .clone()
-                    .and_then(|uid| cfg.widgets.iter().find(|w| w.uid == uid).cloned());
-                let mut pk: Vec<AnyElement> = Vec::new();
-                match &sel_inst {
-                    None => {
-                        pk.push(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child("No widget selected — pick one in the Active list, then its preview shows here at full size.")
-                                .into_any_element(),
-                        );
+        left_kids.push(
+            Self::card_button(&p, "wgt-starter", "Add starter pack".into(), cx, |this, cx| {
+                let pack = litewall_core::widgets::WidgetsSettings::starter_pack(1920, 1080);
+                if let Some(c) = this.widgets_cfg.as_mut() {
+                    c.enabled = true;
+                    for w in pack.widgets {
+                        if !c.widgets.iter().any(|x| x.uid == w.uid) {
+                            c.widgets.push(w);
+                        }
                     }
-                    Some(w) => {
-                        let entry = litewall_core::widgets::find_catalog(&w.kind);
-                        let stamp = format!(
-                            "prev|{}|{}|{}|{}|{}|{}|{}",
-                            w.uid, w.surface, w.accent_rgb, w.text_mode, w.scale_pct, w.opacity_pct, w.param
-                        );
-                        let hires_path = if self.widget_preview_stamp == stamp {
-                            self.widget_previews.get(&format!("{}-hires", w.uid)).cloned()
-                        } else {
-                            // render off-thread; this frame shows the 480px still
-                            let key = format!("{}-hires", w.uid);
-                            let w2 = w.clone();
-                            let key2 = key.clone();
-                            cx.spawn(async move |this, cx| {
-                                let rendered = cx
-                                    .background_executor()
-                                    .spawn(async move {
-                                        litewall_core::widgets::find_catalog(&w2.kind).and_then(
-                                            |e| widget_preview_png_hires(&key, e, Some(&w2)),
-                                        )
-                                    })
-                                    .await;
-                                let _ = this.update(cx, |this, cx| {
-                                    if let Some(pp) = rendered {
-                                        this.widget_previews.insert(key2, pp);
-                                    }
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
-                            self.widget_previews.get(&w.uid).cloned()
-                        };
-                        let (nw, nh) = entry
-                            .map(|e| widget_native_px(e, w))
-                            .unwrap_or((240, 120));
-                        pk.push(
-                            div()
-                                .text_sm()
-                                .text_color(p.text)
-                                .child(format!(
-                                    "{} · {} · native {}x{} px",
-                                    litewall_core::widgets::find_catalog(&w.kind)
-                                        .map(|e| e.name.to_string())
-                                        .unwrap_or_else(|| w.kind.clone()),
-                                    w.uid,
-                                    nw,
-                                    nh
-                                ))
-                                .into_any_element(),
-                        );
-                        if let Some(path) = hires_path {
-                            pk.push(
+                }
+                this.send_widgets_config(cx);
+                cx.notify();
+            }),
+        );
+
+        left_kids.push(Self::wgt_caption(&p, "CATALOG — CLICK TO ADD"));
+        let mut cat_rows: Vec<AnyElement> = Vec::new();
+        // Render any missing catalog previews once, then insert them into the
+        // cache so later renders are pure map lookups.
+        {
+            // Render missing catalog previews off the UI thread (D2D over
+            // BGRA, tens of ms each × 31 = a visible tab-switch stall).
+            // Render only checks existence here; the spawn inserts results.
+            let missing: Vec<litewall_core::widgets::WidgetCatalogEntry> =
+                litewall_core::widgets::WIDGET_CATALOG
+                    .iter()
+                    .filter(|e| {
+                        !self
+                            .widget_previews
+                            .get(e.slug)
+                            .map(|p| p.is_file())
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+            if !missing.is_empty() {
+                let want: Vec<(String, std::path::PathBuf)> = missing
+                    .iter()
+                    .map(|e| {
+                        (
+                            e.slug.to_string(),
+                            state::dir()
+                                .join("widget-previews")
+                                .join(format!("{}.png", e.slug)),
+                        )
+                    })
+                    .collect();
+                cx.spawn(async move |this, cx| {
+                    let done = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut out = Vec::new();
+                            for e in &missing {
+                                if let Some(p) = widget_preview_png(e.slug, e, None) {
+                                    out.push((e.slug.to_string(), p));
+                                }
+                            }
+                            out
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        for (slug, path) in done {
+                            this.widget_previews.insert(slug, path);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                for (slug, path) in want {
+                    self.widget_previews.insert(slug, path);
+                }
+            }
+        }
+        for entry in litewall_core::widgets::WIDGET_CATALOG {
+            let slug = entry.slug.to_string();
+            let name = entry.name.to_string();
+            let summary = entry.summary.to_string();
+            let num = entry.number;
+            let preview = self.widget_previews.get(entry.slug).cloned();
+            cat_rows.push(
+                h_flex()
+                    .id(format!("wgt-cat-{slug}"))
+                    .w_full()
+                    .h(px(54.))
+                    .px_3()
+                    .gap_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.hover)
+                    .hover(|s| s.bg(p.pressed))
+                    .items_center()
+                    .child(match preview {
+                        Some(path) => div()
+                            .w(px(72.))
+                            .h(px(36.))
+                            .flex_none()
+                            .rounded(px(4.))
+                            .overflow_hidden()
+                            .child(img(path))
+                            .into_any_element(),
+                        None => div()
+                            .w(px(72.))
+                            .h(px(36.))
+                            .flex_none()
+                            .rounded(px(4.))
+                            .bg(p.hover)
+                            .into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("#{num}")),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().truncate().child(name))
+                            .child(div().text_xs().text_color(muted).truncate().child(summary)),
+                    )
+                    .child(div().text_color(muted).child(glyph('\u{E710}', 12., muted)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let Some(entry) = litewall_core::widgets::find_catalog(&slug) else { return };
+                        let mut new_uid: Option<String> = None;
+                        if let Some(c) = this.widgets_cfg.as_mut() {
+                            let uid = c.next_uid(entry.slug);
+                            let (x, y) = c.suggest_position(
+                                i32::from(entry.default_w),
+                                i32::from(entry.default_h),
+                                1920,
+                                1080,
+                            );
+                            c.widgets.push(litewall_core::widgets::WidgetInstance::from_catalog(
+                                entry,
+                                uid.clone(),
+                                x,
+                                y,
+                            ));
+                            new_uid = Some(uid);
+                        }
+                        if let Some(uid) = new_uid {
+                            this.widget_delete_armed = None;
+                            this.widget_sel = Some(uid.clone());
+                            if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|x| x.uid == uid).cloned()) {
+                                this.widget_sync_fields(&inst, window, cx);
+                            }
+                            this.toast("Widget added — drag it on the desktop to place it", cx);
+                        }
+                        this.send_widgets_config(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        left_kids.push(v_flex().w_full().gap_1().children(cat_rows).into_any_element());
+
+        // ---- middle pane: see it. Board of your widgets when none is
+        // selected (click = edit that one); the selected widget fitted
+        // when one is, at a readable size, in a scroll pane so a big
+        // widget can never push Delete off the window again.
+        let preview_pane = {
+            let sel_inst = self
+                .widget_sel
+                .clone()
+                .and_then(|uid| cfg.widgets.iter().find(|w| w.uid == uid).cloned());
+            let mut pk: Vec<AnyElement> = Vec::new();
+            let thumb = |key: &str, inst: &litewall_core::widgets::WidgetInstance, previews: &std::collections::HashMap<String, std::path::PathBuf>| {
+                litewall_core::widgets::find_catalog(&inst.kind)
+                    .and_then(|e| previews.get(key).cloned().or_else(|| previews.get(&inst.uid).cloned().or_else(|| previews.get(e.slug).cloned())))
+            };
+            match &sel_inst {
+                None => {
+                    let mut spawned = false;
+                    let mut board: Vec<AnyElement> = Vec::new();
+                    for w in &cfg.widgets {
+                        match thumb(&format!("sel-{}", w.uid), w, &self.widget_previews) {
+                            Some(path) => board.push(
                                 div()
+                                    .id(format!("wgt-board-{}", w.uid))
                                     .w_full()
                                     .rounded(px(8.))
                                     .overflow_hidden()
                                     .border_1()
                                     .border_color(border)
-                                    .bg(p.tile_bg)
-                                    .child(img(path).w_auto().h_auto())
+                                    .cursor_pointer()
+                                    .child(img(path).w_full())
                                     .into_any_element(),
-                            );
-                        } else {
-                            pk.push(
-                                div()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child("Preview render unavailable for this widget.")
-                                    .into_any_element(),
-                            );
+                            ),
+                            None => {
+                                if !spawned {
+                                    spawned = true;
+                                    let wanted: Vec<litewall_core::widgets::WidgetInstance> = cfg.widgets.iter().filter(|x| x.enabled).cloned().collect();
+                                    cx.spawn(async move |this, cx| {
+                                        let done = cx.background_executor().spawn(async move {
+                                            let mut out = Vec::new();
+                                            for inst in &wanted {
+                                                if let Some(e) = litewall_core::widgets::find_catalog(&inst.kind) {
+                                                    let key = format!("sel-{}", inst.uid);
+                                                    if let Some(pp) = widget_preview_png(&key, e, Some(inst)) {
+                                                        out.push((key, pp));
+                                                    }
+                                                }
+                                            }
+                                            out
+                                        }).await;
+                                        let _ = this.update(cx, |this, cx| {
+                                            for (k, pp) in done { this.widget_previews.insert(k, pp); }
+                                            cx.notify();
+                                        });
+                                    }).detach();
+                                }
+                                board.push(
+                                    div()
+                                        .w_full()
+                                        .h(px(56.))
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(border)
+                                        .bg(p.tile_bg)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_sm()
+                                        .text_color(muted)
+                                        .child(litewall_core::widgets::find_catalog(&w.kind).map(|e| e.name.to_string()).unwrap_or_else(|| w.kind.clone()))
+                                        .into_any_element(),
+                                );
+                            }
                         }
-                        // A delete here too: same two-click arm as the row
-                        // trash, so a stray click never wipes a widget.
-                        let uid_del = w.uid.clone();
-                        let del_name = litewall_core::widgets::find_catalog(&w.kind)
-                            .map(|e| e.name.to_string())
-                            .unwrap_or_else(|| w.kind.clone());
-                        let armed = self.widget_delete_armed.as_deref() == Some(uid_del.as_str());
-                        let del_label = if armed {
-                            format!("Click again to delete {del_name}")
-                        } else {
-                            format!("Delete {del_name}")
-                        };
+                    }
+                    pk.push(Self::wgt_heading(&p, "Your widgets"));
+                    if board.is_empty() {
+                        pk.push(div().text_sm().text_color(muted).child("Nothing placed yet — add from the catalog below ACTIVE, or hit Add starter pack.").into_any_element());
+                    } else {
+                        pk.push(v_flex().w_full().gap_2().children(board).into_any_element());
+                    }
+                }
+                Some(w) => {
+                    let entry = litewall_core::widgets::find_catalog(&w.kind);
+                    let stamp = format!(
+                        "prev|{}|{}|{}|{}|{}|{}|{}",
+                        w.uid, w.surface, w.accent_rgb, w.text_mode, w.scale_pct, w.opacity_pct, w.param
+                    );
+                    let hires_path = if self.widget_preview_stamp == stamp {
+                        self.widget_previews.get(&format!("{}-hires", w.uid)).cloned()
+                    } else if let Some(pp) = thumb(&format!("sel-{}", w.uid), w, &self.widget_previews) {
+                        Some(pp)
+                    } else {
+                        let key = format!("{}-hires", w.uid);
+                        let w2 = w.clone();
+                        let key2 = key.clone();
+                        cx.spawn(async move |this, cx| {
+                            let rendered = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    litewall_core::widgets::find_catalog(&w2.kind).and_then(
+                                        |e| widget_preview_png_hires(&key, e, Some(&w2)),
+                                    )
+                                })
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                if let Some(pp) = rendered {
+                                    this.widget_previews.insert(key2, pp);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                        thumb(&format!("sel-{}", w.uid), w, &self.widget_previews)
+                    };
+                    let (nw, nh) = entry
+                        .map(|e| widget_native_px(e, w))
+                        .unwrap_or((240, 120));
+                    pk.push(
+                        div()
+                            .text_sm()
+                            .text_color(p.text)
+                            .child(format!(
+                                "{} · {} · native {}x{} px",
+                                litewall_core::widgets::find_catalog(&w.kind)
+                                    .map(|e| e.name.to_string())
+                                    .unwrap_or_else(|| w.kind.clone()),
+                                w.uid,
+                                nw,
+                                nh
+                            ))
+                            .into_any_element(),
+                    );
+                    if let Some(path) = hires_path {
                         pk.push(
                             div()
-                                .id("wgt-delete")
-                                .h(px(32.))
-                                .px_4()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(6.))
-                                .text_sm()
-                                .cursor_pointer()
-                                .tab_index(0)
-                                .active(|s| s.opacity(0.8))
-                                .bg(if armed { p.danger } else { p.hover })
+                                .w_full()
+                                .rounded(px(8.))
+                                .overflow_hidden()
                                 .border_1()
-                                .border_color(if armed { p.danger } else { p.border })
-                                .text_color(if armed { p.accent_text } else { p.danger })
-                                .hover(|s| s.bg(if armed { p.danger } else { p.pressed }))
-                                .child(del_label)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    if this.widget_delete_armed.as_deref() == Some(uid_del.as_str()) {
-                                        if let Some(c) = this.widgets_cfg.as_mut() {
-                                            c.widgets.retain(|x| x.uid != uid_del);
-                                        }
-                                        this.widget_delete_armed = None;
-                                        if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
-                                            this.widget_sel = None;
-                                        }
-                                        this.send_widgets_config(cx);
-                                        this.toast("Widget deleted", cx);
-                                    } else {
-                                        this.widget_delete_armed = Some(uid_del.clone());
-                                    }
-                                    cx.notify();
-                                }))
+                                .border_color(border)
+                                .bg(p.tile_bg)
+                                .child(img(path).w_full().h_auto())
+                                .into_any_element(),
+                        );
+                    } else {
+                        pk.push(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child("Preview render unavailable for this widget.")
                                 .into_any_element(),
                         );
                     }
+                    pk.push(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Fitted to this pane — scroll for the full native size, or drag it on the desktop to place it.")
+                            .into_any_element(),
+                    );
+                    // A delete here too: same two-click arm as the row
+                    // trash, so a stray click never wipes a widget.
+                    let uid_del = w.uid.clone();
+                    let del_name = litewall_core::widgets::find_catalog(&w.kind)
+                        .map(|e| e.name.to_string())
+                        .unwrap_or_else(|| w.kind.clone());
+                    let armed = self.widget_delete_armed.as_deref() == Some(uid_del.as_str());
+                    let del_label = if armed {
+                        format!("Click again to delete {del_name}")
+                    } else {
+                        format!("Delete {del_name}")
+                    };
+                    pk.push(
+                        div()
+                            .id("wgt-delete")
+                            .h(px(32.))
+                            .px_4()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .text_sm()
+                            .cursor_pointer()
+                            .tab_index(0)
+                            .active(|s| s.opacity(0.8))
+                            .bg(if armed { p.danger } else { p.hover })
+                            .border_1()
+                            .border_color(if armed { p.danger } else { p.border })
+                            .text_color(if armed { p.accent_text } else { p.danger })
+                            .hover(|s| s.bg(if armed { p.danger } else { p.pressed }))
+                            .child(del_label)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if this.widget_delete_armed.as_deref() == Some(uid_del.as_str()) {
+                                    if let Some(c) = this.widgets_cfg.as_mut() {
+                                        c.widgets.retain(|x| x.uid != uid_del);
+                                    }
+                                    this.widget_delete_armed = None;
+                                    if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
+                                        this.widget_sel = None;
+                                    }
+                                    this.send_widgets_config(cx);
+                                    this.toast("Widget deleted", cx);
+                                } else {
+                                    this.widget_delete_armed = Some(uid_del.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
                 }
-                v_flex()
-                    .id("widget-preview-body")
-                    .size_full()
-                    .px_4()
-                    .py_3()
-                    .gap_2()
-                    .children(pk)
-                    .into_any_element()
-            })
-            .into_any_element();
+            }
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .min_h_0()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .bg(p.content_bg)
+                .child(
+                    v_flex()
+                        .id("widget-preview-body")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.widget_preview_scroll)
+                        .px_4()
+                        .py_3()
+                        .gap_2()
+                        .children(pk),
+                )
+                .child(
+                    Scrollbar::vertical(&self.widget_preview_scroll)
+                        .id("widget-preview-scrollbar")
+                        .mode(ScrollbarMode::Scrolling),
+                )
+                .into_any_element()
+        };
+
 
         let left_pane = div()
             .relative()
@@ -820,7 +905,6 @@ impl Studio {
                     .mode(ScrollbarMode::Scrolling),
             )
             .into_any_element();
-
         // ---- right column: selected instance editor ----
         let sel_inst = self
             .widget_sel
@@ -888,23 +972,16 @@ impl Studio {
                     })
                     .detach();
                 }
-                let preview_path = self
-                    .widget_previews
-                    .get(&format!("sel-{}", w.uid))
-                    .cloned()
-                    .or_else(|| self.widget_previews.get(&w.uid).cloned());
-                if let Some(path) = preview_path {
-                    rk.push(
-                        div()
-                            .w_full()
-                            .rounded(px(8.))
-                            .overflow_hidden()
-                            .border_1()
-                            .border_color(border)
-                            .child(img(path).w_full())
-                            .into_any_element(),
-                    );
-                }
+                // No thumb here: the middle pane is the preview now.
+                // This pane is edit-only, so a second copy of the same
+                // image was dead weight on every drag of a slider.
+                rk.push(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("Preview beside the editor (middle pane) updates as you edit.")
+                        .into_any_element(),
+                );
                 // Position: numeric X/Y (Enter to save) + snap presets below.
                 // One card: title/desc left, the two fields right; the
                 // drag hint stays as the card description's second line
@@ -1378,11 +1455,6 @@ impl Studio {
                     .into_any_element(),
             );
         }
-        rk.push(
-            Self::card_button(&p, "wgt-restore", "Restore (widgets off)".into(), cx, |this, cx| {
-                this.send_widgets_restore(cx);
-            }),
-        );
 
         let right_pane = div()
             .relative()
@@ -1399,14 +1471,14 @@ impl Studio {
                     .id("widget-editor-body")
                     .size_full()
                     .overflow_y_scroll()
-                    .track_scroll(&self.rotation_scroll)
+                    .track_scroll(&self.widget_preview_scroll)
                     .px_4()
                     .py_3()
                     .gap_2()
                     .children(rk),
             )
             .child(
-                Scrollbar::vertical(&self.rotation_scroll)
+                Scrollbar::vertical(&self.widget_preview_scroll)
                     .id("widget-editor-scrollbar")
                     .mode(ScrollbarMode::Scrolling),
             )
