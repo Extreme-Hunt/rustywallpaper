@@ -443,6 +443,80 @@ impl Studio {
                 ),
             ]).into_any_element()
         };
+        // Lighter copies: the one home for the Lighten switch.
+        // Flipping it replays the selected wallpaper through the
+        // resolved path so the change is visible immediately, and
+        // re-sends day/night slots (which resolve at send time).
+        let light_desc = {
+            let selected_name = self
+                .selected
+                .and_then(|i| self.videos.get(i))
+                .and_then(|v| v.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "the selected wallpaper".into());
+            let has = self
+                .selected
+                .and_then(|i| self.videos.get(i))
+                .map(|v| crate::state::light_copy_exists(v))
+                .unwrap_or(false);
+            if !has {
+                format!("No lighter copy yet for {selected_name} — make one below, or right-click any wallpaper.")
+            } else if self.settings.use_light_copies {
+                format!("{selected_name} plays its lighter copy (screen-sized, one reference frame).")
+            } else {
+                format!("{selected_name} has a lighter copy — turn on to play it instead. The original is never touched.")
+            }
+        };
+        let light_selected = self
+            .selected
+            .and_then(|i| self.videos.get(i))
+            .cloned();
+        let light_has = light_selected
+            .as_ref()
+            .map(|v| crate::state::light_copy_exists(v))
+            .unwrap_or(false);
+        let lighten_card = Self::card(
+            &p,
+            Some('\u{E8E8}'),
+            "Lighter copies",
+            &light_desc,
+            v_flex().w_full().gap_2().children([
+                h_flex().w_full().gap_2().items_center().children([
+                    self.switch_control(
+                        &p,
+                        "pref-light-copies",
+                        self.settings.use_light_copies,
+                        cx,
+                        |this, cx| {
+                            this.settings.use_light_copies =
+                                !this.settings.use_light_copies;
+                            save_settings(&this.settings);
+                            this.send_engine_settings_pending = true;
+                            this.replay_selected(cx);
+                            cx.notify();
+                        },
+                    ).into_any_element(),
+                    div().flex_1().min_w_0().into_any_element(),
+                    Self::card_button(
+                        &p,
+                        "pref-light-make",
+                        if light_has {
+                            "Re-make lighter copy…".into()
+                        } else {
+                            "Make lighter copy…".into()
+                        },
+                        cx,
+                        move |this, cx| {
+                            if let Some(v) = light_selected.clone() {
+                                this.make_light_for(&v, cx);
+                            } else {
+                                this.toast("Pick a wallpaper in the library first", cx);
+                            }
+                        },
+                    ).into_any_element(),
+                ]).into_any_element(),
+            ]).into_any_element(),
+        );
+
         let audio_card = Self::card(
             &p,
             Some(IC[11]),
@@ -1016,6 +1090,7 @@ impl Studio {
                         cx.notify();
                     }),
                 ));
+                body.push(lighten_card);
                 body.push(Self::card(
                     &p,
                     Some(IC[5]),

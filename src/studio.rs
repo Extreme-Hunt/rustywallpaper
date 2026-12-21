@@ -2239,16 +2239,24 @@ impl Studio {
                         "light-use" => {
                             this.ctx_menu = None;
                             this.ctx_armed = None;
-                            this.settings.use_light_copies = !this.settings.use_light_copies;
-                            save_settings(&this.settings);
-                            let on = this.settings.use_light_copies;
-                            this.selected = Some(idx);
-                            this.toast(
-                                if on { "Lighter copies on — this wallpaper uses its light copy" }
-                                else { "Lighter copies off — originals play" },
-                                cx,
-                            );
-                            this.apply(cx);
+                            if !crate::state::light_copy_exists(&video) {
+                                this.make_light_for(&video, cx);
+                            } else {
+                                this.settings.use_light_copies =
+                                    !this.settings.use_light_copies;
+                                save_settings(&this.settings);
+                                let on = this.settings.use_light_copies;
+                                this.selected = Some(idx);
+                                this.toast(
+                                    if on {
+                                        "Lighter copies on — playing the light copy"
+                                    } else {
+                                        "Lighter copies off — playing the original"
+                                    },
+                                    cx,
+                                );
+                                this.replay_selected(cx);
+                            }
                         }
                         "reset" => {
                             this.ctx_menu = None;
@@ -2320,7 +2328,7 @@ impl Studio {
                         "Use lighter copy".into()
                     }
                 } else {
-                    "Use lighter copy (make one first)".into()
+                    "Make + use lighter copy".into()
                 },
                 false,
                 "light-use",
@@ -2587,6 +2595,45 @@ impl Studio {
         .detach();
     }
 
+    /// Plays the currently selected video now (explicit replay),
+    /// whatever page the studio is on. Used when the lighter-copy
+    /// switch flips: the wallpaper must visibly change source, not
+    /// just the stored setting.
+    pub(crate) fn replay_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.selected else { return };
+        let Some(orig) = self.videos.get(i).cloned() else {
+            return;
+        };
+        let video =
+            crate::state::playable_path(&orig, self.settings.use_light_copies);
+        let path = video.to_string_lossy().into_owned();
+        let settings = crate::state::engine_settings(&self.settings);
+        let fit = self.fit.name().to_string();
+        self.busy = Some("apply");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (result, now) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = crate::state::poster_for(&orig)
+                        .and_then(|poster| {
+                            engine::play_to(&path, &poster, &fit, &settings, "")
+                        })
+                        .map(|_| ());
+                    (result, engine::status())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                this.note = result.err();
+                this.playing = now;
+                cx.notify();
+                this.sync_monitor_assignments(cx);
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn apply(&mut self, cx: &mut Context<Self>) {
         // On the Preferences page Apply sends the settings document itself (no video
         // change); on the Wallpaper page it plays the selected video with them.
@@ -2755,11 +2802,15 @@ impl Studio {
                     let lists = load_playlists();
                     if let Some(pl) = lists.iter().find(|l| l.id == pid) {
                         if let Some(first) = pl.items.first() {
+                            let first = crate::state::playable_path(
+                                first,
+                                self.settings.use_light_copies,
+                            );
                             let first_s = first.to_string_lossy().into_owned();
                             return json!({
                                 "monitor": name,
                                 "path": first_s.clone(),
-                                "poster": poster_path_for(first),
+                                "poster": poster_path_for(&first),
                                 "fit": fit,
                                 "settings": settings,
                                 "playlist": pid,

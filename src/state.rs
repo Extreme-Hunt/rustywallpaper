@@ -858,10 +858,22 @@ pub fn engine_settings(s: &Settings) -> serde_json::Value {
         || s.day_hour != 6
         || s.night_hour != 18
     {
+        // Day/night slots play through the same playable-path rule as
+        // the shared wallpaper: light copy when opted in and present,
+        // else the stored original. Posters stay the original's (the
+        // light copy is a re-encode of the same picture).
+        let resolve = |p: &str| -> String {
+            if p.is_empty() {
+                return String::new();
+            }
+            playable_path(std::path::Path::new(p), s.use_light_copies)
+                .to_string_lossy()
+                .into_owned()
+        };
         obj.insert("auto_switch_mode".into(), serde_json::json!(s.auto_switch_mode));
-        obj.insert("day_path".into(), serde_json::json!(s.day_path));
+        obj.insert("day_path".into(), serde_json::json!(resolve(&s.day_path)));
         obj.insert("day_poster".into(), serde_json::json!(s.day_poster));
-        obj.insert("night_path".into(), serde_json::json!(s.night_path));
+        obj.insert("night_path".into(), serde_json::json!(resolve(&s.night_path)));
         obj.insert("night_poster".into(), serde_json::json!(s.night_poster));
         obj.insert("day_hour".into(), serde_json::json!(s.day_hour));
         obj.insert("night_hour".into(), serde_json::json!(s.night_hour));
