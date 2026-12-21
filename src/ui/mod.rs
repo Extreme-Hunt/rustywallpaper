@@ -8,3 +8,4 @@ pub mod pages_playlists;
 pub mod pages_performance;
 pub mod pages_widgets;
 pub mod palette;
+pub mod tip;

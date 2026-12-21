@@ -2734,7 +2734,9 @@ impl Render for Studio {
                                             div()
                                                 .text_xs()
                                                 .text_color(p.text)
+                                                .id(("tile-name", i))
                                                 .truncate()
+                                                .tooltip(crate::ui::tip::tip(&p, name.clone()))
                                                 .child(crate::state::middle_truncate(&name, 26)),
                                         ),
                                 ),
@@ -2784,7 +2786,7 @@ impl Render for Studio {
                             .min_w_0()
                             .gap_1()
                             .overflow_hidden()
-                            .child(div().text_sm().truncate().child(crate::state::middle_truncate(&name, 36)))
+                            .child(div().id(("row-name", i)).text_sm().truncate().tooltip(crate::ui::tip::tip(&p, name.clone())).child(crate::state::middle_truncate(&name, 36)))
                             .child(
                                 div()
                                     .text_xs()
@@ -3252,7 +3254,7 @@ impl Render for Studio {
                 .px_3()
                 .pt_2()
                 .gap_0p5()
-                .child(div().text_sm().truncate().child(if sel_name.is_empty() {
+                .child(div().id("insp-name").text_sm().truncate().tooltip(crate::ui::tip::tip(&p, sel_name.clone())).child(if sel_name.is_empty() {
                     "No wallpaper selected".to_string()
                 } else {
                     crate::state::middle_truncate(&sel_name, 34)
@@ -3419,8 +3421,10 @@ impl Render for Studio {
             )
             .child(
                 div()
+                    .id("footer-refresh-tip")
                     .w(px(38.))
                     .flex_none()
+                    .tooltip(crate::ui::tip::tip(&p, "Refresh library & status"))
                     .child(
                         Button::new("refresh")
                             .label("⟳")
