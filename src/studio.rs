@@ -3077,6 +3077,24 @@ impl Studio {
             .as_ref()
             .map(|n| n.monitors.iter().map(|m| m.1).max().unwrap_or(2560))
             .unwrap_or(2560);
+        // If this wallpaper's light copy is the one PLAYING, the
+        // engine holds it open and Windows will not replace it
+        // (Permission denied — hit for real, exit 0xFFFFFFF3).
+        // Measured: the lock does NOT release on a wallpaper
+        // switch (MF keeps the old source open), only when the
+        // engine stops. So the sequence is: encode to temp (no
+        // lock needed), stop the engine, publish the rename, then
+        // restart on the new light copy. One brief blink at
+        // publish; the encode itself never touches the live file.
+        let was_playing_light = self.settings.use_light_copies
+            && self
+                .playing
+                .as_ref()
+                .map(|n| {
+                    std::path::Path::new(&n.path)
+                        == crate::state::light_path_for(&src).as_path()
+                })
+                .unwrap_or(false);
         self.busy = Some("lighten");
         self.toast("Making a lighter copy — this can take a minute…", cx);
         cx.notify();
@@ -3085,7 +3103,31 @@ impl Studio {
                 .background_executor()
                 .spawn(async move {
                     let before = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
-                    let made = crate::state::make_light_copy(&src, max_w);
+                    let made = (|| -> Result<PathBuf, String> {
+                        let tmp = crate::state::encode_light_tmp(&src, max_w)?;
+                        let dst = crate::state::light_path_for(&src);
+                        if was_playing_light {
+                            // Stop releases the file lock (measured);
+                            // publish, then restart on the new copy.
+                            let _ = engine::stop();
+                            let published = crate::state::publish_light_tmp(&tmp, &dst);
+                            let poster =
+                                crate::state::poster_for(&src).unwrap_or_default();
+                            let _ = engine::play_to(
+                                &published
+                                    .as_ref()
+                                    .unwrap_or(&dst)
+                                    .to_string_lossy(),
+                                &poster,
+                                "fill",
+                                &serde_json::json!({}),
+                                "",
+                            );
+                            published
+                        } else {
+                            crate::state::publish_light_tmp(&tmp, &dst)
+                        }
+                    })();
                     let after = made
                         .as_ref()
                         .ok()

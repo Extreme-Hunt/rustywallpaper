@@ -126,15 +126,32 @@ pub fn playable_path(video: &Path, use_light: bool) -> PathBuf {
 /// picture buffers are refs × frame size — both belong to the file,
 /// so shrinking the file shrinks the floor no engine knob reaches.
 /// Blocking: call on the background executor only.
-pub fn make_light_copy(src: &Path, max_width: u32) -> Result<PathBuf, String> {
+/// Rename a freshly encoded light temp over the destination.
+/// Windows cannot replace a file the engine holds open, and the
+/// engine does NOT release the old source on a wallpaper switch
+/// (measured: locked 8 s+ after switch-away, free the instant the
+/// engine stops). So the caller stops the engine, publishes here,
+/// then restarts on the new copy — one brief blink at publish,
+/// never a failed encode. Poll briefly for the close to land.
+/// Encode `src` to the light temp beside its destination and
+/// return the temp path. Publishing is the caller's job: when the
+/// destination is the file currently playing, the engine must stop
+/// first (see `publish_light_tmp`).
+pub fn encode_light_tmp(src: &Path, max_width: u32) -> Result<PathBuf, String> {
     let dst = light_path_for(src);
     std::fs::create_dir_all(dst.parent().expect("light dir")).map_err(|e| e.to_string())?;
+    let tmp = {
+        let stem = dst
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "wallpaper".into());
+        dst.with_file_name(format!("{stem}.light-tmp.mp4"))
+    };
+    let _ = std::fs::remove_file(&tmp);
     let w = max_width.clamp(640, 3840);
     let vf = format!("scale='min({w},iw)':-2");
     let status = std::process::Command::new("ffmpeg")
-        .args([
-            "-y", "-i",
-        ])
+        .args(["-y", "-i"])
         .arg(src)
         .args([
             "-vf", &vf,
@@ -146,18 +163,41 @@ pub fn make_light_copy(src: &Path, max_width: u32) -> Result<PathBuf, String> {
             "-c:a", "copy",
             "-movflags", "+faststart",
         ])
-        .arg(&dst)
+        .arg(&tmp)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .map_err(|e| format!("ffmpeg not found ({e}) — install it or put it on PATH"))?;
-    if status.success() && dst.is_file() {
-        Ok(dst)
+    if status.success() && tmp.is_file() {
+        Ok(tmp)
     } else {
-        let _ = std::fs::remove_file(&dst);
+        let _ = std::fs::remove_file(&tmp);
         Err(format!("ffmpeg failed (exit {status})"))
     }
+}
+
+pub fn publish_light_tmp(tmp: &Path, dst: &Path) -> Result<PathBuf, String> {
+    let mut last_err = None;
+    for _ in 0..20 {
+        match std::fs::rename(tmp, dst) {
+            Ok(()) => return Ok(dst.to_path_buf()),
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+    }
+    Err(format!(
+        "could not install the new light copy ({}) — is the wallpaper still playing it?",
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
+}
+
+pub fn make_light_copy(src: &Path, max_width: u32) -> Result<PathBuf, String> {
+    let dst = light_path_for(src);
+    let tmp = encode_light_tmp(src, max_width)?;
+    publish_light_tmp(&tmp, &dst)
 }
 
 /// The poster the engine should use for `video`: the generated PNG beside the
