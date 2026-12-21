@@ -19,10 +19,31 @@ use windows::core::PCWSTR;
 const DEFAULT_MUTEX_NAME: &str = "Local\\RustyWallpaper-studio-single-instance-v1";
 const DEFAULT_ACTIVATE_EVENT_NAME: &str = "Local\\RustyWallpaper-studio-activate-v1";
 
+/// The auto-reset event the resident signals to open the selector in
+/// the running studio (created by the guard alongside activate).
+pub const SELECTOR_EVENT_NAME: &str = "Local\\RustyWallpaper-studio-selector-v1";
+
+/// Signals the studio's named activation/selector events from
+/// outside the studio process (the resident stub). Opens the named
+/// auto-reset event the running studio created and sets it; a no-op
+/// when no studio is running (the event object does not exist yet —
+/// `OpenEventW` does not create it, so this can never fabricate a
+/// ghost studio).
+pub fn signal_event(name: &str) {
+    let w = encode_wide(name);
+    if let Ok(ev) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR::from_raw(w.as_ptr())) } {
+        unsafe {
+            let _ = SetEvent(ev);
+            let _ = CloseHandle(ev);
+        }
+    }
+}
+
 /// RAII guard holding the per-user single-instance mutex and window-activation event.
 pub struct SingleInstanceGuard {
     mutex: HANDLE,
     activate_event: HANDLE,
+    selector_event: HANDLE,
 }
 
 // SAFETY: `HANDLE` wraps a raw pointer (not `Send`/`Sync` by default), but
@@ -94,9 +115,24 @@ impl SingleInstanceGuard {
                 }
             };
 
+        // Auto-reset selector event alongside activate.
+        let selector_w = encode_wide(SELECTOR_EVENT_NAME);
+        let selector_event =
+            match unsafe { CreateEventW(None, false, false, PCWSTR::from_raw(selector_w.as_ptr())) } {
+                Ok(h) => h,
+                Err(err) => {
+                    unsafe {
+                        let _ = CloseHandle(mutex);
+                        let _ = CloseHandle(activate_event);
+                    }
+                    return Err(format!("CreateEventW failed: {err}"));
+                }
+            };
+
         Ok(Some(Self {
             mutex,
             activate_event,
+            selector_event,
         }))
     }
 
@@ -105,10 +141,23 @@ impl SingleInstanceGuard {
     pub const fn activate_event(&self) -> HANDLE {
         self.activate_event
     }
+
+    /// The selector event handle (resident signals it for Win+T).
+    #[must_use]
+    pub const fn selector_event(&self) -> HANDLE {
+        self.selector_event
+    }
 }
 
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
+        if !self.selector_event.is_invalid() {
+            // SAFETY: Owned kernel event handle closed once on drop.
+            unsafe {
+                let _ = CloseHandle(self.selector_event);
+            }
+            self.selector_event = HANDLE::default();
+        }
         if !self.activate_event.is_invalid() {
             // SAFETY: Owned kernel event handle closed once on drop.
             unsafe {

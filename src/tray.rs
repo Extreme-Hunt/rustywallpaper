@@ -1,9 +1,12 @@
 //! System tray icon for RustyWallpaper.
 //!
-//! The studio hides to the tray instead of exiting, so the global hotkey (Win+T)
-//! and the running wallpaper survive closing its window. Left click on the icon brings up
-//! the wallpaper selector; right click opens a small menu (selector / studio / stop /
-//! quit). The icon lives on its own thread with a message-only window.
+//! The resident stub (`--resident`) owns the icon's window now; this
+//! module carries the action channel: the resident drains this
+//! receiver and forwards each action to the studio process via the
+//! named events (selector/activate) when one is running. Left click
+//! brings up the selector; right click opens selector / studio /
+//! stop / quit. `start()` with a window is the former in-studio use;
+//! the resident loop below is the current one.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
@@ -68,6 +71,22 @@ pub fn start() {
     let _ = std::thread::Builder::new()
         .name("rw-tray".into())
         .spawn(move || unsafe { run() });
+}
+
+/// Queues an action for `take()` (resident bridge: tray clicks
+/// arrive here instead of a window of our own).
+pub fn send_action(action: Action) {
+    send(action);
+}
+
+/// Bridge mode (resident): returns true and starts nothing — the
+/// resident owns the icon window. Kept so older call sites compile.
+pub fn start_bridge() {
+    let _ = start_inner();
+}
+
+fn start_inner() -> bool {
+    false
 }
 
 /// Actions queued by the tray since the last call.

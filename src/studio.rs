@@ -23,6 +23,7 @@ mod motion;
 mod social_links;
 mod media_jobs;
 mod palette;
+mod resident;
 #[allow(dead_code)]
 mod state;
 mod tray;
@@ -34,6 +35,10 @@ mod updater;
 /// run; the Studio constructor's watcher waits on its activation event.
 static SINGLE_INSTANCE: std::sync::OnceLock<instance::SingleInstanceGuard> =
     std::sync::OnceLock::new();
+
+/// `--selector` at launch: open the picker right after first paint.
+static SELECTOR_AT_BOOT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn single_instance_guard() -> Option<&'static instance::SingleInstanceGuard> {
     SINGLE_INSTANCE.get()
@@ -520,6 +525,30 @@ impl Studio {
             // reconstruct inside the worker — the guard owns the handle
             // for the process lifetime, so the wait is always valid.
             let event_raw = guard.activate_event().0 as isize;
+            let selector_raw = guard.selector_event().0 as isize;
+            // The resident signals this when Win+T fires while we are
+            // already up: open the selector in this process.
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let waited = cx
+                        .background_executor()
+                        .spawn(async move {
+                            use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+                            use windows::Win32::System::Threading::WaitForSingleObject;
+                            let event = HANDLE(selector_raw as *mut std::ffi::c_void);
+                            // SAFETY: `event` is owned by the process-lifetime guard in main().
+                            (unsafe { WaitForSingleObject(event, u32::MAX) }) == WAIT_OBJECT_0
+                        })
+                        .await;
+                    if !waited {
+                        break;
+                    }
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.open_selector(window, cx);
+                    });
+                }
+            })
+            .detach();
             cx.spawn(async move |this, cx| {
                 loop {
                     let waited = cx
@@ -536,7 +565,8 @@ impl Studio {
                     if !waited {
                         break;
                     }
-                    let _ = this.update(cx, |this, cx| {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        show_window(window);
                         this.toast("Studio already open", cx);
                         cx.notify();
                     });
@@ -940,30 +970,18 @@ impl Studio {
         })
         .detach();
 
-        // Closing the window only hides it: the studio keeps running in the tray so the
-        // hotkey and the wallpaper go on. The tray's Quit is the one real close.
+        // Closing the window quits for real now: the resident stub
+        // (spawned in main) owns the tray icon and the selector
+        // hotkey, and relaunches us on demand. Hiding used to strand
+        // the whole GPUI process in the tray at full memory.
         let quitting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             let q = quitting.clone();
-            window.on_window_should_close(cx, move |window, _| {
-                if q.load(std::sync::atomic::Ordering::Relaxed) {
-                    return true;
-                }
-                let hwnd = hwnd_of(window);
-                if hwnd != 0 {
-                    unsafe {
-                        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
-                        let _ = ShowWindow(
-                            windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void),
-                            SW_HIDE,
-                        );
-                    }
-                }
-                false
+            window.on_window_should_close(cx, move |_window, _| {
+                let _ = q.load(std::sync::atomic::Ordering::Relaxed);
+                true
             });
         }
-        tray::seed_icon(look.accent_base);
-        tray::start();
 
         // Blur closes transient overlays: the selector and command
         // palette are only up while this window is the active one
@@ -986,39 +1004,16 @@ impl Studio {
             }
         });
 
-        // the selector's global hotkey (default Win+T, plus Ctrl+Alt+W) and the tray icon:
-        // a small poll on the background timer
-        let start_binding = if settings0.hotkey_selector.trim().is_empty() {
-            crate::hotkey::DEFAULT_LABEL.to_string()
-        } else {
-            settings0.hotkey_selector.clone()
-        };
-        hotkey::start(&start_binding);
+        // The selector hotkey and tray icon belong to the resident
+        // stub now (spawned in main): it registers Win+T itself and
+        // signals our selector event. This poll only watches for
+        // that event — and for the boot `--selector` case, below.
         let mut hk_fail_key: Option<String> = None;
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(50)).await;
-            if hotkey::take()
-                && this
-                    .update_in(cx, |this, window, cx| this.open_selector(window, cx))
-                    .is_err()
-            {
-                break;
-            }
-            let mut gone = false;
-            for action in tray::take() {
-                if this
-                    .update_in(cx, |this, window, cx| {
-                        this.tray_action(action, window, cx);
-                    })
-                    .is_err()
-                {
-                    gone = true;
-                    break;
-                }
-            }
-            if gone {
-                break;
-            }
+            // The resident owns Win+T and the tray now; it signals
+            // this process's named events (see the watcher in new()).
+            // All that remains here is surfacing a taken chord.
             // Surface a failed hotkey registration once per distinct
             // failure set: a taken chord must not fail silently.
             let failed: Vec<String> = hotkey::registration_status()
@@ -1091,7 +1086,8 @@ impl Studio {
                     };
                     this.settings.hotkey_selector =
                         if eff == crate::hotkey::DEFAULT_LABEL { String::new() } else { eff.clone() };
-                    crate::hotkey::set_user_binding(&eff);
+                    // The resident watches settings.json mtime and
+                    // re-registers within ~250ms; no in-process call.
                     save_settings(&this.settings);
                     if crate::hotkey::parse(&eff).is_none() {
                         this.toast(
@@ -1407,8 +1403,17 @@ impl Studio {
         // Boot reconcile: the visibility switches must reach the live
         // desktop even when the studio starts after they were set.
         this.apply_desktop_visibility(cx);
+        // `--selector` launch (resident hotkey/tray): the picker is
+        // the whole point of this launch — open it after first paint.
+        if SELECTOR_AT_BOOT.load(std::sync::atomic::Ordering::Relaxed) {
+            // `this` is fully built; open_selector needs the window,
+            // which is still in scope here (the watcher closure has
+            // none — it uses update_in instead).
+            this.open_selector(window, cx);
+        }
         this
     }
+
 
 
     /// Sends the current in-memory desktop-tool cfg for `verb` to the engine
@@ -1871,7 +1876,6 @@ impl Studio {
             tray::Action::Quit => {
                 self.quitting
                     .store(true, std::sync::atomic::Ordering::Relaxed);
-                tray::shutdown();
                 cx.quit();
             }
         }
@@ -1922,7 +1926,6 @@ impl Studio {
         sync_kit_theme(cx, &self.p);
         crate::app_icon::set_app_icon(base);
         crate::app_icon::apply_to_windows(base);
-        tray::set_icon(base);
         cx.notify();
     }
 
@@ -5028,6 +5031,16 @@ fn init_log() {
 
 fn main() {
     init_log();
+    // Resident stub mode: tray + hotkey only, no GPUI (see resident.rs).
+    // Must run before any GPUI init — the whole point is staying tiny.
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--resident") {
+        std::process::exit(resident::run());
+    }
+    SELECTOR_AT_BOOT.store(args.iter().any(|a| a == "--selector"), std::sync::atomic::Ordering::Relaxed);
+    // The tray/hotkey stub outlives this process; spawn it now so
+    // closing the studio never takes Win+T or the icon down with it.
+    resident::ensure_running();
     // frame-rust single-instance discipline: a second launch signals this
     // process's activation event and exits; the watcher thread in the
     // window view brings the window forward. `RW_STUDIO_ALLOW_MULTI`
@@ -5037,7 +5050,15 @@ fn main() {
     } else {
         match instance::SingleInstanceGuard::acquire() {
             Ok(Some(guard)) => Some(guard),
-            Ok(None) => return,
+            Ok(None) => {
+                // A studio is already up: a plain relaunch just
+                // forwards (instance::acquire signaled activate);
+                // `--selector` must also open the picker there.
+                if SELECTOR_AT_BOOT.load(std::sync::atomic::Ordering::Relaxed) {
+                    instance::signal_event(instance::SELECTOR_EVENT_NAME);
+                }
+                return;
+            }
             Err(_) => None,
         }
     };
