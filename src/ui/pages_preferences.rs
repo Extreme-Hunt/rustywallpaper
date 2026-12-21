@@ -846,7 +846,7 @@ impl Studio {
                     save_settings(&this.settings);
                     cx.notify();
                 }),
-                hk_field_row("Wallpaper selector (Win+W restores)", "pref-selector-hk", self.selector_hotkey_state.clone()),
+                hk_field_row("Wallpaper selector (Win+T restores)", "pref-selector-hk", self.selector_hotkey_state.clone()),
                 hk_field_row("Pause / resume", "pref-hk-pause", self.hotkey_states[0].clone()),
                 hk_field_row("Mute toggle", "pref-hk-mute", self.hotkey_states[1].clone()),
                 hk_field_row("Next wallpaper", "pref-hk-next", self.hotkey_states[2].clone()),

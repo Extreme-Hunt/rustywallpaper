@@ -363,9 +363,8 @@ pub(crate) struct Studio {
     pub(crate) _palette_input_sub: Subscription,
     /// Selector cursor glide: the accent ring glides between tiles
     /// (same `Glide` as the library list).
-    pub(crate) sel_glide: Option<motion::Glide>,
-    pub(crate) sel_glide_idx: Option<usize>,
-    pub(crate) sel_glide_col: Option<usize>,
+    // sel_glide removed: the selector ring now lives on the tiles
+    // themselves (per-tile borders); no overlay glide to drive.
     /// Gliding selection capsule for the library list: index it sits on,
     /// its glide state, and the scroll offset it was last drawn against
     /// (a scroll changes the list's coordinates under it).
@@ -984,7 +983,7 @@ impl Studio {
             }
         });
 
-        // the selector's global hotkey (default Win+W, plus Ctrl+Alt+W) and the tray icon:
+        // the selector's global hotkey (default Win+T, plus Ctrl+Alt+W) and the tray icon:
         // a small poll on the background timer
         let start_binding = if settings0.hotkey_selector.trim().is_empty() {
             crate::hotkey::DEFAULT_LABEL.to_string()
@@ -1018,7 +1017,7 @@ impl Studio {
                 break;
             }
             // Surface a failed hotkey registration once per distinct
-            // failure set: a taken Win+W must not fail silently.
+            // failure set: a taken chord must not fail silently.
             let failed: Vec<String> = hotkey::registration_status()
                 .into_iter()
                 .filter(|(_, ok)| !*ok)
@@ -1092,7 +1091,10 @@ impl Studio {
                     crate::hotkey::set_user_binding(&eff);
                     save_settings(&this.settings);
                     if crate::hotkey::parse(&eff).is_none() {
-                        this.toast("Shortcut not understood — kept Win+W", cx);
+                        this.toast(
+                            &format!("Shortcut not understood — kept {}", crate::hotkey::LABEL),
+                            cx,
+                        );
                     } else if eff != crate::hotkey::DEFAULT_LABEL {
                         this.toast(&format!("Selector shortcut: {eff}"), cx);
                     }
@@ -1381,9 +1383,6 @@ impl Studio {
             palette_cursor: 0,
             palette_input,
             _palette_input_sub: palette_input_sub,
-            sel_glide: None,
-            sel_glide_idx: None,
-            sel_glide_col: None,
             lib_glide: None,
             lib_glide_idx: None,
             lib_glide_scroll: 0.0,
@@ -2474,6 +2473,11 @@ impl Studio {
             }
         };
         self.cursor = next as usize;
+        // Keep-alive: arrows used to move the cursor off-screen while
+        // the grid stayed put ("when I go down, it doesn't go down" —
+        // Noah). Scroll the cursor's row into view; scroll_to_item is
+        // a no-op for rows already visible, so this is cheap.
+        self.selector_scroll.scroll_to_item((self.cursor / 3) as usize);
         cx.notify();
     }
 
@@ -3019,37 +3023,16 @@ impl Studio {
         if self.cursor >= n {
             self.cursor = n.saturating_sub(1);
         }
-        // Cursor ring glide (same `Glide` as the library list): the accent
-        // ring aims at the cursor tile every frame (x within its row, y
-        // across rows); off-screen/scrolled targets jump via `at`.
-        let (cur_row, cur_col) = (self.cursor / 3, self.cursor % 3);
-        let tile_step_x = 284.0 + 12.0;
-        let tile_step_y = 160.0 + 24.0 + 12.0; // image + label line + row gap
-        let ring_running = self.sel_glide.is_some() && self.sel_glide_col == Some(self.cursor)
-            && self.sel_glide.as_ref().unwrap().running(StdInstant::now(), self.animations());
-        let _ = ring_running;
-        let (ring_x, ring_y) = {
-            let animate = self.animations();
-            let want = (
-                cur_col as f32 * tile_step_x,
-                cur_row as f32 * tile_step_y,
-            );
-            match self.sel_glide.as_mut() {
-                Some(g) if self.sel_glide_idx == Some(self.cursor) => {
-                    let x = g.aim(want.0, StdInstant::now(), animate);
-                    (x, want.1)
-                }
-                _ => {
-                    self.sel_glide_idx = Some(self.cursor);
-                    self.sel_glide_col = Some(self.cursor);
-                    self.sel_glide = Some(motion::Glide::at(want.0));
-                    want
-                }
-            }
-        };
+        // Frame-rust tiles, selector edition: full-bleed poster, scrim
+        // title at the bottom (name + playing dot), accent ring on the
+        // cursor tile, selection wash on the playing tile. The rows
+        // themselves get ids so scroll_to_item can find them (gpui only
+        // scrolls to named children — the old grid had none, which is
+        // why arrows moved an invisible cursor and the view never moved).
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut i = 0;
         while i < n {
+            let row_idx = i / 3;
             let row: Vec<AnyElement> = (i..(i + 3).min(n))
                 .map(|pos| {
                     let k = list[pos];
@@ -3068,12 +3051,24 @@ impl Studio {
                         .gap_1()
                         .child(
                             div()
+                                .id(("sel-tile", pos))
+                                .relative()
                                 .w(px(284.))
                                 .h(px(160.))
                                 .rounded(px(8.))
                                 .overflow_hidden()
+                                .bg(p.tile_bg)
                                 .border_2()
-                                .border_color(border)
+                                .border_color(if picked {
+                                    accent
+                                } else if playing {
+                                    p.selection_border
+                                } else {
+                                    border
+                                })
+                                .when(picked, |d| d.shadow_sm())
+                                .when(playing, |d| d.bg(p.selection))
+                                .hover(|d| d.border_color(accent))
                                 .when(has_poster, |d| {
                                     d.child(
                                         img(
@@ -3086,32 +3081,75 @@ impl Studio {
                                     )
                                 })
                                 .when(!has_poster, |d| {
-                                    d.bg(hover).child(
+                                    d.child(
                                         div()
-                                            .p_2()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
                                             .text_xs()
                                             .text_color(muted)
                                             .child(name.clone()),
                                     )
-                                }),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .gap_1()
-                                .text_xs()
-                                .when(picked, |r| r.text_color(fg))
-                                .when(!picked, |r| r.text_color(muted))
-                                .child(div().flex_1().truncate().child(name))
-                                .when(playing, |r| {
-                                    r.child(div().text_color(accent).child("playing"))
-                                }),
+                                })
+                                .child(
+                                    // scrim footer: name + playing state
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .h(px(30.))
+                                        .bg(linear_gradient(
+                                            180.,
+                                            linear_color_stop(
+                                                Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 },
+                                                0.,
+                                            ),
+                                            linear_color_stop(
+                                                Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.92 },
+                                                1.,
+                                            ),
+                                        ))
+                                        .flex()
+                                        .items_end()
+                                        .gap_1()
+                                        .px_2()
+                                        .pb_1()
+                                        .when(playing, |d| {
+                                            d.child(
+                                                div()
+                                                    .w(px(6.))
+                                                    .h(px(6.))
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .mb(px(3.))
+                                                    .bg(accent),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id(("sel-name", pos))
+                                                .text_xs()
+                                                .text_color(gpui_kit::hsla(0., 0., 1., 1.))
+                                                .truncate()
+                                                .tooltip(crate::ui::tip::tip(&p, name.clone()))
+                                                .child(crate::state::middle_truncate(&name, 34)),
+                                        ),
+                                ),
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.choose(k, window, cx)))
                         .into_any_element()
                 })
                 .collect();
-            rows.push(h_flex().gap_3().children(row).into_any_element());
+            rows.push(
+                h_flex()
+                    .id(("sel-row", row_idx))
+                    .gap_3()
+                    .children(row)
+                    .into_any_element(),
+            );
             i += 3;
         }
 
@@ -3198,22 +3236,33 @@ impl Studio {
                             })
                             .child(div().text_base().child("Wallpapers"))
                             .child(
+                                // The live filter query as an actual
+                                // field: the old header printed the typed
+                                // keys as a muted hint, which read as a
+                                // label, not a search box. Type-to-filter
+                                // still works on the body; this shows it.
                                 div()
-                                    .text_xs()
-                                    .text_color(
-                                        if self.selector_query.is_empty() {
-                                            muted
-                                        } else {
-                                            accent
-                                        },
-                                    )
-                                    .child(
-                                        if self.selector_query.is_empty() {
-                                            format!("{} · Enter apply · Esc close", hotkey::label())
-                                        } else {
-                                            format!("\"{}\" · {} shown", self.selector_query, n)
-                                        },
-                                    ),
+                                    .w(px(220.))
+                                    .rounded(px(6.))
+                                    .bg(p.tile_bg)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .px_3()
+                                    .py_1()
+                                    .text_sm()
+                                    .when(self.selector_query.is_empty(), |d| {
+                                        d.text_color(p.text_tertiary)
+                                            .child(format!(
+                                                "Search wallpapers · {}",
+                                                hotkey::label()
+                                            ))
+                                    })
+                                    .when(!self.selector_query.is_empty(), |d| {
+                                        d.text_color(fg).child(format!(
+                                            "{} · {} shown",
+                                            self.selector_query, n
+                                        ))
+                                    }),
                             )
                             // one artwork: the accent-recolored mark; the
                             // "Wallpapers" text beside it is live text
@@ -3239,32 +3288,7 @@ impl Studio {
                             .px_4()
                             .pb_4()
                             .gap_3()
-                            .children(rows)
-                            .when_some(if n > 0 { Some((ring_x, ring_y)) } else { None }, |d, (rx, ry)| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(rx + 16.0))
-                                        .top(px(ry))
-                                        .w(px(284.))
-                                        .h(px(128.))
-                                        .rounded(px(8.))
-                                        .border_2()
-                                        .border_color(accent)
-                                        .into_any_element(),
-                                )
-                            })
-                            .when(self.sel_glide.as_ref().is_some_and(|g| g.running(StdInstant::now(), self.animations())), |d| {
-                                d.child(
-                                    canvas(|_, window, _| {
-                                        window.request_animation_frame();
-                                    }, |_, _, _, _| {})
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full(),
-                                )
-                            }),
+                            .children(rows),
                     )
                     .child(
                         Scrollbar::vertical(&self.selector_scroll)

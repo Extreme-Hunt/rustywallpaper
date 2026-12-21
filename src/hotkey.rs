@@ -2,7 +2,7 @@
 //! `RegisterHotKey` is per-thread, so a dedicated thread owns the
 //! registrations and pumps its own message queue. The user binding
 //! (Preferences) always lives alongside the baked-in fallbacks
-//! (`Win+W` default, `Ctrl+Alt+W` fallback) so the selector stays reachable whatever
+//! (`Win+T` default, `Ctrl+Alt+W` fallback) so the selector stays reachable whatever
 //! the field holds. A hit goes through a channel; the studio polls it
 //! from its background timer.
 
@@ -10,16 +10,19 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Mutex, OnceLock};
 
 /// Baked-in bindings that always live, whatever the user sets.
-pub const ALWAYS: [&str; 2] = ["Win+W", "Ctrl+Alt+W"];
+/// Win+W is NOT here: Windows 11 owns it (Widgets panel), so binds
+/// there are flaky and fight the shell. Win+T (taskbar focus) is the
+/// default instead; Win+W stays available only if the user picks it.
+pub const ALWAYS: [&str; 2] = ["Win+T", "Ctrl+Alt+W"];
 /// The shortcut shown in the UI when no user binding is set.
-pub const LABEL: &str = "Win+W";
+pub const LABEL: &str = "Win+T";
 /// The field's initial value.
-pub const DEFAULT_LABEL: &str = "Win+W";
+pub const DEFAULT_LABEL: &str = "Win+T";
 
 static HITS: OnceLock<Mutex<Receiver<()>>> = OnceLock::new();
 static WANTED: OnceLock<Mutex<String>> = OnceLock::new();
 /// (binding label, registered?) for every effective binding, so the
-/// studio can say "Win+W is taken by another app" instead of the
+/// studio can say "Win+T is taken by another app" instead of the
 /// hotkey silently doing nothing.
 static STATUS: OnceLock<Mutex<Vec<(String, bool)>>> = OnceLock::new();
 
@@ -168,7 +171,7 @@ pub fn start(user: &str) {
                         let _ = UnregisterHotKey(None, ID_BASE + i as i32);
                     }
                     // Only successes are recorded as registered — a
-                    // failed bind (Win+W owned by another app) must
+                    // failed bind (another app owns the chord) must
                     // retry next pass instead of looking done.
                     let mut next_registered: Vec<(u32, u32)> = Vec::new();
                     let mut next_labels: Vec<String> = Vec::new();

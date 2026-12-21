@@ -1,6 +1,6 @@
 //! System tray icon for RustyWallpaper.
 //!
-//! The studio hides to the tray instead of exiting, so the global hotkey (Win+W)
+//! The studio hides to the tray instead of exiting, so the global hotkey (Win+T)
 //! and the running wallpaper survive closing its window. Left click on the icon brings up
 //! the wallpaper selector; right click opens a small menu (selector / studio / stop /
 //! quit). The icon lives on its own thread with a message-only window.
@@ -136,7 +136,10 @@ unsafe fn fill_nid(nid: &mut windows::Win32::UI::Shell::NOTIFYICONDATAW, hwnd: w
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = CALLBACK_MSG;
     nid.hIcon = tray_icon();
-    let tip = wide("RustyWallpaper — Win+W: wallpaper selector");
+    let tip = wide(&format!(
+        "RustyWallpaper — {}: wallpaper selector",
+        crate::hotkey::LABEL
+    ));
     let n = tip.len().min(127);
     nid.szTip[..n].copy_from_slice(&tip[..n]);
 }
@@ -170,7 +173,10 @@ unsafe fn show_menu(hwnd: windows::Win32::Foundation::HWND) {
         TrackPopupMenu, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
     };
     let Ok(menu) = CreatePopupMenu() else { return };
-    let selector = wide("Wallpaper selector\tWin+W");
+    let selector = wide(&format!(
+        "Wallpaper selector\t{}",
+        crate::hotkey::LABEL
+    ));
     let studio = wide("Open RustyWallpaper");
     let stop = wide("Stop wallpaper");
     let quit = wide("Quit RustyWallpaper");
