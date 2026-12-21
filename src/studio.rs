@@ -234,6 +234,9 @@ pub(crate) struct Studio {
     /// handle in the view, overlay scrollbar as a sibling, never a child).
     library_scroll: ScrollHandle,
     selector_scroll: ScrollHandle,
+    /// Last viewport width seen by render_selector; move_cursor needs
+    /// the same column count the grid is drawing with.
+    selector_cols_est: f32,
     /// Page scroll panes (Preferences / Playlists editor + rotation /
     /// Performance stats + engine actions) — same contract, one handle each.
     pub(crate) preferences_scroll: ScrollHandle,
@@ -1322,6 +1325,7 @@ impl Studio {
             inspector_scroll: ScrollHandle::new(),
             library_scroll: ScrollHandle::new(),
             selector_scroll: ScrollHandle::new(),
+            selector_cols_est: 1200.0,
             preferences_scroll: ScrollHandle::new(),
             playlists_scroll: ScrollHandle::new(),
             rotation_scroll: ScrollHandle::new(),
@@ -2388,7 +2392,18 @@ impl Studio {
             .detach();
         }
         show_window(window);
+        // Fit the whole screen (Noah): the selector is a picker, not a
+        // settings page — zoom toggles maximized on Windows. close_
+        // selector's restore only handles Hidden/Minimized today, so a
+        // zoomed window stays zoomed after Esc; acceptable (maximized
+        // studio is a fine state) and far better than a 3-wide grid in
+        // a floating window.
+        window.zoom_window();
+        // Focus AFTER the show/zoom settles: focusing before the window
+        // is foreground is the same first-press-dead-input class as the
+        // widget hover bug — arrows then never reached the handler.
         window.focus(&self.focus, cx);
+        self.selector_scroll.scroll_to_item(0);
         cx.notify();
     }
 
@@ -2454,7 +2469,11 @@ impl Studio {
         if n == 0 {
             return;
         }
-        const COLS: i32 = 3;
+        // Column count derives from the window width — must match
+        // render_selector's fluid math, or arrows step by a stale 3
+        // while the grid shows 5 across.
+        let cols_now = ((self.selector_cols_est.max(800.0) - 32.0) / 296.0).floor() as i32;
+        let COLS: i32 = cols_now.clamp(2, 6);
         let cur = self.cursor as i32;
         let next = if dx != 0 {
             let row_start = (cur / COLS) * COLS;
@@ -2473,11 +2492,8 @@ impl Studio {
             }
         };
         self.cursor = next as usize;
-        // Keep-alive: arrows used to move the cursor off-screen while
-        // the grid stayed put ("when I go down, it doesn't go down" —
-        // Noah). Scroll the cursor's row into view; scroll_to_item is
-        // a no-op for rows already visible, so this is cheap.
-        self.selector_scroll.scroll_to_item((self.cursor / 3) as usize);
+        // Keep-alive lives in render_selector (scroll_to_item there);
+        // requesting it here from the key handler raced empty bounds.
         cx.notify();
     }
 
@@ -3010,7 +3026,7 @@ impl Studio {
     }
 
     /// The wallpaper selector overlay: poster grid, keyboard navigation.
-    fn render_selector(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let fg = p.text;
         let muted = p.text_secondary;
@@ -3023,6 +3039,28 @@ impl Studio {
         if self.cursor >= n {
             self.cursor = n.saturating_sub(1);
         }
+        // Fluid grid (Noah: "not fit for the whole screen and only 3
+        // horizontally"): the old grid was a hard-coded 3 columns of
+        // fixed 284px tiles in a window nobody had made full-screen.
+        // Columns now derive from the live viewport (target tile
+        // ~284px, gap 12, padding 16), tiles flex to fill, and
+        // open_selector zooms the window so the grid owns the screen.
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width);
+        let vp_h = f32::from(vp.height);
+        let cols: usize = (((vp_w - 32.0) / 296.0).floor() as i32).clamp(2, 6) as usize;
+        let tile_w = ((vp_w - 32.0) - (cols as f32 - 1.0) * 12.0) / cols as f32;
+        let tile_h = (tile_w * 9.0 / 16.0).clamp(90.0, 320.0);
+        self.selector_cols_est = vp_w;
+        let cursor_row = self.cursor / cols;
+        // Keep-alive, render-time (the gpui-component pattern):
+        // scroll_to_item only consumes the request in paint, using
+        // *this* frame's bounds; requesting it in the key handler
+        // raced an empty child_bounds and silently did nothing —
+        // which is why "down" still didn't go down after the first
+        // fix. Anchor here on every render; visible rows are a no-op.
+        self.selector_scroll.scroll_to_item(cursor_row);
+        let _ = vp_h;
         // Frame-rust tiles, selector edition: full-bleed poster, scrim
         // title at the bottom (name + playing dot), accent ring on the
         // cursor tile, selection wash on the playing tile. The rows
@@ -3032,8 +3070,8 @@ impl Studio {
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut i = 0;
         while i < n {
-            let row_idx = i / 3;
-            let row: Vec<AnyElement> = (i..(i + 3).min(n))
+            let row_idx = i / cols;
+            let row: Vec<AnyElement> = (i..(i + cols).min(n))
                 .map(|pos| {
                     let k = list[pos];
                     let video = self.videos[k].clone();
@@ -3047,14 +3085,15 @@ impl Studio {
                     let playing = self.selected == Some(k);
                     v_flex()
                         .id(("tile", pos))
-                        .w(px(284.))
+                        .flex_1()
+                        .min_w_0()
                         .gap_1()
                         .child(
                             div()
                                 .id(("sel-tile", pos))
                                 .relative()
-                                .w(px(284.))
-                                .h(px(160.))
+                                .w_full()
+                                .h(px(tile_h))
                                 .rounded(px(8.))
                                 .overflow_hidden()
                                 .bg(p.tile_bg)
@@ -3150,7 +3189,7 @@ impl Studio {
                     .children(row)
                     .into_any_element(),
             );
-            i += 3;
+            i += cols;
         }
 
         let selector_body = v_flex()
@@ -3158,6 +3197,12 @@ impl Studio {
             .bg(p.window_bg)
             .text_color(fg)
             .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus, cx);
+                }),
+            )
             .on_key_down(cx.listener(
                 |this, ev: &KeyDownEvent, window, cx| {
                     match ev.keystroke.key.as_str() {
@@ -3336,7 +3381,7 @@ impl Render for Studio {
             self.start_glass(window, cx);
         }
         if self.selector {
-            return self.render_selector(cx);
+            return self.render_selector(window, cx);
         }
 
         let p = self.p;
