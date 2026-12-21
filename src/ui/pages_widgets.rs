@@ -571,6 +571,8 @@ impl Studio {
                         {
                             this.widget_param_state
                                 .update(cx, |st, cx| st.set_value(&inst.param, window, cx));
+                            this.widget_accent_state
+                                .update(cx, |st, cx| st.set_value(&format!("#{:06X}", inst.accent_rgb), window, cx));
                             this.widget_x_state
                                 .update(cx, |st, cx| st.set_value(&inst.x.to_string(), window, cx));
                             this.widget_y_state
@@ -930,75 +932,50 @@ impl Studio {
                         if m.3 { " (primary)" } else { "" }
                     )
                 };
-                let cur_mon_label = if w.monitor.is_empty() {
-                    "Auto".to_string()
-                } else {
-                    monitors
-                        .iter()
-                        .enumerate()
-                        .find(|(_, m)| m.0 == w.monitor)
-                        .map(|(i, m)| mon_label(m, i))
-                        .unwrap_or_else(|| w.monitor.clone())
-                };
-                rk.push(Self::card(
-                    &p,
-                    None,
-                    "Monitor",
-                    "Which display this widget lives on. Cycles Auto → each monitor.",
-                    Self::wgt_button(
-                    &p,
-                    "wgt-monitor",
-                    format!("Monitor: {cur_mon_label}"),
-                    !w.monitor.is_empty(),
-                    cx,
-                    move |this, cx| {
-                        let mons = monitors.clone();
-                        if let (Some(uid), Some(cfg)) =
-                            (this.widget_sel.clone(), this.widgets_cfg.as_mut())
-                        {
-                            let cur = cfg
-                                .widgets
-                                .iter()
-                                .find(|x| x.uid == uid)
-                                .map(|x| (x.monitor.clone(), x.x, x.y));
-                            if let Some((cur_mon, cx_x, cy_y)) = cur {
-                                // Current offset inside its monitor (or raw
-                                // virtual coords when auto/unknown).
-                                let (rel_x, rel_y) = mons
-                                    .iter()
-                                    .find(|m| m.0 == cur_mon)
-                                    .map(|m| (cx_x - m.4, cy_y - m.5))
-                                    .unwrap_or((cx_x, cy_y));
-                                let next = if cur_mon.is_empty() {
-                                    mons.first().cloned()
-                                } else {
-                                    let idx = mons.iter().position(|m| m.0 == cur_mon).unwrap_or(0);
-                                    if idx + 1 < mons.len() {
-                                        Some(mons[idx + 1].clone())
-                                    } else {
-                                        None // wraps to Auto
-                                    }
-                                };
-                                if let Some(inst) =
-                                    cfg.widgets.iter_mut().find(|x| x.uid == uid)
-                                {
-                                    match next {
-                                        Some(m) => {
-                                            inst.monitor = m.0.clone();
-                                            inst.x = m.4 + rel_x.clamp(0, (m.1 as i32 - 64).max(0));
-                                            inst.y = m.5 + rel_y.clamp(0, (m.2 as i32 - 36).max(0));
-                                        }
-                                        None => {
-                                            inst.monitor = String::new();
-                                        }
-                                    }
-                                }
+                let mut mon_btns: Vec<AnyElement> = Vec::new();
+                {
+                    let uid_a = w.uid.clone();
+                    let on_auto = w.monitor.is_empty();
+                    mon_btns.push(Self::wgt_button(&p, "wgt-mon-auto", "Auto".into(), on_auto, cx, move |this, cx| {
+                        let uid = uid_a.clone();
+                        if let Some(c) = this.widgets_cfg.as_mut() {
+                            if let Some(inst) = c.widgets.iter_mut().find(|x| x.uid == uid) {
+                                inst.monitor = String::new();
                             }
                         }
                         this.send_widgets_config(cx);
                         cx.notify();
-                    },
-                )));
+                    }));
+                    for (i, m) in monitors.iter().enumerate() {
+                        let m_name = m.0.clone();
+                        let (ml, mt, mw, mh) = (m.4, m.5, m.1 as i32, m.2 as i32);
+                        let on_m = w.monitor == m.0;
+                        let uid_b = w.uid.clone();
+                        mon_btns.push(Self::wgt_button(&p, format!("wgt-mon-{i}"), mon_label(m, i).replace("Monitor ", "M"), on_m, cx, move |this, cx| {
+                            let uid = uid_b.clone();
+                            if let Some(c) = this.widgets_cfg.as_mut() {
+                                if let Some(inst) = c.widgets.iter_mut().find(|x| x.uid == uid).cloned() {
+                                    let rel_x = (inst.x - ml).max(0);
+                                    let rel_y = (inst.y - mt).max(0);
+                                    if let Some(m2) = c.widgets.iter_mut().find(|x| x.uid == uid) {
+                                        m2.monitor = m_name.clone();
+                                        m2.x = ml + rel_x.min((mw - 64).max(0));
+                                        m2.y = mt + rel_y.min((mh - 36).max(0));
+                                    }
+                                }
+                            }
+                            this.send_widgets_config(cx);
+                            cx.notify();
+                        }));
+                    }
+                }
+                rk.push(Self::card(
+                    &p,
+                    None,
+                    "Monitor",
+                    "Which display this widget lives on.",
+                    h_flex().flex_wrap().gap_1().children(mon_btns).into_any_element(),
+                ));
                 let mut surf_row: Vec<AnyElement> = Vec::new();
                 for (id, label) in litewall_core::widgets::WIDGET_SURFACES {
                     let id_s = id.to_string();
@@ -1046,22 +1023,27 @@ impl Studio {
                     let rgb = *rgb;
                     let on = w.accent_rgb == rgb;
                     let uid = w.uid.clone();
+                    let sw = gpui_kit::rgb(rgb);
                     acc_row.push(
                         div()
                             .id(format!("wgt-acc-{}", label))
                             .flex_1()
-                            .h(px(28.))
-                            .px_2()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(border)
+                            .h(px(32.))
+                            .gap_1()
                             .flex()
+                            .flex_col()
                             .items_center()
                             .justify_center()
                             .text_xs()
-                            .bg(if on { p.selection } else { p.tile_bg })
                             .text_color(if on { p.text } else { p.text_secondary })
-                            .hover(|s| s.bg(p.tile_hover))
+                            .child(
+                                div()
+                                    .size(px(18.))
+                                    .rounded_full()
+                                    .border_2()
+                                    .border_color(if on { p.accent } else { border })
+                                    .bg(sw),
+                            )
                             .child(*label)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(c) = this.widgets_cfg.as_mut() {
@@ -1079,8 +1061,26 @@ impl Studio {
                     &p,
                     None,
                     "Accent",
-                    "Preset colour for this widget.",
-                    h_flex().w(px(300.)).gap_1().children(acc_row).into_any_element(),
+                    &format!("Preset colour — now #{:06X}.", w.accent_rgb),
+                    h_flex()
+                        .w(px(300.))
+                        .gap_1()
+                        .items_center()
+                        .children(acc_row)
+                        .child(
+                            div()
+                                .w(px(76.))
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(border)
+                                .bg(p.tile_bg)
+                                .flex()
+                                .items_center()
+                                .child(Input::new(&self.widget_accent_state).appearance(false).px_0()),
+                        )
+                        .into_any_element(),
                 ));
 
                 let mut ink_row: Vec<AnyElement> = Vec::new();
@@ -1189,14 +1189,18 @@ impl Studio {
                     h_flex().flex_wrap().gap_1().children(snap_row).into_any_element(),
                 ));
 
-                let param_label = litewall_core::widgets::find_catalog(&w.kind)
-                    .map(|e| e.param_label)
-                    .unwrap_or("Option");
+                let param_entry = litewall_core::widgets::find_catalog(&w.kind);
+                let param_label = param_entry.map(|e| e.param_label).unwrap_or("Option");
+                let param_default = param_entry.map(|e| e.default_param).unwrap_or("");
                 rk.push(Self::card(
                     &p,
                     None,
                     param_label,
-                    "Enter to save.",
+                    if param_default.is_empty() {
+                        "Enter to save.".to_string()
+                    } else {
+                        format!("Enter to save. Default: {param_default}")
+                    }.as_str(),
                     div()
                         .w_full()
                         .h(px(28.))
@@ -1236,6 +1240,54 @@ impl Studio {
                         .into_any_element(),
                 ));
             }
+        }
+        if let Some(wsel) = &sel_inst {
+            let wdup = wsel.clone();
+            rk.push(
+                h_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(Self::card_button(&p, "wgt-duplicate", "Duplicate widget".into(), cx, move |this, cx| {
+                        if let Some(entry) = litewall_core::widgets::find_catalog(&wdup.kind) {
+                            if let Some(c) = this.widgets_cfg.as_mut() {
+                                if c.widgets.len() < litewall_core::widgets::MAX_WIDGETS {
+                                    let uid = c.next_uid(entry.slug);
+                                    let mut copy = wdup.clone();
+                                    copy.uid = uid;
+                                    copy.x += 28;
+                                    copy.y += 28;
+                                    c.widgets.push(copy);
+                                }
+                            }
+                        }
+                        this.send_widgets_config(cx);
+                        cx.notify();
+                    }))
+                    .child(Self::card_button(&p, "wgt-reset-one", "Reset to defaults".into(), cx, {
+                        let uidr = wsel.uid.clone();
+                        move |this, cx| {
+                            let kind = this
+                                .widgets_cfg
+                                .as_ref()
+                                .and_then(|c| c.widgets.iter().find(|w| w.uid == uidr).map(|w| w.kind.clone()));
+                            if let (Some(kind), Some(entry)) = (kind.clone(), kind.as_deref().and_then(litewall_core::widgets::find_catalog)) {
+                                if let Some(c) = this.widgets_cfg.as_mut() {
+                                    if let Some(inst) = c.widgets.iter_mut().find(|w| w.uid == uidr) {
+                                        inst.surface = entry.default_surface.to_string();
+                                        inst.accent_rgb = entry.default_accent;
+                                        inst.text_mode = "auto".into();
+                                        inst.param = entry.default_param.to_string();
+                                        inst.scale_pct = 100;
+                                        inst.opacity_pct = 100;
+                                    }
+                                }
+                            }
+                            this.send_widgets_config(cx);
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+            );
         }
         rk.push(
             Self::card_button(&p, "wgt-restore", "Restore (widgets off)".into(), cx, |this, cx| {

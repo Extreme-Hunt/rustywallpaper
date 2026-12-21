@@ -376,7 +376,9 @@ pub(crate) struct Studio {
     /// Widgets: selected instance uid + its param text field.
     pub(crate) widget_sel: Option<String>,
     pub(crate) widget_param_state: Entity<InputState>,
+    pub(crate) widget_accent_state: Entity<InputState>,
     _widget_param_sub: Subscription,
+    _widget_accent_sub: Subscription,
 }
 
 /// Loads a desktop-tool settings struct from the engine's JSON file in the
@@ -761,6 +763,8 @@ impl Studio {
         );
         let widget_param_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("Widget option"));
+        let widget_accent_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("#RRGGBB"));
         let widget_x_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("X px"));
         let widget_y_state =
@@ -788,6 +792,26 @@ impl Studio {
             })
             .collect();
         let widget_pos_sub = widget_pos_subs;
+        let widget_accent_sub = cx.subscribe_in(
+            &widget_accent_state,
+            window,
+            |this, input, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let typed = input.read(cx).value().trim().trim_start_matches('#').to_string();
+                    if typed.len() == 6 {
+                        if let Ok(v) = u32::from_str_radix(&typed, 16) {
+                            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
+                                    w.accent_rgb = v;
+                                }
+                            }
+                            this.send_widgets_config(cx);
+                        }
+                    }
+                    cx.notify();
+                }
+            },
+        );
         let radial_has_items = !radial_cfg.items.is_empty();
         let widget_param_sub = cx.subscribe_in(
             &widget_param_state,
@@ -1316,7 +1340,9 @@ impl Studio {
             widget_opacity_slider,
             widget_sel: None,
             widget_param_state,
+            widget_accent_state,
             _widget_param_sub: widget_param_sub,
+            _widget_accent_sub: widget_accent_sub,
         }
     }
 
@@ -1673,6 +1699,13 @@ impl Studio {
             }
         }
         self.send_widgets_config(cx);
+        // Desktop icons/files live in Explorer, not the engine docs:
+        // reconcile against the live visibility and toggle Explorer's
+        // own 0x7402 command only on mismatch (the DESK widget shares
+        // the same switch, so never assume).
+        if litewall_win::widget_providers::are_desktop_icons_visible() != s.show_desktop_icons {
+            litewall_win::widget_providers::toggle_desktop_icons();
+        }
     }
 
     /// Consume the drawer popup's picked value (written there while it was open).

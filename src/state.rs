@@ -466,6 +466,12 @@ pub struct Settings {
     pub show_radial: bool,
     #[serde(default = "yes")]
     pub show_hud: bool,
+    /// Explorer's desktop icon/file layer (the SysListView32 under
+    /// SHELLDLL_DefView). Off hides every desktop icon and file;
+    /// reconciled against the live visibility on apply (the DESK
+    /// widget can also flip it — the switch re-reads, never assumes).
+    #[serde(default = "yes")]
+    pub show_desktop_icons: bool,
     /// Per-monitor wallpaper assignment: monitor name -> wallpaper path.
     /// Sent to the engine as `assign` (see `engine::assign_monitors`);
     /// monitors absent here follow the shared selection.
@@ -590,6 +596,7 @@ impl Default for Settings {
             show_taskbar: true,
             show_widgets: true,
             show_start_menu: true,
+            show_desktop_icons: true,
             show_radial: true,
             show_hud: true,
             monitor_assignments: Default::default(),
@@ -830,7 +837,7 @@ mod settings_tests {
     #[test]
     fn new_switches_default_on_except_startup() {
         let s = Settings::default();
-        assert!(s.show_taskbar && s.show_widgets && s.show_start_menu && s.show_radial && s.show_hud);
+        assert!(s.show_taskbar && s.show_widgets && s.show_start_menu && s.show_radial && s.show_hud && s.show_desktop_icons);
         assert!(!s.start_with_windows);
     }
 

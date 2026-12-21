@@ -462,7 +462,7 @@ impl Studio {
         // Desktop visibility: each switch hides one whole surface via
         // apply_desktop_visibility (engine documents, sent live).
         let mut vis_cards: Vec<AnyElement> = Vec::new();
-        let vis_defs: [(&str, &str, &str, fn(&Settings) -> bool, fn(&mut Settings)); 5] = [
+        let vis_defs: [(&str, &str, &str, fn(&Settings) -> bool, fn(&mut Settings)); 6] = [
             (
                 "pref-vis-taskbar",
                 "Taskbar styling",
@@ -497,6 +497,13 @@ impl Studio {
                 "Live stats in the taskbar.",
                 |s| s.show_hud,
                 |s| s.show_hud = !s.show_hud,
+            ),
+            (
+                "pref-vis-icons",
+                "Desktop icons & files",
+                "Explorer's icons and files on the desktop itself.",
+                |s| s.show_desktop_icons,
+                |s| s.show_desktop_icons = !s.show_desktop_icons,
             ),
         ];
         for (id, label, desc, get, flip) in vis_defs {
