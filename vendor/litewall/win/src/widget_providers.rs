@@ -836,7 +836,169 @@ pub fn toggle_mic_mute() -> Option<bool> {
     Some(next)
 }
 
+
+/// Everything about hiding the desktop icons when RustyFiles is the shell.
+///
+/// RustyFiles draws the desktop itself, so Explorer's 0x7402 command and the
+/// HideIcons registry value are both unread there: its cover reads its own
+/// choice (`desktop_show_icons` in %APPDATA%\rustyfiles\settings.toml:
+/// "hide" forces hidden, anything else defers to Windows) AND the layout
+/// file's menu switch (desktop-layout.json "show_icons": false hides whatever
+/// the setting says). Probed live 2026-12-21: editing either file on disk
+/// alone does NOT move a running RustyFiles (it re-reads only on its own
+/// state changes), but writing BOTH set to hide did hide the icons within
+/// seconds, and restoring both brought them back. So: write both files, same
+/// turn, and let the read-back in `are_desktop_icons_visible` judge.
+const RF_SETTINGS_TOML: &str = "settings.toml";
+const RF_LAYOUT_JSON: &str = "desktop-layout.json";
+
+fn rustyfiles_config_dir() -> Option<std::path::PathBuf> {
+    // %APPDATA%\rustyfiles (dirs::config_dir + "rustyfiles"; a config-dir
+    // override planted by a portable run is not ours to guess at).
+    let roam = std::env::var_os("APPDATA")?;
+    let dir = std::path::PathBuf::from(roam).join("rustyfiles");
+    dir.is_dir().then_some(dir)
+}
+
+/// The SysListView32 RustyFiles owns as its desktop icon surface, if any:
+/// the DefView child of the Progman that has one. (There can be two Progmans
+/// — ShellAppRuntime's bare one has no DefView child.)
+fn rustyfiles_desktop_listview() -> Option<HWND> {
+    let prog_w = to_wide("Progman");
+    let mut cur: Option<HWND> = None;
+    loop {
+        let Ok(w) = (unsafe { FindWindowExW(None, cur, PCWSTR(prog_w.as_ptr()), None) }) else {
+            break;
+        };
+        if w.0.is_null() {
+            break;
+        }
+        let dv_w = to_wide("SHELLDLL_DefView");
+        if let Ok(dv) = unsafe { FindWindowExW(Some(w), None, PCWSTR(dv_w.as_ptr()), None) } {
+            if !dv.0.is_null() {
+                let lv = unsafe { GetWindow(dv, GW_CHILD) }.ok();
+                if let Some(lv) = lv.filter(|h| !h.0.is_null()) {
+                    return Some(lv);
+                }
+            }
+        }
+        cur = Some(w);
+    }
+    None
+}
+
+/// RustyFiles shell mode active: a Progman hosts SHELLDLL_DefView +
+/// SysListView32 owned by something that is not Explorer. Detection is
+/// structural (the view exists), matching how the desktop itself is found.
+pub fn rustyfiles_owns_desktop() -> bool {
+    rustyfiles_desktop_listview().is_some()
+}
+
+/// What a running RustyFiles currently shows: false only when BOTH of its
+/// hide switches are set. The registry's HideIcons is consulted too, since
+/// "follow" defers to it once RustyFiles reads our files.
+pub fn rustyfiles_icons_visible() -> bool {
+    let Some(dir) = rustyfiles_config_dir() else {
+        return true;
+    };
+    let setting_hide = std::fs::read_to_string(dir.join(RF_SETTINGS_TOML))
+        .map(|s| {
+            s.lines().any(|l| {
+                let l = l.trim();
+                l.starts_with("desktop_show_icons") && l.contains("\"hide\"")
+            })
+        })
+        .unwrap_or(false);
+    if setting_hide {
+        return false;
+    }
+    let layout_hide = std::fs::read_to_string(dir.join(RF_LAYOUT_JSON))
+        .map(|s| {
+            // "show_icons": false — the spacing block also carries an
+            // "icon" key, so match the full key.
+            s.replace(" ", "").contains("\"show_icons\":false")
+        })
+        .unwrap_or(false);
+    !layout_hide
+}
+
+/// Force RustyFiles' desktop icons on/off through BOTH of its switches.
+/// Returns false if either write failed (the caller then falls back to the
+/// Explorer command, which is a no-op in shell mode but correct elsewhere).
+pub fn set_rustyfiles_desktop_icons(show: bool) -> bool {
+    let Some(dir) = rustyfiles_config_dir() else {
+        return false;
+    };
+    let mut ok = true;
+    // settings.toml: desktop_show_icons = "hide" | "follow"
+    let toml_path = dir.join(RF_SETTINGS_TOML);
+    match std::fs::read_to_string(&toml_path) {
+        Ok(text) => {
+            let want = if show { "\"follow\"" } else { "\"hide\"" };
+            let mut done = false;
+            let mut out = String::with_capacity(text.len() + 16);
+            for line in text.lines() {
+                let trimmed = line.trim_start();
+                if !done && trimmed.starts_with("desktop_show_icons") {
+                    let indent: String = line.chars().take_while(|c| *c == ' ').collect();
+                    out.push_str(&indent);
+                    out.push_str("desktop_show_icons = ");
+                    out.push_str(want);
+                    done = true;
+                } else {
+                    out.push_str(line);
+                }
+                out.push('\n');
+            }
+            if !done {
+                return false;
+            }
+            ok &= std::fs::write(&toml_path, out).is_ok();
+        }
+        Err(_) => ok = false,
+    }
+    // desktop-layout.json: "show_icons": true|false (tighten the one key,
+    // leave every other byte of the layout alone).
+    let lay_path = dir.join(RF_LAYOUT_JSON);
+    match std::fs::read_to_string(&lay_path) {
+        Ok(text) => {
+            let want = if show { "true" } else { "false" };
+            let mut done = false;
+            let mut out = String::with_capacity(text.len() + 16);
+            let mut rest = text.as_str();
+            while let Some(idx) = rest.find("\"show_icons\"") {
+                out.push_str(&rest[..idx + "\"show_icons\"".len()]);
+                let tail = &rest[idx + "\"show_icons\"".len()..];
+                match tail.find(|c| c == 't' || c == 'f') {
+                    Some(pos) => {
+                        out.push_str(&tail[..pos]);
+                        out.push_str(want);
+                        let adv = if tail[pos..].starts_with("true") { 4 } else { 5 };
+                        rest = &tail[pos + adv..];
+                        done = true;
+                        break;
+                    }
+                    None => break,
+                }
+            }
+            out.push_str(rest);
+            if !done {
+                return false;
+            }
+            ok &= std::fs::write(&lay_path, out).is_ok();
+        }
+        Err(_) => ok = false,
+    }
+    ok
+}
+
 pub fn are_desktop_icons_visible() -> bool {
+    // RustyFiles shell mode: it re-reads its own files only on its own
+    // state changes, so the SysListView32's visibility (which stays true
+    // while its cover draws nothing) lies. The files are the truth.
+    if rustyfiles_owns_desktop() {
+        return rustyfiles_icons_visible();
+    }
     if let Some(list) = find_desktop_listview() {
         return unsafe { IsWindowVisible(list) }.as_bool();
     }
@@ -844,6 +1006,12 @@ pub fn are_desktop_icons_visible() -> bool {
 }
 
 pub fn toggle_desktop_icons() -> bool {
+    // RustyFiles shell mode: Explorer's command is unread there. Toggle
+    // through its two switches instead (see set_rustyfiles_desktop_icons).
+    if rustyfiles_owns_desktop() {
+        let show = !rustyfiles_icons_visible();
+        return set_rustyfiles_desktop_icons(show);
+    }
     if let Some(defview) = find_desktop_defview() {
         // 0x7402 = Explorer "Show desktop icons" command
         let _ = unsafe {

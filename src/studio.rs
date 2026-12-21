@@ -326,6 +326,10 @@ pub(crate) struct Studio {
     /// Toasts (bottom-right): (text, shown-at) notifications for actions
     /// that used to only set a transient note.
     pub(crate) toasts: Vec<(String, std::time::Instant)>,
+    /// Widgets page: uid whose delete button is armed (first click arms,
+    /// second confirms) — same two-click pattern as the library context
+    /// menu's Remove, so a stray click never wipes a widget.
+    pub(crate) widget_delete_armed: Option<String>,
     /// Apply shimmer/pending feedback: the id of the command in flight.
     pub(crate) busy: Option<&'static str>,
     /// Command palette (Ctrl+Shift+P / F1): overlay up + query + highlight.
@@ -1175,7 +1179,7 @@ impl Studio {
             }
         });
         let start_palette = look.palette.clone();
-        Studio {
+        let this = Studio {
             look,
             settings: settings0,
             quitting,
@@ -1288,6 +1292,7 @@ impl Studio {
             page_anim_from: layout::PAGE_WALLPAPER,
             page_anim_at: std::time::Instant::now() - Duration::from_secs(10),
             toasts: Vec::new(),
+            widget_delete_armed: None,
             busy: None,
             palette_open: false,
             palette_query: String::new(),
@@ -1309,7 +1314,12 @@ impl Studio {
             widget_accent_state,
             _widget_param_sub: widget_param_sub,
             _widget_accent_sub: widget_accent_sub,
-        }
+        };
+        let mut this = this;
+        // Boot reconcile: the visibility switches must reach the live
+        // desktop even when the studio starts after they were set.
+        this.apply_desktop_visibility(cx);
+        this
     }
 
 
@@ -1670,7 +1680,13 @@ impl Studio {
         // own 0x7402 command only on mismatch (the DESK widget shares
         // the same switch, so never assume).
         if litewall_win::widget_providers::are_desktop_icons_visible() != s.show_desktop_icons {
-            litewall_win::widget_providers::toggle_desktop_icons();
+            if litewall_win::widget_providers::rustyfiles_owns_desktop() {
+                // RustyFiles ignores Explorer's command; set its switches
+                // to the switch's own value (never toggle blind).
+                litewall_win::widget_providers::set_rustyfiles_desktop_icons(s.show_desktop_icons);
+            } else {
+                litewall_win::widget_providers::toggle_desktop_icons();
+            }
         }
     }
 
@@ -1844,6 +1860,38 @@ impl Studio {
         // follows Windows' Animation effects.
         cx.set_reduce_motion(!pref.allows());
         cx.notify();
+    }
+
+    /// Syncs the editor's text fields + sliders to one instance (row
+    /// select, duplicate). Needs the window for `InputState::set_value`.
+    pub(crate) fn widget_sync_fields(
+        &mut self,
+        inst: &litewall_core::widgets::WidgetInstance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.widget_param_state
+            .update(cx, |st, cx| st.set_value(&inst.param, window, cx));
+        self.widget_accent_state
+            .update(cx, |st, cx| st.set_value(&format!("#{ :06X}", inst.accent_rgb).replace(' ', "0"), window, cx));
+        self.widget_x_state
+            .update(cx, |st, cx| st.set_value(&inst.x.to_string(), window, cx));
+        self.widget_y_state
+            .update(cx, |st, cx| st.set_value(&inst.y.to_string(), window, cx));
+        self.widget_scale_slider.update(cx, |st, cx| {
+            let _ = st.set_value(
+                gpui_kit::component::slider::SliderValue::Single(inst.scale_pct as f32),
+                window,
+                cx,
+            );
+        });
+        self.widget_opacity_slider.update(cx, |st, cx| {
+            let _ = st.set_value(
+                gpui_kit::component::slider::SliderValue::Single(inst.opacity_pct as f32),
+                window,
+                cx,
+            );
+        });
     }
 
     /// Shows a toast (bottom-right, auto-dismissing). The transient note
