@@ -133,16 +133,16 @@ impl Studio {
                     .flex_1()
                     .h(px(28.))
                     .px_2()
-                    .rounded(px(6.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(p.divider)
+                    .border_color(hsla(0., 0., 0., 0.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .bg(if on { p.selection } else { p.tile_bg })
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .hover(|s| s.bg(p.tile_hover))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(c) = this.taskbar_cfg.as_mut() { c.style = id.clone(); }
@@ -152,18 +152,18 @@ impl Studio {
                     .into_any_element(),
             );
         }
-        kids.push(h_flex().w_full().gap_1().children(style_row).into_any_element());
+        kids.push(h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children(style_row).into_any_element());
         kids.push(Self::desk_slider_row(
             &p,
             "TINT OPACITY",
             format!("{}%", cfg.opacity),
-            Slider::new(&self.tb_opacity_slider).flex_1().into_any_element(),
+            self.slider_for(7, self.tb_opacity_slider.clone(), &p, cx),
         ));
         kids.push(Self::desk_slider_row(
             &p,
             "CORNER RADIUS",
             format!("{}px", cfg.corner_radius),
-            Slider::new(&self.tb_radius_slider).flex_1().into_any_element(),
+            self.slider_for(8, self.tb_radius_slider.clone(), &p, cx),
         ));
         kids.push(Self::desk_caption(&p, "BEHAVIOR"));
         for (id_name, label, on, apply) in [
@@ -203,16 +203,16 @@ impl Studio {
                     .flex_1()
                     .h(px(28.))
                     .px_2()
-                    .rounded(px(6.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(p.divider)
+                    .border_color(hsla(0., 0., 0., 0.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .bg(if on { p.selection } else { p.tile_bg })
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .hover(|s| s.bg(p.tile_hover))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(c) = this.taskbar_cfg.as_mut() { c.maximized_style = id_s.clone(); }
@@ -222,7 +222,7 @@ impl Studio {
                     .into_any_element(),
             );
         }
-        kids.push(h_flex().w_full().gap_1().children(max_row).into_any_element());
+        kids.push(h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children(max_row).into_any_element());
         kids.push(
             Button::new("desk-tb-restore")
                 .label("Restore Windows taskbar")
@@ -363,16 +363,16 @@ impl Studio {
                     .flex_1()
                     .h(px(28.))
                     .px_2()
-                    .rounded(px(6.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(p.divider)
+                    .border_color(hsla(0., 0., 0., 0.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .bg(if on { p.selection } else { p.tile_bg })
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .hover(|s| s.bg(p.tile_hover))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(*label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(c) = this.hud_cfg.as_mut() { c.refresh_ms = *ms; }
@@ -382,7 +382,7 @@ impl Studio {
                     .into_any_element(),
             );
         }
-        kids.push(h_flex().w_full().gap_1().children(rate_row).into_any_element());
+        kids.push(h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children(rate_row).into_any_element());
         for (id_name, label, on, which) in [
             ("desk-hud-compact", "Compact", cfg.compact, 0usize),
             ("desk-hud-avoid", "Avoid widgets", cfg.avoid_widgets, 1usize),
@@ -454,16 +454,16 @@ impl Studio {
                     .flex_1()
                     .h(px(28.))
                     .px_2()
-                    .rounded(px(6.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(p.divider)
+                    .border_color(hsla(0., 0., 0., 0.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .bg(if on { p.selection } else { p.tile_bg })
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .hover(|s| s.bg(p.tile_hover))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(*label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(c) = this.start_menu_cfg.as_mut() { c.style = id_s.clone(); }
@@ -473,18 +473,18 @@ impl Studio {
                     .into_any_element(),
             );
         }
-        kids.push(h_flex().w_full().gap_1().children(style_row).into_any_element());
+        kids.push(h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children(style_row).into_any_element());
         kids.push(Self::desk_slider_row(
             &p,
             "TINT OPACITY",
             format!("{}%", cfg.opacity),
-            Slider::new(&self.sm_opacity_slider).flex_1().into_any_element(),
+            self.slider_for(9, self.sm_opacity_slider.clone(), &p, cx),
         ));
         kids.push(Self::desk_slider_row(
             &p,
             "CORNER RADIUS",
             format!("{}px", cfg.corner_radius),
-            Slider::new(&self.sm_radius_slider).flex_1().into_any_element(),
+            self.slider_for(10, self.sm_radius_slider.clone(), &p, cx),
         ));
         kids.push(Self::desk_caption(&p, "LAYOUT & SECTIONS"));
         let mut size_row: Vec<AnyElement> = Vec::new();
@@ -497,16 +497,16 @@ impl Studio {
                     .flex_1()
                     .h(px(28.))
                     .px_2()
-                    .rounded(px(6.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(p.divider)
+                    .border_color(hsla(0., 0., 0., 0.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .bg(if on { p.selection } else { p.tile_bg })
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .hover(|s| s.bg(p.tile_hover))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(*label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(c) = this.start_menu_cfg.as_mut() { c.size = id_s.clone(); }
@@ -598,16 +598,16 @@ impl Studio {
                     .flex_1()
                     .h(px(28.))
                     .px_2()
-                    .rounded(px(6.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(p.divider)
+                    .border_color(hsla(0., 0., 0., 0.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .bg(if on { p.selection } else { p.tile_bg })
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .hover(|s| s.bg(p.tile_hover))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(c) = this.radial_cfg.as_mut() { c.launch_mode = id_s.clone(); }
@@ -622,19 +622,19 @@ impl Studio {
             &p,
             "DWELL TIMEOUT",
             format!("{}ms", cfg.dwell_ms),
-            Slider::new(&self.radial_dwell_slider).flex_1().into_any_element(),
+            self.slider_for(11, self.radial_dwell_slider.clone(), &p, cx),
         ));
         kids.push(Self::desk_slider_row(
             &p,
             "WHEEL RADIUS",
             format!("{}px", cfg.radius_dip),
-            Slider::new(&self.radial_radius_slider).flex_1().into_any_element(),
+            self.slider_for(12, self.radial_radius_slider.clone(), &p, cx),
         ));
         kids.push(Self::desk_slider_row(
             &p,
             "GLASS OPACITY",
             format!("{}%", cfg.glass_opacity),
-            Slider::new(&self.radial_glass_slider).flex_1().into_any_element(),
+            self.slider_for(13, self.radial_glass_slider.clone(), &p, cx),
         ));
         kids.push(Self::desk_caption(&p, "ANIMATION"));
         let mut anim_row: Vec<AnyElement> = Vec::new();
@@ -647,16 +647,16 @@ impl Studio {
                     .flex_1()
                     .h(px(28.))
                     .px_2()
-                    .rounded(px(6.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(p.divider)
+                    .border_color(hsla(0., 0., 0., 0.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .bg(if on { p.selection } else { p.tile_bg })
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .hover(|s| s.bg(p.tile_hover))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(c) = this.radial_cfg.as_mut() { c.anim_speed = id_s.clone(); }
@@ -704,16 +704,16 @@ impl Studio {
                     .flex_1()
                     .h(px(28.))
                     .px_2()
-                    .rounded(px(6.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(p.divider)
+                    .border_color(hsla(0., 0., 0., 0.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .bg(if on { p.selection } else { p.tile_bg })
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .hover(|s| s.bg(p.tile_hover))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(c) = this.radial_cfg.as_mut() { c.floating_edge = id_s.clone(); }

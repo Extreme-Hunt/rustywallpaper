@@ -89,8 +89,9 @@ impl Studio {
             .into_any_element()
     }
 
-    /// A segment row: equal-width buttons, one selected. `options` are
-    /// (value, label) pairs; `current` is the selected value.
+    /// A segment row: one track with equal segments inside, the chosen one
+    /// raised (rustyfiles' `prompt::segmented`): `content_bg` track with a
+    /// border, chosen = card fill + small shadow + medium weight.
     pub(crate) fn pref_segment(
         p: &Palette,
         id_prefix: &str,
@@ -111,16 +112,26 @@ impl Studio {
                     .flex_1()
                     .h(px(28.))
                     .px_2()
-                    .rounded(px(6.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(p.divider)
+                    .border_color(gpui_kit::hsla(0., 0., 0., 0.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .bg(if on { p.selection } else { p.tile_bg })
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .hover(|s| s.bg(p.tile_hover))
+                    .cursor_pointer()
+                    .when(on, |d| {
+                        d.bg(p.card_bg)
+                            .shadow_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .hover(|s| s.border_color(p.text))
+                    })
+                    .when(!on, |d| {
+                        d.text_color(p.text_secondary)
+                            .hover(|s| s.bg(p.hover))
+                            .active(|s| s.bg(p.pressed))
+                    })
                     .child(label.to_string())
                     .on_click(cx.listener({
                         let value = value.clone();
@@ -133,7 +144,16 @@ impl Studio {
                     .into_any_element(),
             );
         }
-        h_flex().w_full().gap_1().children(row).into_any_element()
+        h_flex()
+            .w_full()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(6.))
+            .bg(p.content_bg)
+            .border_1()
+            .border_color(p.border)
+            .children(row)
+            .into_any_element()
     }
 
     /// One hotkey binding field (index = pause/mute/next/prev).
@@ -324,7 +344,7 @@ impl Studio {
                         .child(Self::pref_caption(&p, "VOLUME"))
                         .child(div().text_xs().text_color(muted).child(format!("{}%", self.settings.audio_volume))),
                 )
-                .child(Slider::new(&self.volume_slider).flex_1().into_any_element())
+                .child(self.slider_for(6, self.volume_slider.clone(), &p, cx))
                 .into_any_element(),
         );
         for (id, label, on) in [

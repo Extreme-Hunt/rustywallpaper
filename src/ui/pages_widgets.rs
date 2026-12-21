@@ -1167,13 +1167,13 @@ impl Studio {
                     &p,
                     "SCALE",
                     format!("{}%", w.scale_pct),
-                    Slider::new(&self.widget_scale_slider).flex_1().into_any_element(),
+                    self.slider_for(14, self.widget_scale_slider.clone(), &p, cx),
                 ));
                 rk.push(slider_row(
                     &p,
                     "OPACITY",
                     format!("{}%", w.opacity_pct),
-                    Slider::new(&self.widget_opacity_slider).flex_1().into_any_element(),
+                    self.slider_for(15, self.widget_opacity_slider.clone(), &p, cx),
                 ));
             }
         }

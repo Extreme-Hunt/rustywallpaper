@@ -221,6 +221,10 @@ pub(crate) struct Studio {
     speed_slider: Entity<SliderState>,
     /// Visual sliders, index-aligned with Settings::visual (brightness..sharpness).
     visual_sliders: Vec<Entity<SliderState>>,
+    /// Focus handles for the liquid sliders (one per slider id, created on
+    /// first use): the arrow keys move the focused one. A cache, hence the
+    /// interior mutability — page builders render with `&self`.
+    liquid_focus: std::cell::RefCell<std::collections::HashMap<usize, FocusHandle>>,
     /// Preferences: audio volume slider (0..100, persisted to Settings::audio_volume).
     pub(crate) volume_slider: Entity<SliderState>,
     /// Preferences: the four hotkey binding fields (Enter commits, empty clears),
@@ -1115,6 +1119,7 @@ impl Studio {
             ],
             speed_slider,
             visual_sliders,
+            liquid_focus: std::cell::RefCell::new(std::collections::HashMap::new()),
             volume_slider,
             hotkey_states,
             _hotkey_subs: hotkey_subs,

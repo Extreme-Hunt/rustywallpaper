@@ -434,10 +434,268 @@ impl Studio {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
             .into_any_element()
     }
+
+    /// The slider for one state: over glass the liquid one (lens thumb),
+    /// over Mica the kit's — both drive the same `SliderState`, so the
+    /// subscribers (settings writes, saves on release) never know.
+    pub(crate) fn slider_for(
+        &self,
+        id: usize,
+        state: Entity<SliderState>,
+        p: &Palette,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> AnyElement {
+        if p.liquid {
+            let focus = self
+                .liquid_focus
+                .borrow_mut()
+                .entry(id)
+                .or_insert_with(|| cx.focus_handle())
+                .clone();
+            liquid_slider(id, &state, p, focus, cx)
+        } else {
+            use gpui_kit::component::slider::Slider as KitSlider;
+            KitSlider::new(&state).flex_1().into_any_element()
+        }
+    }
 }
 
 /// How long the highlight capsule takes to glide to another row.
 pub const GLIDE_MS: u64 = motion::GLIDE_MS;
+
+// ---------------------------------------------------------------- the slider element
+
+use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The slider being dragged right now (its id), `usize::MAX` for none.
+/// Together with `cx.has_active_drag()` it says whether to draw the thumb
+/// as the held glass lens (the press state is cleared when a drag starts).
+static LIQUID_DRAG: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// The slider the pointer went down on and has not been let go from.
+static LIQUID_HELD: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// What a drag of a liquid slider carries (only its id matters).
+#[derive(Clone)]
+struct LiquidDrag(usize);
+
+struct LiquidGhost;
+impl Render for LiquidGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// The pointer's share of a slider `width` px wide, thumb resting `thumb` wide:
+/// the inverse of [`slider_centre`], so a click and a drag agree on the
+/// value under the pointer (rustyfiles' `slider_position_at`, f32 in place of u8).
+pub fn slider_position_at(x: f32, left: f32, width: f32, thumb: f32) -> f32 {
+    let run = (width - thumb).max(1.0);
+    ((x - left - thumb / 2.0) / run).clamp(0.0, 1.0)
+}
+
+/// One step of the keyboard on a focused slider: arrows by `step`, Shift or
+/// Page by `big` ( ten steps), Home and End to the ends (rustyfiles' `slider_key_in`).
+pub fn slider_key(value: f32, min: f32, max: f32, step: f32, big: f32, key: &str, shift: bool) -> Option<f32> {
+    let step = if shift { big } else { step };
+    let v = value.clamp(min, max);
+    Some(match key {
+        "left" | "down" => (v - step).max(min),
+        "right" | "up" => (v + step).min(max),
+        "pagedown" => (v - big).max(min),
+        "pageup" => (v + big).min(max),
+        "home" => min,
+        "end" => max,
+        _ => return None,
+    })
+}
+
+/// Snaps `v` to steps of `step` above `min` (the kit slider does the same;
+/// `step <= 0` means continuous).
+fn snap(v: f32, min: f32, step: f32) -> f32 {
+    if step > 0.0 && step.is_finite() {
+        min + ((v - min) / step).round() * step
+    } else {
+        v
+    }
+}
+
+/// The last painted width of each liquid slider, keyed by id. `slider_parts`
+/// places its children absolutely, so it needs the box before layout knows
+/// it; the probe canvas below records the painted width and the next build
+/// (pages rebuild every frame) lays the parts out at the truth. The first
+/// ever build of a slider falls back to 200 px for one frame.
+fn slider_widths() -> std::sync::MutexGuard<'static, std::collections::HashMap<usize, f32>> {
+    static WIDTHS: std::sync::LazyLock<Mutex<std::collections::HashMap<usize, f32>>> =
+        std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    WIDTHS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Writes a value into the slider state and tells its subscribers: the
+/// existing `SliderEvent` handlers (settings writes, saves on release) are
+/// the one write path, kit drags and liquid drags alike.
+fn drive(state: &Entity<SliderState>, window: &mut Window, cx: &mut App, frac: f32, release: bool) {
+    let (min, max, step) = {
+        let st = state.read(cx);
+        (st.min_value(), st.max_value(), st.step_value())
+    };
+    if max <= min {
+        return;
+    }
+    let v = snap(min + frac * (max - min), min, step).clamp(min, max);
+    let ev = if release {
+        SliderEvent::Release(SliderValue::Single(v))
+    } else {
+        SliderEvent::Change(SliderValue::Single(v))
+    };
+    state.update(cx, |st, cx| {
+        st.set_value(SliderValue::Single(v), window, cx);
+        cx.emit(ev);
+    });
+}
+
+/// The liquid slider for one `SliderState`: a 4 px track filled with the
+/// accent up to the thumb, a capsule thumb that turns into a glass lens
+/// while the pointer is down or the slider is dragged. A click puts the
+/// thumb there, a drag moves it, the arrow keys move it while focused.
+/// Every step goes through `drive`, so subscribers see the same events a
+/// kit drag sends.
+pub(crate) fn liquid_slider(
+    id: usize,
+    state: &Entity<SliderState>,
+    p: &Palette,
+    focus: FocusHandle,
+    cx: &mut App,
+) -> AnyElement {
+    let (min, max, step, value) = {
+        let st = state.read(cx);
+        let v = match st.value() {
+            SliderValue::Single(v) => v,
+            SliderValue::Range(_, e) => e,
+        };
+        (st.min_value(), st.max_value(), st.step_value(), v)
+    };
+    let frac = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+    let dragging = cx.has_active_drag() && LIQUID_DRAG.load(Ordering::Relaxed) == id;
+    let group: SharedString = format!("hg-slider-{id}").into();
+    let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
+    let (b_down, b_drag, b_probe) = (bounds.clone(), bounds.clone(), bounds.clone());
+    let (state_down, state_drag, state_key) = (state.clone(), state.clone(), state.clone());
+    let focus_down = focus.clone();
+    let (track, lane) = slider_parts(
+        id,
+        group.clone(),
+        p,
+        {
+            let w = slider_widths().get(&id).copied().unwrap_or(200.0);
+            (w - 2.0 * SL_BORDER).max(0.0)
+        },
+        frac,
+        dragging,
+    );
+    let root = div()
+        .id(("hg-slider", id))
+        .group(group)
+        .relative()
+        .w_full()
+        .h(px(SL_BOX_H))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(hsla(0., 0., 0., 0.))
+        .track_focus(&focus)
+        .child(track)
+        .child(lane)
+        .child(canvas(move |b, _, _| {
+            b_probe.set(b);
+            let w = f32::from(b.size.width);
+            if w > 0.0 {
+                slider_widths().insert(id, w);
+            }
+        }, |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+        .on_mouse_down(
+            MouseButton::Left,
+            move |e, window, cx| {
+                window.focus(&focus_down, cx);
+                LIQUID_HELD.store(id, Ordering::Relaxed);
+                let b = b_down.get();
+                let f = slider_position_at(f32::from(e.position.x), f32::from(b.left()), f32::from(b.size.width), SL_REST_W);
+                drive(&state_down, window, cx, f, false);
+                cx.stop_propagation();
+            },
+        )
+        .on_drag(LiquidDrag(id), |_, _, _, cx| cx.new(|_| LiquidGhost))
+        .on_drag_move(move |e: &DragMoveEvent<LiquidDrag>, window, cx| {
+            if e.drag(cx).0 == id {
+                if LIQUID_DRAG.swap(id, Ordering::Relaxed) != id {
+                    window.refresh();
+                }
+                let b = b_drag.get();
+                let f = slider_position_at(f32::from(e.event.position.x), f32::from(b.left()), f32::from(b.size.width), SL_REST_W);
+                drive(&state_drag, window, cx, f, false);
+            }
+        })
+        .capture_key_down({
+            let get_state = state_key.clone();
+            move |ev: &KeyDownEvent, window, cx| {
+                let (cur_min, cur_max, cur_step, cur_v) = {
+                    let st = get_state.read(cx);
+                    let v = match st.value() {
+                        SliderValue::Single(v) => v,
+                        SliderValue::Range(_, e) => e,
+                    };
+                    (st.min_value(), st.max_value(), st.step_value(), v)
+                };
+                let big = if cur_step > 0.0 { cur_step * 10.0 } else { (cur_max - cur_min) / 10.0 };
+                if let Some(v) = slider_key(cur_v, cur_min, cur_max, cur_step, big, ev.keystroke.key.as_str(), ev.keystroke.modifiers.shift) {
+                    let f = if cur_max > cur_min { (v - cur_min) / (cur_max - cur_min) } else { 0.0 };
+                    drive(&get_state, window, cx, f, true);
+                    cx.stop_propagation();
+                }
+            }
+        });
+    // the thumb goes back to rest when the pointer is let go, on the slider
+    // or off it, and the release settles the gesture (subscribers save/send)
+    let state_up = state.clone();
+    let state_out = state.clone();
+    root
+        .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+            LIQUID_DRAG.store(usize::MAX, Ordering::Relaxed);
+            if LIQUID_HELD.swap(usize::MAX, Ordering::Relaxed) == id {
+                let f = {
+                    let st = state_up.read(cx);
+                    let v = match st.value() {
+                        SliderValue::Single(v) => v,
+                        SliderValue::Range(_, e) => e,
+                    };
+                    let (mn, mx) = (st.min_value(), st.max_value());
+                    if mx > mn { ((v - mn) / (mx - mn)).clamp(0.0, 1.0) } else { 0.0 }
+                };
+                drive(&state_up, window, cx, f, true);
+            }
+            window.refresh();
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+            LIQUID_DRAG.store(usize::MAX, Ordering::Relaxed);
+            if LIQUID_HELD.swap(usize::MAX, Ordering::Relaxed) == id {
+                let f = {
+                    let st = state_out.read(cx);
+                    let v = match st.value() {
+                        SliderValue::Single(v) => v,
+                        SliderValue::Range(_, e) => e,
+                    };
+                    let (mn, mx) = (st.min_value(), st.max_value());
+                    if mx > mn { ((v - mn) / (mx - mn)).clamp(0.0, 1.0) } else { 0.0 }
+                };
+                drive(&state_out, window, cx, f, true);
+            }
+            window.refresh();
+        })
+        .into_any_element()
+}
 
 /// Where the capsule is `elapsed` after it was sent from `from` to `to` (our `motion::Glide` wears it).
 pub fn glide_pos(from: f32, to: f32, elapsed: Duration, animate: bool) -> f32 {

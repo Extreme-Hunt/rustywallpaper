@@ -236,22 +236,33 @@ fn settings_section(p: &Palette, title: &str) -> AnyElement {
 }
 
 /// One segment of a segmented control (no colour from the kit's Button):
-/// selected = `p.selection` fill + `p.text`; idle = muted, hover fill.
+/// chosen = raised card fill (rustyfiles' `prompt::segmented`), idle =
+/// quiet with a hover wash.
 fn segment(p: &Palette, id: impl Into<ElementId>, label: &str, on: bool, cx: &mut Context<Self>, pick: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> AnyElement {
     div()
         .id(id)
         .flex_1()
         .h(px(28.))
-        .rounded(px(6.))
+        .rounded(px(4.))
         .border_1()
-        .border_color(if on { p.selection_border } else { p.border })
+        .border_color(hsla(0., 0., 0., 0.))
         .flex()
         .items_center()
         .justify_center()
         .text_sm()
-        .bg(if on { p.selection } else { p.tile_bg })
-        .text_color(if on { p.text } else { p.text_secondary })
-        .hover(|s| s.bg(p.tile_hover))
+        .cursor_pointer()
+        .when(on, |d| {
+            d.bg(p.card_bg)
+                .shadow_sm()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(p.text)
+                .hover(|s| s.border_color(p.text))
+        })
+        .when(!on, |d| {
+            d.text_color(p.text_secondary)
+                .hover(|s| s.bg(p.hover))
+                .active(|s| s.bg(p.pressed))
+        })
         .child(label.to_string())
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
         .into_any_element()
@@ -273,16 +284,17 @@ fn fit_segment(p: &Palette, kind: Fit, on: bool, label: &str, cx: &mut Context<S
         .id(ElementId::Name(format!("fitseg-{label}").into()))
         .flex_1()
         .h(px(28.))
-        .rounded(px(6.))
+        .rounded(px(4.))
         .border_1()
-        .border_color(if on { p.selection_border } else { p.border })
+        .border_color(hsla(0., 0., 0., 0.))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
         .gap_0p5()
-        .bg(if on { p.selection } else { p.tile_bg })
-        .hover(|s| s.bg(p.tile_hover))
+        .cursor_pointer()
+        .when(on, |d| d.bg(p.card_bg).shadow_sm())
+        .when(!on, |d| d.hover(|s| s.bg(p.hover)))
         .child(
             div()
                 .w(px(14.))
@@ -395,7 +407,12 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
             "How the wallpaper fills each display.",
             h_flex()
                 .w_full()
-                .gap_1()
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded(px(6.))
+                .bg(p.content_bg)
+                .border_1()
+                .border_color(p.border)
                 .children([
                     Self::fit_segment(p, Fit::Fill, self.fit == Fit::Fill, "Fill", cx),
                     Self::fit_segment(p, Fit::Fit, self.fit == Fit::Fit, "Fit", cx),
@@ -422,7 +439,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
                         .text_color(p.text_secondary)
                         .child(format!("{:.2}×", self.settings.speed)),
                 )
-                .child(Slider::new(&self.speed_slider).flex_1().into_any_element())
+                .child(self.slider_for(0, self.speed_slider.clone(), &p, cx))
                 .child(
                     div()
                         .id("speed-reset")
@@ -456,7 +473,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
             p,
             "Frame rate cap",
             "Limits how often frames are drawn. Native uses the display's refresh rate.",
-            h_flex().w_full().gap_1().children([
+            h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children([
                 Self::segment(p, ("fps", 0usize), "Native", fps_on.is_none(), cx, |this, cx| {
                     this.settings.max_fps = None;
                     cx.notify();
@@ -479,7 +496,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
             p,
             "Crossfade",
             "Blend the wallpaper into the next one, over this long.",
-            h_flex().w_full().gap_1().children([
+            h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children([
                 Self::segment(p, ("xf", 0usize), "Off", self.settings.transition_ms == 0, cx, |this, cx| {
                     this.settings.transition_ms = 0;
                     cx.notify();
@@ -551,7 +568,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
                     .w_full()
                     .items_center()
                     .gap_2()
-                    .child(Slider::new(&self.visual_sliders[i]).flex_1().into_any_element())
+                    .child(self.slider_for(1 + i, self.visual_sliders[i].clone(), &p, cx))
                     .child(
                         div()
                             .w(px(36.))
