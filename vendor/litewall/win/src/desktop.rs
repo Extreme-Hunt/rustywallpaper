@@ -137,15 +137,36 @@ unsafe extern "system" fn collect_shells(hwnd: HWND, opaque: LPARAM) -> windows:
     let class = class_name(hwnd);
     // RustyFiles' shell leaves a hidden Progman of its own behind, so only a visible
     // Progman is a shell: the hidden one would make the desktop "ambiguous".
-    let visible_progman =
-        class == "Progman" && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool();
-    if class == "WorkerW" || visible_progman {
+    // ShellAppRuntime's bare Progman is also reported visible by IsWindowVisible
+    // on this machine, yet it has no SHELLDLL_DefView child and its owner is not a
+    // supported shell process. Count a Progman only when it owns a DefView; a bare
+    // Progman is not an alternative shell candidate.
+    let progman = class == "Progman"
+        && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool();
+    if class == "WorkerW" || progman {
         inventory.shells.push(hwnd);
-        if visible_progman {
+        if progman && !owns_defview(hwnd) {
+            return windows::core::BOOL(1);
+        }
+        if progman {
             inventory.progs += 1;
         }
     }
     windows::core::BOOL(1)
+}
+
+fn owns_defview(owner: HWND) -> bool {
+    // A shell Progman is defined by its DefView child. The bare ShellAppRuntime
+    // Progman has no children; counting it makes a healthy RustyFiles desktop
+    // look permanently ambiguous.
+    let mut child = unsafe { GetWindow(owner, GW_CHILD) }.ok();
+    while let Some(window) = child.filter(|value| !value.0.is_null()) {
+        if class_name(window) == "SHELLDLL_DefView" {
+            return true;
+        }
+        child = unsafe { GetWindow(window, GW_HWNDNEXT) }.ok();
+    }
+    false
 }
 
 unsafe extern "system" fn count_monitors(
@@ -440,7 +461,7 @@ pub fn inspect_topology(prepare_host: bool) -> Topology {
         );
     }
     for shell in &inventory.shells {
-        if class_name(*shell) == "Progman" {
+        if class_name(*shell) == "Progman" && owns_defview(*shell) {
             topology.progman = *shell;
         }
         let mut child = unsafe { GetWindow(*shell, GW_CHILD) }.ok();
