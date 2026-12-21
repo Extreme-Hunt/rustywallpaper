@@ -103,10 +103,10 @@ impl Studio {
         let mut kids: Vec<AnyElement> = Vec::new();
         kids.push(Self::desk_heading(&p, "Taskbar"));
         kids.push(
-            Self::desk_button(
+            self.switch_button(
                 &p,
                 "desk-tb-enable",
-                if cfg.enabled { "Taskbar styling: On".into() } else { "Taskbar styling: Off".into() },
+                "Taskbar styling",
                 cfg.enabled,
                 cx,
                 |this, cx| {
@@ -172,10 +172,10 @@ impl Studio {
             ("desk-tb-all-monitors", "All monitors", cfg.all_monitors, 2usize),
             ("desk-tb-xaml", "Windows 11 XAML tap", cfg.win11_xaml_tap, 3usize),
         ] {
-            kids.push(Self::desk_button(
+            kids.push(self.switch_button(
                 &p,
                 id_name,
-                format!("{}: {}", label, if on { "On" } else { "Off" }),
+                &label,
                 on,
                 cx,
                 move |this, cx| {
@@ -246,10 +246,10 @@ impl Studio {
         let mut kids: Vec<AnyElement> = Vec::new();
         kids.push(Self::desk_heading(&p, "Live Stats (taskbar HUD)"));
         kids.push(
-            Self::desk_button(
+            self.switch_button(
                 &p,
                 "desk-hud-enable",
-                if cfg.enabled { "Taskbar stats: On".into() } else { "Taskbar stats: Off".into() },
+                "Taskbar stats",
                 cfg.enabled,
                 cx,
                 |this, cx| {
@@ -272,10 +272,10 @@ impl Studio {
             ("desk-hud-net", "Network", cfg.show_net, 3usize),
             ("desk-hud-ssd", "Drive", cfg.show_ssd, 4usize),
         ] {
-            kids.push(Self::desk_button(
+            kids.push(self.switch_button(
                 &p,
                 id_name,
-                format!("{}: {}", label, if on { "On" } else { "Off" }),
+                &label,
                 on,
                 cx,
                 move |this, cx| {
@@ -387,10 +387,10 @@ impl Studio {
             ("desk-hud-compact", "Compact", cfg.compact, 0usize),
             ("desk-hud-avoid", "Avoid widgets", cfg.avoid_widgets, 1usize),
         ] {
-            kids.push(Self::desk_button(
+            kids.push(self.switch_button(
                 &p,
                 id_name,
-                format!("{}: {}", label, if on { "On" } else { "Off" }),
+                &label,
                 on,
                 cx,
                 move |this, cx| {
@@ -425,10 +425,10 @@ impl Studio {
         let mut kids: Vec<AnyElement> = Vec::new();
         kids.push(Self::desk_heading(&p, "Start Menu"));
         kids.push(
-            Self::desk_button(
+            self.switch_button(
                 &p,
                 "desk-sm-enable",
-                if cfg.enabled { "Start styling: On".into() } else { "Start styling: Off".into() },
+                "Start styling",
                 cfg.enabled,
                 cx,
                 |this, cx| {
@@ -524,10 +524,10 @@ impl Studio {
             ("desk-sm-footer", "Hide footer", cfg.hide_footer, 3usize),
             ("desk-sm-xaml", "Windows 11 XAML tap", cfg.win11_xaml_tap, 4usize),
         ] {
-            kids.push(Self::desk_button(
+            kids.push(self.switch_button(
                 &p,
                 id_name,
-                format!("{}: {}", label, if on { "On" } else { "Off" }),
+                &label,
                 on,
                 cx,
                 move |this, cx| {
@@ -569,10 +569,10 @@ impl Studio {
         let mut kids: Vec<AnyElement> = Vec::new();
         kids.push(Self::desk_heading(&p, "Radial wheel"));
         kids.push(
-            Self::desk_button(
+            self.switch_button(
                 &p,
                 "desk-rad-enable",
-                if cfg.enabled { "Radial wheel: On".into() } else { "Radial wheel: Off".into() },
+                "Radial wheel",
                 cfg.enabled,
                 cx,
                 |this, cx| {
@@ -673,10 +673,10 @@ impl Studio {
             ("desk-rad-overlap", "Hide on overlap", cfg.hide_on_overlap, 2usize),
             ("desk-rad-fs", "Hide in fullscreen", cfg.hide_in_fullscreen, 3usize),
         ] {
-            kids.push(Self::desk_button(
+            kids.push(self.switch_button(
                 &p,
                 id_name,
-                format!("{}: {}", label, if on { "On" } else { "Off" }),
+                &label,
                 on,
                 cx,
                 move |this, cx| {

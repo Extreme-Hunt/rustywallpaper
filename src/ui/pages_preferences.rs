@@ -233,13 +233,13 @@ impl Studio {
             .into_any_element();
 
         let pf_on = self.settings.pause_fullscreen;
-        let fullscreen_row = h_flex()
+        let fullscreen_row = v_flex()
             .w_full()
             .gap_1()
-            .child(Self::pref_button(
+            .child(self.switch_button(
                 &p,
                 "pref-pause-fullscreen",
-                if pf_on { "On".into() } else { "Off".into() },
+                "Pause on fullscreen",
                 pf_on,
                 cx,
                 |this, cx| {
@@ -301,10 +301,10 @@ impl Studio {
         );
 
         let mut audio_rows: Vec<AnyElement> = Vec::new();
-        audio_rows.push(Self::pref_button(
+        audio_rows.push(self.switch_button(
             &p,
             "pref-audio-muted",
-            if self.settings.audio_muted { "Muted: On".into() } else { "Muted: Off".into() },
+            "Mute wallpaper audio",
             self.settings.audio_muted,
             cx,
             |this, cx| {
@@ -332,10 +332,10 @@ impl Studio {
             ("pref-audio-fullscreen", "Mute on fullscreen", self.settings.audio_mute_fullscreen),
         ] {
             let label = label.to_string();
-            audio_rows.push(Self::pref_button(
+            audio_rows.push(self.switch_button(
                 &p,
                 id,
-                format!("{}: {}", label, if on { "On" } else { "Off" }),
+                &label,
                 on,
                 cx,
                 move |this, cx| {
@@ -408,10 +408,10 @@ impl Studio {
             ("pref-vis-hud", "Taskbar HUD stats", self.settings.show_hud),
         ] {
             let label = label.to_string();
-            vis_rows.push(Self::pref_button(
+            vis_rows.push(self.switch_button(
                 &p,
                 id,
-                format!("{}: {}", label, if on { "On" } else { "Off" }),
+                &label,
                 on,
                 cx,
                 move |this, cx| {
@@ -833,10 +833,10 @@ impl Studio {
                                 h_flex()
                                     .w_full()
                                     .gap_1()
-                                    .child(Self::pref_button(
+                                    .child(self.switch_button(
                                         &p,
                                         "pref-startup",
-                                        format!("Start with Windows: {}", if startup_on { "On" } else { "Off" }),
+                                        "Start with Windows",
                                         startup_on,
                                         cx,
                                         |this, cx| {
@@ -923,10 +923,10 @@ impl Studio {
                             ))
                             .children(app_rows)
                             .child(heading("Hotkeys"))
-                            .child(Self::pref_button(
+                            .child(self.switch_button(
                                 &p,
                                 "pref-hotkeys",
-                                if self.settings.hotkeys { "Hotkeys: On".into() } else { "Hotkeys: Off".into() },
+                                "Hotkeys",
                                 self.settings.hotkeys,
                                 cx,
                                 |this, cx| {

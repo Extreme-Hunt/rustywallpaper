@@ -1635,6 +1635,9 @@ impl Studio {
             return;
         }
         self.glass_shown = shown;
+        // The controls follow the glass: over HyperGlass they are drawn the
+        // liquid way (rustyfiles' `glass::liquid(hwnd)`), over Mica classic.
+        self.p.liquid = shown;
         if shown {
             let (w, c) = glass_washes(self.p.dark, self.look.surface);
             self.p.window_bg.a = w;
@@ -1703,6 +1706,8 @@ impl Studio {
             Palette::light_accent(base)
         };
         self.look.palette = self.p;
+        // (a rebuilt palette is classic again; restore the liquid state)
+        self.p.liquid = self.glass_shown;
         if self.glass_shown {
             let (w, c) = glass_washes(dark, self.look.surface);
             self.p.window_bg.a = w;
@@ -3711,6 +3716,24 @@ fn sync_kit_theme(cx: &mut App, p: &Palette) {
     t.colors.list_active_border = p.selection_border;
     t.colors.button_primary = p.accent;
     t.colors.button_primary_foreground = p.accent_text;
+    // Kit sliders/switches wear the user's accent, not the kit's green:
+    // slider.rs reads `tokens.slider_bar`/`slider_thumb`, switch.rs reads
+    // `tokens.primary` (checked bg) and `tokens.switch`/`switch_thumb`.
+    t.colors.slider_bar = p.accent;
+    t.colors.slider_thumb = if p.dark {
+        gpui_kit::hsla(0., 0., 1., 1.)
+    } else {
+        gpui_kit::hsla(0., 0., 1., 1.)
+    };
+    t.colors.switch = if p.dark {
+        gpui_kit::hsla(0., 0., 1., 0.16)
+    } else {
+        gpui_kit::hsla(0., 0., 0., 0.16)
+    };
+    t.colors.switch_thumb = gpui_kit::hsla(0., 0., 1., 1.);
+    t.colors.primary = p.accent;
+    t.colors.primary_foreground = p.accent_text;
+    t.colors.ring = p.accent;
     // Kit buttons read the legacy `tokens` snapshot, not `colors` (button.rs
     // `tokens.button_primary`): rebuild tokens from colors so primary buttons wear
     // the palette accent instead of the kit default. `background` is in colors too,

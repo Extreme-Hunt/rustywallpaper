@@ -34,6 +34,9 @@ pub struct Palette {
     pub selection: Hsla,
     pub selection_border: Hsla,
     pub danger: Hsla,
+    /// The controls of this window are drawn the liquid way (the window shows
+    /// glass): set by `set_glass_shown`; classic palettes are false.
+    pub liquid: bool,
 }
 
 /// One accent shade mixed toward white (t>0) or black (t<0), as RGB 0xRRGGBB
@@ -117,6 +120,7 @@ impl Palette {
             selection: hexa(0x000000, 0.06),
             selection_border: hexa(accent, 0.55),
             danger: hex(0xC42B1C),
+            liquid: false,
         }
     }
 
@@ -157,6 +161,7 @@ impl Palette {
             selection: hexa(0xFFFFFF, 0.085),
             selection_border: hexa(accent, 0.55),
             danger: hex(0xFF99A4),
+            liquid: false,
         }
     }
 
