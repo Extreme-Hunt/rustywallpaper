@@ -131,35 +131,21 @@ impl Studio {
             ("pl-toggle-loop", "Loop", self.playlist_looped),
         ] {
             let is_shuffle = id_name == "pl-toggle-shuffle";
-            let check_color = if on { p.accent_text } else { faint };
-            toggles.push(
-                div()
-                    .id(id_name)
-                    .flex_1()
-                    .h(px(28.))
-                    .px_3()
-                    .gap_2()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(if on { accent } else { hover })
-                    .text_sm()
-                    .text_color(if on { p.accent_text } else { fg })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(label)
-                    .child(glyph('\u{E73E}', 11., check_color))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if is_shuffle {
-                            this.playlist_shuffle = !this.playlist_shuffle;
-                        } else {
-                            this.playlist_looped = !this.playlist_looped;
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
+            toggles.push(self.switch_button(
+                &p,
+                id_name,
+                label,
+                on,
+                cx,
+                move |this, cx| {
+                    if is_shuffle {
+                        this.playlist_shuffle = !this.playlist_shuffle;
+                    } else {
+                        this.playlist_looped = !this.playlist_looped;
+                    }
+                    cx.notify();
+                },
+            ));
         }
 
         let addable = self.selected.and_then(|i| self.videos.get(i).cloned());
@@ -331,7 +317,7 @@ impl Studio {
             .child(Self::pl_caption(&p, "PLAYLIST SELECTION"))
             .child(picker)
             .child(interval)
-            .child(h_flex().w_full().gap_1().children(toggles))
+            .child(v_flex().w_full().gap_1().children(toggles))
             .child(add_btn)
             .child(Self::pl_caption(&p, "ITEMS"))
             .child(

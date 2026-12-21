@@ -180,6 +180,26 @@ fn settings_card(p: &Palette, title: &str, desc: &str, control: AnyElement) -> A
         .border_1()
         .border_color(p.border)
         .hover(|s| s.bg(p.tile_hover))
+        .when(p.liquid, |d| {
+            // Glass chrome: depth shadow + a specular wash falling from the
+            // top edge (Whatnot/RF glass look: light catches the upper
+            // surface). Over Mica the flat card is right.
+            d.shadow_lg()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(28.))
+                        .rounded_t(px(8.))
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(Hsla { a: 0.07, ..p.text }, 0.),
+                            linear_color_stop(Hsla { a: 0.0, ..p.text }, 1.),
+                        )),
+                )
+        })
         .child(
             // edge light: rustyfiles cards catch light on their top edge;
             // a 1 px inset strip at low alpha reads as that bevel without
