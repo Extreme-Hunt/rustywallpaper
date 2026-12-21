@@ -4983,6 +4983,14 @@ impl MediaOwner {
         let mut surfaces = 0usize;
         let mut high = 0usize;
         let mut live_domains = 0usize;
+        // The REAL surface budget + consumer count, summed over live
+        // fanouts. These used to be hardcoded (3 / 2) — which is why
+        // every tier bench reported "surface_budget 3" no matter what
+        // waiting-frames was set to. The setting itself was wired
+        // correctly all along (set_surface_budget at fanout build and
+        // in service_adaptive).
+        let mut budget_total = 0usize;
+        let mut consumer_total = 0usize;
         for domain in &mut self.domains {
             if domain.closed {
                 reads += domain.closed_reads;
@@ -5000,6 +5008,10 @@ impl MediaOwner {
                 decoded += fanout.decoded();
                 surfaces += fanout.surfaces();
                 high = high.max(fanout.high_water());
+                if !domain.retiring {
+                    budget_total += fanout.surface_budget();
+                    consumer_total += fanout.consumer_count();
+                }
                 if !domain.retiring {
                     live_domains += 1;
                 }
@@ -5037,8 +5049,8 @@ impl MediaOwner {
             .set("producer_decoded", decoded as f64)
             .set("retained_distinct_frames", surfaces as f64)
             .set("retained_frame_high_water", high as f64)
-            .set("surface_budget", 3)
-            .set("consumer_budget", 2)
+            .set("surface_budget", budget_total as f64)
+            .set("consumer_budget", consumer_total as f64)
             .set("qos", self.qos.json());
         if let Some(domain) = self.domains.first() {
             info.set("format", domain.producer.format.json.clone());

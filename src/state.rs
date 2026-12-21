@@ -545,6 +545,11 @@ pub struct Settings {
     /// Playback quality: return memory when paused/stopped
     #[serde(default = "yes")]
     pub trim_on_pause: bool,
+    /// Playback quality: only the primary display builds a presenter
+    /// (others untouched). Empty/false = every display. Sent as
+    /// behavior.only_output = "primary".
+    #[serde(default)]
+    pub single_output: bool,
     /// Behavior: global hotkeys master switch (the four bindings below)
     #[serde(default)]
     pub hotkeys: bool,
@@ -737,6 +742,7 @@ impl Default for Settings {
             buffered_frames: 4,
             preload_neighbors: true,
             trim_on_pause: true,
+            single_output: false,
             hotkeys: false,
             hotkey_selector: String::new(),
             hotkey_pause: String::new(),
@@ -891,6 +897,9 @@ pub fn engine_settings(s: &Settings) -> serde_json::Value {
     }
     if !s.trim_on_pause {
         obj.insert("trim_on_pause".into(), serde_json::json!(false));
+    }
+    if s.single_output {
+        obj.insert("only_output".into(), serde_json::json!("primary"));
     }
     if s.auto_switch_mode != "off"
         || !s.day_path.is_empty()

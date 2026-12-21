@@ -334,6 +334,20 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
+    /// Single-output mode filter: when `only_output` is set, true only
+    /// for the one named output ("primary", a monitor device path, or a
+    /// stable identity). Everything else skips target/presenter build
+    /// entirely — no host window, no swapchain, no surface copies.
+    pub(crate) fn only_output_match(config_only: &str, mapping: &OutputMapping) -> bool {
+        if config_only.is_empty() {
+            return true;
+        }
+        if config_only == PRIMARY_TARGET {
+            return mapping.primary;
+        }
+        mapping.monitor == config_only || mapping.stable_identity == config_only
+    }
+
     pub fn create() -> Result<Box<Self>> {
         let directory = paths::data_directory()?;
         let (logical_cpus_raw, total_ram_mb) = litewall_win::session::system_cpu_and_ram();
@@ -2665,12 +2679,27 @@ impl Controller {
         }
         let resolved = resolve_outputs(&self.config, &self.topology.outputs);
         self.unresolved_outputs = resolved.unresolved.clone();
+        // Single-output mode: outputs outside `only_output` never even
+        // become targets — no host, no presenter, no swapchain. (The
+        // decoder was already shared; this saves the other outputs'
+        // surfaces. Unmatched name = fall back to all outputs rather
+        // than a black desktop, and say so in failures.)
+        let only_filter = self.config.settings.behavior.only_output.clone();
+        let mut only_matched = only_filter.is_empty()
+            || self
+                .topology
+                .outputs
+                .iter()
+                .any(|m| Self::only_output_match(&only_filter, m));
         let global = self.global_mask();
         // Dead-engine fallback, installed once per domain start (see below).
         let mut fallback_installed = false;
         let mut dynamic = 0usize;
         let mut failures = Vec::new();
         for mapping in self.topology.outputs.clone().into_iter().take(8) {
+            if only_matched && !Self::only_output_match(&only_filter, &mapping) {
+                continue;
+            }
             let assignment = if self.config.monitor_mode == "per-monitor" {
                 resolved.concrete.assignment(&mapping.monitor)
             } else {
@@ -2780,11 +2809,16 @@ impl Controller {
             self.targets.push(target);
         }
         if dynamic == 0 {
-            let reason = if failures.is_empty() {
+            let mut reason = if failures.is_empty() {
                 "targeted poster/host attachment".to_string()
             } else {
                 format!("targeted poster/host attachment: {}", failures.join("; "))
             };
+            if !only_matched {
+                reason.push_str(&format!(
+                    "; only-output '{only_filter}' matched no display — showing on all outputs (fix or clear the setting)"
+                ));
+            }
             self.fallback_internal(&reason);
             self.attach_tray();
             self.sync_hotkeys();
@@ -3717,6 +3751,7 @@ impl Controller {
             "settings" => {
                 let outputs = self.ensure_topology_outputs();
                 self.heal_current_config(&outputs);
+                let prev_only_output = self.config.settings.behavior.only_output.clone();
                 let prev_auto = {
                     let sig = auto_switch_signature(&self.config.settings.behavior);
                     (
@@ -3778,8 +3813,19 @@ impl Controller {
                         );
                     }
                 }
+                let only_changed =
+                    prev_only_output != self.config.settings.behavior.only_output;
                 self.persist_config();
                 self.sync_hotkeys();
+                if only_changed && self.media.is_some() {
+                    // only_output is a domain-build filter: rebuild
+                    // so the presenter set actually changes. The
+                    // settings verb otherwise never rebuilds.
+                    if let Err(e) = self.start_domain() {
+                        return Err(e);
+                    }
+                    return Ok(self.snapshot(false));
+                }
                 if self.config.settings.behavior.auto_switch_mode == "off" {
                     self.auto_switch_slot.clear();
                     self.last_auto_switch_applied_slot.clear();
@@ -4209,7 +4255,13 @@ impl Controller {
         }
         let can_hot_swap = self.media.is_some()
             && candidate.monitor_mode == previous_config.monitor_mode
-            && candidate.output == previous_config.output;
+            && candidate.output == previous_config.output
+            // only_output decides which outputs get a presenter at
+            // domain build; a hot swap keeps the existing targets,
+            // so a change here must rebuild or the other outputs
+            // stay (measured: cold only=primary still showed 3).
+            && candidate.settings.behavior.only_output
+                == previous_config.settings.behavior.only_output;
         if std::env::var_os("RW_DEBUG").is_some() {
             eprintln!(
                 "selection: can_hot_swap={can_hot_swap} media={} mode_eq={} output_eq={} mode={} -> {}",

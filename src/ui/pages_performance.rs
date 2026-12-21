@@ -485,6 +485,21 @@ impl Studio {
                     this.send_engine_settings(cx);
                     cx.notify();
                 }),
+            ))
+            .child(Self::card(
+                &p,
+                Some('\u{E770}'),
+                "Only the main display animates",
+                "Other displays get no video surface at all -- saves their memory. The decoder was shared either way; this skips their copies.",
+                self.switch_control(&p, "perf-single-output", self.settings.single_output, cx, |this, cx| {
+                    this.settings.single_output = !this.settings.single_output;
+                    crate::state::save_settings(&this.settings);
+                    this.send_engine_settings(cx);
+                    // The filter applies at domain build, so replay
+                    // the selection to make it take effect now.
+                    this.replay_selected(cx);
+                    cx.notify();
+                }),
             ));
 
         // ---- When to stop working (heat & battery) ----------------

@@ -56,6 +56,10 @@ pub struct BehaviorSettings {
     /// Decoded frames kept ready per output (the surface budget).
     /// 1 = lowest RAM, may stutter on hiccups; 2 = balanced; 4 = smooth.
     pub buffered_frames: u32,
+    /// Single-output RAM mode: only the named output (a monitor device
+    /// path, a stable identity, or "primary") builds a presenter; the
+    /// others stay untouched. Empty = every output (normal).
+    pub only_output: String,
 }
 
 impl Default for BehaviorSettings {
@@ -90,6 +94,7 @@ impl Default for BehaviorSettings {
             preload_neighbors: true,
             trim_on_pause: true,
             buffered_frames: 4,
+            only_output: String::new(),
         }
     }
 }
@@ -236,6 +241,7 @@ pub fn sync_global_behavior(dst: &mut BehaviorSettings, src: &BehaviorSettings) 
     dst.preload_neighbors = src.preload_neighbors;
     dst.trim_on_pause = src.trim_on_pause;
     dst.buffered_frames = src.buffered_frames;
+    dst.only_output = src.only_output.clone();
 }
 
 pub fn auto_switch_signature(
@@ -466,6 +472,9 @@ impl PlaybackSettings {
         if self.behavior.buffered_frames != 4 {
             behavior.set("buffered_frames", f64::from(self.behavior.buffered_frames));
         }
+        if !self.behavior.only_output.is_empty() {
+            behavior.set("only_output", self.behavior.only_output.clone());
+        }
         if !self.behavior.hotkey_pause.is_empty() {
             behavior.set("hotkey_pause", self.behavior.hotkey_pause.clone());
         }
@@ -594,6 +603,7 @@ impl PlaybackSettings {
                     "preload_neighbors",
                     "trim_on_pause",
                     "buffered_frames",
+                    "only_output",
                 ],
             )?;
             settings.behavior.fullscreen = field(behavior, "fullscreen", "pause")?;
@@ -706,6 +716,7 @@ impl PlaybackSettings {
                 }
                 settings.behavior.buffered_frames = v as u32;
             }
+            settings.behavior.only_output = field(behavior, "only_output", "")?;
             if !matches!(
                 settings.behavior.fullscreen.as_str(),
                 "pause" | "keep" | "release"

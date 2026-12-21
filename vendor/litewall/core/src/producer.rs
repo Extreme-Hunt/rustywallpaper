@@ -1,5 +1,5 @@
-//! One bounded shared decode producer with at most two consumers. Fan-out
-//! copies frame references, never surfaces, pixels, reader requests or clocks.
+//! One bounded shared decode producer. Fan-out copies frame
+//! references, never surfaces, pixels, reader requests or clocks.
 
 use crate::coverage::Rect;
 use crate::presenters::{OutputIdentity, PresenterIdentity};
@@ -594,5 +594,12 @@ impl<P> ProducerFanout<P> {
 
     pub fn consumer_output_ids(&self) -> impl Iterator<Item = OutputIdentity> + '_ {
         self.consumers.iter().map(|consumer| consumer.key.output)
+    }
+
+    /// Live consumer slots (presenters this fanout actually feeds,
+    /// reveal entries included). Status reports this — the old
+    /// hardcoded "2" predated multi-output and lied on 3 monitors.
+    pub fn consumer_count(&self) -> usize {
+        self.consumers.len()
     }
 }
