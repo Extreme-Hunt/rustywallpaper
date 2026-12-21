@@ -1082,6 +1082,34 @@ pub fn world_city_utc_offset_min(name: &str) -> Option<i32> {
     })
 }
 
+/// Every city the world clock understands (label form), for the
+/// editor's city pickers. Kept in sync with `world_city_utc_offset_min`
+/// by construction here — the editor validates against this list, so a
+/// typo can never again silently render as London.
+pub const WORLD_CITY_NAMES: &[&str] = &[
+    "UTC", "London", "Dublin", "Lisbon", "Reykjavik", "Casablanca",
+    "Paris", "Berlin", "Rome", "Madrid", "Amsterdam", "Zurich", "Vienna",
+    "Prague", "Warsaw", "Stockholm", "Oslo", "Lagos",
+    "Cairo", "Athens", "Istanbul", "Bucharest", "Helsinki", "Kyiv",
+    "Jerusalem", "Johannesburg", "Beirut",
+    "Moscow", "Riyadh", "Doha", "Baghdad", "Nairobi", "Kuwait", "Ankara",
+    "Tehran", "Dubai", "Abu Dhabi", "Baku", "Tbilisi", "Yerevan", "Muscat",
+    "Kabul", "Karachi", "Lahore", "Islamabad", "Tashkent", "Dushanbe", "Ashgabat",
+    "Delhi", "New Delhi", "Mumbai", "Bengaluru", "Kolkata", "Chennai", "Colombo",
+    "Kathmandu", "Dhaka", "Almaty", "Bishkek", "Yangon",
+    "Bangkok", "Jakarta", "Hanoi", "Ho Chi Minh", "Phnom Penh",
+    "Singapore", "Hong Kong", "Beijing", "Shanghai", "Taipei", "Kuala Lumpur",
+    "Manila", "Perth", "Tokyo", "Osaka", "Seoul", "Pyongyang",
+    "Adelaide", "Sydney", "Melbourne", "Brisbane", "Auckland",
+    "Honolulu", "Anchorage",
+    "Los Angeles", "San Francisco", "Seattle", "Vancouver", "Las Vegas", "Phoenix",
+    "Denver", "Salt Lake City", "Calgary",
+    "Chicago", "Dallas", "Houston", "Mexico City", "Winnipeg",
+    "New York", "Toronto", "Miami", "Boston", "Atlanta", "Washington",
+    "Montreal", "Lima", "Bogota",
+    "Halifax", "Caracas", "Santiago", "Sao Paulo", "Rio de Janeiro", "Buenos Aires",
+];
+
 /// Parses up to 3 world cities from `World Clock` param. Returns `(Label, utc_offset_min)`.
 pub fn parse_world_cities(param: &str) -> Vec<(String, i32)> {
     let mut out = Vec::new();

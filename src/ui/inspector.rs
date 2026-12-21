@@ -254,7 +254,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
                         .text_color(p.text_secondary)
                         .child(format!("{:.2}×", self.settings.speed)),
                 )
-                .child(self.slider_for(0, self.speed_slider.clone(), &p, cx))
+                .child(div().flex_1().min_w_0().child(self.slider_for(0, self.speed_slider.clone(), &p, cx)))
                 .child(
                     div()
                         .id("speed-reset")

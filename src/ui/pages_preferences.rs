@@ -68,6 +68,131 @@ impl Studio {
     /// weight. `pick` has no `cx` (see `native-app-iteration`): it
     /// mutates + the caller saves/notifies in the same closure via
     /// the built-in save + notify below.
+    /// One day/night slot row: label left, a library-video picker on the
+    /// right. The picker is a button showing the current pick (or
+    /// "Follow shared wallpaper" when empty); clicking it opens a menu
+    /// anchored under the button listing every library video + the
+    /// follow-shared entry. Picking writes the slot path + poster and
+    /// flags the engine settings for the next send (slot logic is
+    /// engine-side). This replaces the raw "type a path, press Enter"
+    /// fields Noah flagged as brain-dead.
+    pub(crate) fn daynight_slot_row(
+        p: &Palette,
+        label: &str,
+        cur: &str,
+        is_day: bool,
+        cx: &mut Context<Self>,
+        this_ref: &Self,
+    ) -> AnyElement {
+        let cur_label = if cur.is_empty() {
+            "Follow shared wallpaper".to_string()
+        } else {
+            this_ref
+                .videos
+                .iter()
+                .find(|v| v.to_string_lossy() == cur)
+                .map(|v| v.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                .unwrap_or_else(|| cur.to_string())
+        };
+        let open = this_ref.slot_menu == Some(is_day);
+        let btn_id = if is_day { "pref-day-path-btn" } else { "pref-night-path-btn" };
+        let mut col = v_flex().w_full().gap_1();
+        let btn = div()
+            .id(btn_id)
+            .h(px(28.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(6.))
+            .bg(p.hover)
+            .border_1()
+            .border_color(p.border)
+            .cursor_pointer()
+            .hover(|s| s.bg(p.pressed))
+            .child(
+                div()
+                    .w(px(170.))
+                    .flex_none()
+                    .text_xs()
+                    .text_color(p.text_secondary)
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(if cur.is_empty() { p.text_secondary } else { p.text })
+                    .child(cur_label),
+            )
+            .child(glyph('\u{E70D}', 10., p.text_secondary))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.slot_menu = if this.slot_menu == Some(is_day) { None } else { Some(is_day) };
+                cx.notify();
+            }));
+        col = col.child(btn);
+        if open {
+            let mut menu = v_flex()
+                .w_full()
+                .gap_0p5()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.card_bg)
+                .p(px(4.));
+            let mut items: Vec<AnyElement> = Vec::new();
+            let mut add_item = |val: String, text: String, sel: bool, is_day_it: bool| {
+                items.push(
+                    div()
+                        .id(format!("pref-slot-{}-{}", if is_day_it { "day" } else { "night" }, text.replace(' ', "_").replace('/', "_")))
+                        .h(px(26.))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_sm()
+                        .when(sel, |d| d.bg(p.selection).text_color(p.text))
+                        .when(!sel, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
+                        .child(text)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if is_day_it {
+                                this.settings.day_path = val.clone();
+                                this.settings.day_poster = if val.is_empty() { String::new() } else { crate::state::poster_path_for(std::path::Path::new(&val)) };
+                            } else {
+                                this.settings.night_path = val.clone();
+                                this.settings.night_poster = if val.is_empty() { String::new() } else { crate::state::poster_path_for(std::path::Path::new(&val)) };
+                            }
+                            crate::state::save_settings(&this.settings);
+                            this.send_engine_settings_pending = true;
+                            this.slot_menu = None;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            };
+            add_item(
+                String::new(),
+                "Follow shared wallpaper".to_string(),
+                cur.is_empty(),
+                is_day,
+            );
+            for v in &this_ref.videos {
+                let val = v.to_string_lossy().into_owned();
+                let text = v
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| val.clone());
+                add_item(val.clone(), text, val == cur, is_day);
+            }
+            menu = menu.children(items);
+            col = col.child(menu);
+        }
+        col.into_any_element()
+    }
+
     pub(crate) fn pref_segment(
         p: &Palette,
         id_prefix: &str,
@@ -609,6 +734,7 @@ impl Studio {
                 )))
                 .into_any_element()
         };
+        // (slot picker helpers are associated fns below; rows built inline)
         // Day/night is ONE rule card (mode + both paths + hours):
         // three loose cards made it look like three unrelated
         // settings and the picks read as inert text fields.
@@ -616,7 +742,7 @@ impl Studio {
             &p,
             IC[15],
             "Day / night auto-switch",
-            "Swap the wallpaper at your day and night hours, or follow the Windows theme. Empty path follows the shared wallpaper; Enter saves.",
+            "Swap the wallpaper at your day and night hours, or follow the Windows theme. Pick a library video per slot, or leave it following the shared wallpaper.",
             vec![
                 h_flex()
                     .w_full()
@@ -652,8 +778,8 @@ impl Studio {
                             .into_any_element(),
                     )
                     .into_any_element(),
-                hk_field_row("Day wallpaper", "pref-day-path", self.day_path_state.clone()),
-                hk_field_row("Night wallpaper", "pref-night-path", self.night_path_state.clone()),
+                Self::daynight_slot_row(&p, "Day wallpaper", &self.settings.day_path, true, cx, self),
+                Self::daynight_slot_row(&p, "Night wallpaper", &self.settings.night_path, false, cx, self),
                 h_flex()
                     .w_full()
                     .gap_2()

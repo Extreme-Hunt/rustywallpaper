@@ -584,24 +584,29 @@ pub(crate) fn liquid_slider(
     let (b_down, b_drag, b_probe) = (bounds.clone(), bounds.clone(), bounds.clone());
     let (state_down, state_drag, state_key) = (state.clone(), state.clone(), state.clone());
     let focus_down = focus.clone();
-    let (track, lane) = slider_parts(
-        id,
-        group.clone(),
-        p,
-        {
-            let w = slider_widths().get(&id).copied().unwrap_or(200.0);
-            (w - 2.0 * SL_BORDER).max(0.0)
-        },
-        frac,
-        dragging,
-    );
+    // Draw from this frame's measured bounds, never last frame's cache:
+    // when a slider first mounts (or the pane widens), the cached width is
+    // the 200px fallback, so the track/thumb draw at 200px inside a wider
+    // box and the thumb sits stranded mid-track (the "overflow" look).
+    // Bounds are seeded by the probe canvas in prepaint, so a first mount
+    // still falls back to 200px for exactly one frame, then snaps true.
+    let frame_w = f32::from(bounds.get().size.width);
+    let draw_w = if frame_w > 0.0 {
+        (frame_w - 2.0 * SL_BORDER).max(0.0)
+    } else {
+        slider_widths().get(&id).copied().unwrap_or(200.0) - 2.0 * SL_BORDER
+    };
+    let (track, lane) = slider_parts(id, group.clone(), p, draw_w.max(0.0), frac, dragging);
     let root = div()
         .id(("hg-slider", id))
         .group(group)
         .relative()
+        .flex_1()
+        .min_w_0()
+        .max_w_full()
         .w_full()
         .h(px(SL_BOX_H))
-        .flex_shrink_0()
+        .flex_shrink_1()
         .cursor_pointer()
         .rounded(px(12.))
         .border_1()

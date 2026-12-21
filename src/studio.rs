@@ -185,6 +185,9 @@ pub(crate) struct Studio {
     /// Tile context menu (right-click): the library index it targets +
     /// the window point it opened at. `None` = closed.
     pub(crate) ctx_menu: Option<(usize, Point<Pixels>)>,
+    /// Day/night slot picker menu (Preferences): which slot is open
+    /// (Some(true)=day / Some(false)=night). `None` = closed.
+    pub(crate) slot_menu: Option<bool>,
     /// Header transport overflow menu (`…` on the right of the tabs row).
     pub(crate) hdr_menu: bool,
     /// Two-click arm for the context menu's Remove row (same idx).
@@ -237,6 +240,9 @@ pub(crate) struct Studio {
     /// preview (the old pane had none, so a native-size image pushed
     /// Delete off the bottom of the window).
     pub(crate) widget_preview_scroll: ScrollHandle,
+    /// Widget editor (right pane) scroll — its OWN handle (sharing the
+    /// preview pane's froze both panes; they fought over one offset).
+    pub(crate) widget_editor_scroll: ScrollHandle,
     /// Desktop/Widgets page scroll panes (same contract).
     pub(crate) desktop_scroll: ScrollHandle,
     pub(crate) widgets_scroll: ScrollHandle,
@@ -334,6 +340,11 @@ pub(crate) struct Studio {
     /// second confirms) — same two-click pattern as the library context
     /// menu's Remove, so a stray click never wipes a widget.
     pub(crate) widget_delete_armed: Option<String>,
+    /// World-clock city menu open slot (editor), None = closed.
+    pub(crate) widget_wx_menu: Option<usize>,
+    /// Segment picks in the widget editor set this (their pick closure
+    /// has no `cx`); the status poll flushes it with a live `cx`.
+    pub(crate) widget_send_pending: bool,
     /// Apply shimmer/pending feedback: the id of the command in flight.
     pub(crate) busy: Option<&'static str>,
     /// Command palette (Ctrl+Shift+P / F1): overlay up + query + highlight.
@@ -808,12 +819,18 @@ impl Studio {
             &widget_param_state,
             window,
             |this, input, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
+                // Blur saves too: Enter-only saving read as "my edit did
+                // nothing" (click away, reopen, old value). Both paths
+                // write the same param; blur is idempotent.
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let typed = input.read(cx).value().trim().to_string();
                     let sel = this.widget_sel.clone();
                     if let (Some(uid), Some(cfg)) = (sel, this.widget_cfg_mut()) {
                         if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
-                            w.param = typed;
+                            if w.param != typed {
+                                w.param = typed;
+                                this.toast("Widget option saved", cx);
+                            }
                         }
                     }
                     this.send_widgets_config(cx);
@@ -1224,6 +1241,7 @@ impl Studio {
             filter_media_only: false,
             filter_custom_only: false,
             ctx_menu: None,
+            slot_menu: None,
             hdr_menu: false,
             ctx_armed: None,
             drag_hover: false,
@@ -1252,6 +1270,7 @@ impl Studio {
             performance_scroll: ScrollHandle::new(),
             engine_scroll: ScrollHandle::new(),
             widget_preview_scroll: ScrollHandle::new(),
+            widget_editor_scroll: ScrollHandle::new(),
             desktop_scroll: ScrollHandle::new(),
             widgets_scroll: ScrollHandle::new(),
             desktop_tab: 0,
@@ -1298,6 +1317,8 @@ impl Studio {
             page_anim_at: std::time::Instant::now() - Duration::from_secs(10),
             toasts: Vec::new(),
             widget_delete_armed: None,
+            widget_wx_menu: None,
+            widget_send_pending: false,
             busy: None,
             palette_open: false,
             palette_query: String::new(),
@@ -1637,6 +1658,10 @@ impl Studio {
     /// Poll hook: a playing-path change re-resolves the live layout;
     /// otherwise engine-side drags are adopted into the active layout.
     fn widget_on_poll(&mut self, cx: &mut Context<Self>) {
+        if self.widget_send_pending {
+            self.widget_send_pending = false;
+            self.send_widgets_config(cx);
+        }
         let path = self
             .playing
             .as_ref()

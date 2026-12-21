@@ -111,6 +111,20 @@ impl Studio {
         Self::pref_button(p, id, label, on, cx, pick)
     }
 
+    /// Display-short filename: keep head + tail so long wallpaper names
+    /// never overflow their card/button (tooltip carries the full name
+    /// where the button widget supports it; the card title truncates).
+    pub(crate) fn short_name(name: &str) -> String {
+        let n = name.chars().count();
+        if n <= 26 {
+            name.to_string()
+        } else {
+            let head: String = name.chars().take(15).collect();
+            let tail: String = name.chars().skip(n - 8).collect();
+            format!("{head}…{tail}")
+        }
+    }
+
     pub(crate) fn render_widgets(&mut self, sc: &layout::Scene, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let muted = p.text_secondary;
@@ -138,7 +152,7 @@ impl Studio {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| k.clone());
-                    format!("Layout: {name}")
+                    format!("Layout: {}", Self::short_name(&name))
                 }
             };
             let is_live = self.widget_edit == live;
@@ -189,9 +203,9 @@ impl Studio {
                             &p,
                             "wgt-layout-playing",
                             if has_specific {
-                                format!("{pname}")
+                                Self::short_name(&pname)
                             } else {
-                                format!("+ New for {pname}")
+                                format!("+ New for {}", Self::short_name(&pname))
                             },
                             on_specific,
                             cx,
@@ -223,7 +237,7 @@ impl Studio {
                                 },
                             ));
                         }
-                        h_flex().gap_1().children(layout_row).into_any_element()
+                        h_flex().w_full().flex_wrap().gap_1().children(layout_row).into_any_element()
                     },
                 ),
             );
@@ -1284,16 +1298,202 @@ impl Studio {
                 let param_entry = litewall_core::widgets::find_catalog(&w.kind);
                 let param_label = param_entry.map(|e| e.param_label).unwrap_or("Option");
                 let param_default = param_entry.map(|e| e.default_param).unwrap_or("");
-                rk.push(Self::card(
-                    &p,
-                    None,
-                    param_label,
-                    if param_default.is_empty() {
-                        "Enter to save.".to_string()
-                    } else {
-                        format!("Enter to save. Default: {param_default}")
-                    }.as_str(),
-                    div()
+                // Real controls per param kind — the old design was ONE
+                // free-text box whose meaning silently changed per widget
+                // (24h/12h? cities? cpu/gpu/ram?), Enter-to-save with no
+                // validation and no feedback. Known-choice params get
+                // segments; numbers get +/- steppers; free text stays a
+                // field but saves on blur too (InputEvent::Blur) with a
+                // toast. Unknown-city typos previously fell back to
+                // London silently; world_clock now validates (see below).
+                let param_control: AnyElement = match w.kind.as_str() {
+                    // time format toggle (all clocks)
+                    "mond_clock" | "valli_clock" | "glass_pill_clock" | "flip_clock"
+                    | "nothing_clock" => {
+                        let cur = if w.param.trim().eq_ignore_ascii_case("12h") { "12h" } else { "24h" };
+                        Self::pref_segment(
+                            &p,
+                            "wgt-fmt",
+                            &[("24h", "24-hour"), ("12h", "12-hour")],
+                            cur,
+                            cx,
+                            |this, v| {
+                                if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                    if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                                        inst.param = v.to_string();
+                                    }
+                                }
+                                this.widget_send_pending = true;
+                            },
+                        )
+                    }
+                    // twin dials metric
+                    "nothing_twin_dials" => {
+                        let cur = w.param.trim().to_ascii_lowercase();
+                        let cur = if ["cpu", "gpu", "ram"].contains(&cur.as_str()) { cur.as_str() } else { "cpu" };
+                        Self::pref_segment(
+                            &p,
+                            "wgt-metric",
+                            &[("cpu", "CPU"), ("gpu", "GPU"), ("ram", "RAM")],
+                            cur,
+                            cx,
+                            |this, v| {
+                                if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                    if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                                        inst.param = v.to_string();
+                                    }
+                                }
+                                this.widget_send_pending = true;
+                            },
+                        )
+                    }
+                    // sparkline metric
+                    "sparkline_graph" => {
+                        let cur = w.param.trim().to_ascii_lowercase();
+                        let cur = if ["cpu", "gpu", "ram", "net"].contains(&cur.as_str()) { cur.as_str() } else { "cpu" };
+                        Self::pref_segment(
+                            &p,
+                            "wgt-spark",
+                            &[("cpu", "CPU"), ("gpu", "GPU"), ("ram", "RAM"), ("net", "Net")],
+                            cur,
+                            cx,
+                            |this, v| {
+                                if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                    if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                                        inst.param = v.to_string();
+                                    }
+                                }
+                                this.widget_send_pending = true;
+                            },
+                        )
+                    }
+                    // calendar first-day
+                    "month_calendar" => {
+                        let cur = if w.param.trim().eq_ignore_ascii_case("sun") { "sun" } else { "mon" };
+                        Self::pref_segment(
+                            &p,
+                            "wgt-cal",
+                            &[("mon", "Monday"), ("sun", "Sunday")],
+                            cur,
+                            cx,
+                            |this, v| {
+                                if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                    if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                                        inst.param = v.to_string();
+                                    }
+                                }
+                                this.widget_send_pending = true;
+                            },
+                        )
+                    }
+                    // focus goal minutes stepper
+                    "nothing_uptime" => {
+                        let cur: i32 = w.param.trim().parse().unwrap_or(25);
+                        let minus = Self::pref_button(&p, "wgt-focus-minus", "−".into(), false, cx, |this, cx| {
+                            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                                    let v: i32 = inst.param.trim().parse().unwrap_or(25);
+                                    inst.param = (v - 5).clamp(5, 180).to_string();
+                                }
+                            }
+                            this.send_widgets_config(cx);
+                            cx.notify();
+                        });
+                        let plus = Self::pref_button(&p, "wgt-focus-plus", "+".into(), false, cx, |this, cx| {
+                            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                                    let v: i32 = inst.param.trim().parse().unwrap_or(25);
+                                    inst.param = (v + 5).clamp(5, 180).to_string();
+                                }
+                            }
+                            this.send_widgets_config(cx);
+                            cx.notify();
+                        });
+                        h_flex()
+                            .w_full()
+                            .gap_1()
+                            .items_center()
+                            .child(minus)
+                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(format!("{cur} minutes")))
+                            .child(plus)
+                            .into_any_element()
+                    }
+                    // world clock: city pickers (3 slots, known-city list)
+                    "world_clock" => {
+                        let cities = litewall_core::widgets::parse_world_cities(&w.param);
+                        let known: Vec<String> = litewall_core::widgets::WORLD_CITY_NAMES
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect();
+                        let mut rows: Vec<AnyElement> = Vec::new();
+                        for slot in 0..3usize {
+                            let cur = cities.get(slot).map(|(l, _)| l.clone()).unwrap_or_default();
+                            let slotv = cur.clone();
+                            let menu_open = self.widget_wx_menu == Some(slot);
+                            let btn = div()
+                                .id(format!("wgt-wx-btn-{slot}"))
+                                .h(px(28.))
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .rounded(px(6.))
+                                .bg(p.tile_bg)
+                                .border_1()
+                                .border_color(border)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.tile_hover))
+                                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(if cur.is_empty() { format!("City {}", slot + 1) } else { cur.clone() }))
+                                .child(glyph('\u{E70D}', 10., muted))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.widget_wx_menu = if this.widget_wx_menu == Some(slot) { None } else { Some(slot) };
+                                    cx.notify();
+                                }));
+                            let mut col = v_flex().gap_1().child(h_flex().gap_1().items_center().child(div().w(px(56.)).flex_none().text_xs().text_color(muted).child(format!("City {}", slot + 1))).child(btn));
+                            if menu_open {
+                                let mut items: Vec<AnyElement> = Vec::new();
+                                let mut add_city = |name: String| {
+                                    let sel = name.eq_ignore_ascii_case(&slotv);
+                                    items.push(
+                                        div()
+                                            .id(format!("wgt-wx-{slot}-{}", name.replace(' ', "_")))
+                                            .h(px(24.))
+                                            .px_2()
+                                            .flex()
+                                            .items_center()
+                                            .rounded(px(4.))
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .when(sel, |d| d.bg(p.selection).text_color(p.text))
+                                            .when(!sel, |d| d.text_color(muted).hover(|s| s.bg(p.hover)))
+                                            .child(name.clone())
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                                    if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                                                        let mut parts: Vec<String> = litewall_core::widgets::parse_world_cities(&inst.param).iter().map(|(l, _)| l.clone()).collect();
+                                                        while parts.len() <= slot { parts.push(String::new()); }
+                                                        parts[slot] = name.clone();
+                                                        let kept: Vec<String> = parts.into_iter().filter(|s| !s.is_empty()).collect();
+                                                        inst.param = kept.join(",");
+                                                    }
+                                                }
+                                                this.widget_wx_menu = None;
+                                                this.send_widgets_config(cx);
+                                                cx.notify();
+                                            }))
+                                            .into_any_element(),
+                                    );
+                                };
+                                add_city(String::new());
+                                for k in &known { add_city(k.clone()); }
+                                col = col.child(v_flex().gap_0p5().rounded(px(6.)).border_1().border_color(border).bg(p.card_bg).p(px(1.)).children(items));
+                            }
+                            rows.push(col.into_any_element());
+                        }
+                        v_flex().w_full().gap_2().children(rows).into_any_element()
+                    }
+                    // default_param empty (free labels etc.) and everything else: text field
+                    _ => div()
                         .w_full()
                         .h(px(28.))
                         .px_2()
@@ -1305,7 +1505,25 @@ impl Studio {
                         .items_center()
                         .child(Input::new(&self.widget_param_state).appearance(false).px_0())
                         .into_any_element(),
-                ));
+                };
+                let param_is_text = !matches!(
+                    w.kind.as_str(),
+                    "mond_clock" | "valli_clock" | "glass_pill_clock" | "flip_clock"
+                        | "nothing_clock" | "nothing_twin_dials" | "sparkline_graph"
+                        | "month_calendar" | "nothing_uptime" | "world_clock"
+                );
+                let param_desc: String = if param_is_text {
+                    if param_default.is_empty() {
+                        "Type, then Enter or click away to save.".to_string()
+                    } else {
+                        format!("Type, then Enter or click away to save. Default: {param_default}")
+                    }
+                } else if w.kind == "world_clock" {
+                    "Pick up to 3 cities. LOCAL always shows first.".to_string()
+                } else {
+                    "Applies immediately.".to_string()
+                };
+                rk.push(Self::card(&p, None, param_label, &param_desc, param_control));
 
                 rk.push(Self::card(
                     &p,
@@ -1451,14 +1669,14 @@ impl Studio {
                     .id("widget-editor-body")
                     .size_full()
                     .overflow_y_scroll()
-                    .track_scroll(&self.widget_preview_scroll)
+                    .track_scroll(&self.widget_editor_scroll)
                     .px_4()
                     .py_3()
                     .gap_2()
                     .children(rk),
             )
             .child(
-                Scrollbar::vertical(&self.widget_preview_scroll)
+                Scrollbar::vertical(&self.widget_editor_scroll)
                     .id("widget-editor-scrollbar")
                     .mode(ScrollbarMode::Scrolling),
             )

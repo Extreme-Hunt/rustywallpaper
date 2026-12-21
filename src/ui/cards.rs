@@ -87,6 +87,7 @@ impl Studio {
             div()
                 .text_sm()
                 .whitespace_normal()
+                .truncate()
                 .child(title.to_string()),
         );
         if !desc.is_empty() {
@@ -229,11 +230,14 @@ impl Studio {
             .px_3()
             .rounded(px(6.))
             .flex()
+            .flex_shrink_1()
+            .min_w_0()
+            .max_w_full()
             .items_center()
             .justify_center()
             .text_sm()
             .cursor_pointer()
-            .child(label)
+            .child(div().min_w_0().truncate().child(label))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)));
         btn = if p.liquid {
             btn.bg(crate::ui::liquid::dropdown_fill(p.dark, false))
