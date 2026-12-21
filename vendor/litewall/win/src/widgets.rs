@@ -55,7 +55,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible,
     LoadCursorW, PostMessageW, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, UpdateLayeredWindow, CS_DBLCLKS, GWLP_USERDATA, GWL_EXSTYLE,
-    GW_HWNDNEXT, GW_HWNDPREV, HWND_TOP, IDC_ARROW, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
+    GW_HWNDNEXT, GW_HWNDPREV, HWND_TOP, IDC_ARROW, IDC_SIZEALL, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED,
     WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED,
@@ -1927,7 +1927,9 @@ fn compute_widget_sig(
     data.light_theme.hash(&mut h);
     data.effective_locked.hash(&mut h);
     data.is_dragging.hash(&mut h);
-    if interactive {
+    // Hover grip must repaint for every kind, interactive or not —
+    // otherwise the drag handle below never appears on clocks.
+    if interactive || !data.effective_locked {
         data.is_hovered.hash(&mut h);
         if data.is_hovered {
             if let Some((hx, hy)) = data.hover_pt {
@@ -2331,7 +2333,15 @@ unsafe extern "system" fn widget_wndproc(
             }
         }
         WM_SETCURSOR => {
-            let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+            // Unlocked = draggable: show the move cursor so the affordance
+            // is visible before the press, not an arrow that says nothing.
+            // Locked interactive widgets keep the arrow (clickable, not movable).
+            let cursor_id = if !payload.locked.load(Ordering::Acquire) {
+                IDC_SIZEALL
+            } else {
+                IDC_ARROW
+            };
+            let cursor = LoadCursorW(None, cursor_id).unwrap_or_default();
             windows::Win32::UI::WindowsAndMessaging::SetCursor(Some(cursor));
             LRESULT(1)
         }

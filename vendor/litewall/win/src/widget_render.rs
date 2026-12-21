@@ -1314,13 +1314,23 @@ fn draw_surface(
         }
     }
 
-    // Subtle monochrome edit-mode handle while unlocked & hovered/dragging
-    if !data.effective_locked && (data.is_hovered || data.is_dragging) {
-        let a = if data.is_dragging { 0.72 } else { 0.38 };
+    // Drag affordance: unlocked widgets always show a faint grip pill at
+    // the top edge (discoverable without hovering), going solid on hover
+    // and while dragging. Locked widgets show nothing.
+    if !data.effective_locked {
+        let a = if data.is_dragging { 0.95 } else if data.is_hovered { 0.80 } else { 0.30 };
         c.stroke_rr(1.0, 1.0, w - 2.0, h - 2.0, rad, 0xFFFFFF, a, 1.2);
         let cx = w * 0.5;
-        for dx in [-5.0f32, 0.0, 5.0] {
-            c.fill_circle(cx + dx, 5.5, 1.1, 0xFFFFFF, 0.55);
+        // Pill backing so the grip reads on any wallpaper.
+        c.fill_rr(cx - 16.0, 3.0, 32.0, 10.0, 5.0, 0x000000, a * 0.45);
+        for dx in [-7.0f32, 0.0, 7.0] {
+            c.fill_circle(cx + dx, 8.0, 1.6, 0xFFFFFF, (a + 0.15).min(1.0));
+        }
+        if data.is_dragging {
+            let cy = 20.0;
+            for dx in [-7.0f32, 0.0, 7.0] {
+                c.fill_circle(cx + dx, cy, 1.6, 0xFFFFFF, 0.85);
+            }
         }
     }
 }
