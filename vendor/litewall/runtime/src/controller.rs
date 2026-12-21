@@ -2584,6 +2584,11 @@ impl Controller {
         restore_untargeted: bool,
     ) -> Result<()> {
         self.stop_domain();
+        // Evict the old domain's pages before the new one allocates:
+        // without this, peak commit grows ~11 MB per mode switch
+        // (measured) as fresh pools land beside not-yet-reclaimed
+        // ones. EmptyWorkingSet is cheap and only touches cold pages.
+        litewall_win::process::trim_working_set();
         if self.policy.has(policy::RESOURCE_PRESSURE) {
             self.enter_resource_fallback("system low-memory state; static poster required");
             self.attach_tray();
@@ -3776,11 +3781,14 @@ impl Controller {
                 self.preloader.clear();
                 self.policy.set(PAUSED, true);
                 self.publish_policy(true);
-                self.state = if self.media.is_some() {
-                    "quiescent-retained".to_string()
-                } else {
-                    self.state.clone()
-                };
+                // Release the media domain instead of retaining its
+                // decoder pools while paused: measured quiescent-
+                // retained held WS 136 MB / VRAM 530 MB doing
+                // nothing. Resume re-opens via start_domain (its
+                // media.is_none() path) — a few hundred ms of decode
+                // warm-up in exchange for actually being paused.
+                self.stop_domain();
+                self.state = "paused".into();
                 Ok(self.snapshot(false))
             }
             "resume" => {
