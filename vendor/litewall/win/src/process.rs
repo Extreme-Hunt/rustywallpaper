@@ -9,6 +9,7 @@ use windows::Win32::System::ProcessStatus::{
     EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     PROCESS_MEMORY_COUNTERS_EX2,
 };
+use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, HEAP_FLAGS};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessHandleCount, GetProcessIoCounters, GetProcessTimes, IO_COUNTERS,
 };
@@ -237,6 +238,15 @@ pub fn current_cpu_100ns() -> u64 {
 /// Hints Windows to trim clean pages when entering an idle/paused state.
 pub fn trim_working_set() {
     unsafe {
+        // EmptyWorkingSet only evicts resident pages; it cannot give
+        // commit back. HeapCompact walks the process heap and returns
+        // fully-free pages to the OS — that is what actually lowers
+        // peak commit across domain restarts (measured ~+22 MB per
+        // monitor-mode switch without it: freed pools sit in the
+        // heap's free lists while fresh pools grow the high-water).
+        if let Ok(heap) = GetProcessHeap() {
+            let _ = HeapCompact(heap, HEAP_FLAGS(0));
+        }
         let _ = EmptyWorkingSet(GetCurrentProcess());
     }
 }

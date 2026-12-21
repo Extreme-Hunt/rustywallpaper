@@ -2535,6 +2535,14 @@ impl Controller {
 
     pub(crate) fn stop_domain(&mut self) {
         self.preloader.clear();
+        // Return freed pages NOW, at stop — not just at the next
+        // start_domain. HeapCompact (inside trim_working_set) is the
+        // only call here that gives commit back; without it, a
+        // pause/stop holds the old domain's footprint indefinitely
+        // and a restart's fresh pools grow a new high-water beside
+        // it (peak commit ratcheted ~+22 MB per monitor-mode switch
+        // in measurement). The media session is joined below, so by
+        // the time we trim, its pools really are free.
         if let Some(mut media) = self.media.take() {
             let snapshot = media.snapshot(false);
             accumulate_counters(&mut self.completed_counters, &snapshot);
@@ -2544,6 +2552,7 @@ impl Controller {
         self.targets.clear();
         self.shell_process = None;
         self.rotations.clear();
+        litewall_win::process::trim_working_set();
     }
 
     pub(crate) fn fallback_internal(&mut self, reason: &str) {

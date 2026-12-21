@@ -44,7 +44,7 @@ fn commands() -> Vec<Cmd> {
         Cmd { label: "Go to Wallpaper", keys: "", id: CmdId::Page(layout::PAGE_WALLPAPER) },
         Cmd { label: "Go to Playlists", keys: "", id: CmdId::Page(layout::PAGE_PLAYLISTS) },
         Cmd { label: "Go to Preferences", keys: "", id: CmdId::Page(layout::PAGE_PREFERENCES) },
-        Cmd { label: "Go to Performance", keys: "", id: CmdId::Page(layout::PAGE_DESKTOP) },
+        Cmd { label: "Go to Performance", keys: "", id: CmdId::Page(layout::PAGE_PERFORMANCE) },
         Cmd { label: "Go to Widgets", keys: "", id: CmdId::Page(layout::PAGE_WIDGETS) },
         Cmd { label: "Apply wallpaper", keys: "", id: CmdId::Apply },
         Cmd { label: "Pause / resume", keys: "", id: CmdId::TogglePause },

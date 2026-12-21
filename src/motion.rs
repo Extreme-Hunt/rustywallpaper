@@ -116,16 +116,18 @@ pub fn winui_decelerate(t: f32) -> f32 {
     (3.0 * inv * inv * u * Y1 + 3.0 * inv * u * u * Y2 + u * u * u).clamp(0.0, 1.0)
 }
 
-/// Page-transition length: WinUI navigation runs 220 ms vertically,
-/// 200 ms horizontally (rustyfiles `NavTransition::duration_ms`).
-pub const PAGE_TRANSITION_MS: u64 = 90;
+/// Page-transition length: WinUI navigation runs 220 ms, and the
+/// slide is deferred past the first 45% so the fade leads and the
+/// position settles after (rustyfiles `FADE_PORTION`).
+pub const PAGE_TRANSITION_MS: u64 = 220;
 /// Entrances for short-lived surfaces (selector, drawer, dialogs).
 pub const ENTRANCE_MS: u64 = 150;
 /// How long the selection capsule takes to glide to the next row.
 pub const GLIDE_MS: u64 = 120;
 /// Slide distance for a page transition, logical px (rustyfiles:
-/// 28 horizontal / 24 vertical; pages here move vertically).
-pub const PAGE_SLIDE_PX: f32 = 0.0;
+/// 24 vertical; pages here move vertically). Was 0.0 — fade only;
+/// Noah asked for the rustyfiles juice, so the rise is back on.
+pub const PAGE_SLIDE_PX: f32 = 24.0;
 /// Opacity finishes in the first 45% of a page transition, so text reads
 /// crisply while the slide settles (rustyfiles `FADE_PORTION`).
 pub const PAGE_FADE_PORTION: f32 = 0.45;
@@ -141,8 +143,13 @@ pub struct PageFrame {
 
 pub fn page_frame(t: f32) -> PageFrame {
     let t = t.clamp(0.0, 1.0);
-    let rest = 1.0 - winui_decelerate(t);
     let fade_t = (t / PAGE_FADE_PORTION).clamp(0.0, 1.0);
+    // Slide deferred: it starts only once the fade is done, so the
+    // eye reads the new page first and the settle feels like it
+    // arrives rather than throwing sideways. `rest` rides the same
+    // decelerate curve, remapped into the trailing window.
+    let slide_t = ((t - PAGE_FADE_PORTION) / (1.0 - PAGE_FADE_PORTION)).clamp(0.0, 1.0);
+    let rest = 1.0 - winui_decelerate(slide_t);
     PageFrame {
         dy: PAGE_SLIDE_PX * rest,
         opacity: 1.0 - (1.0 - fade_t) * (1.0 - fade_t),

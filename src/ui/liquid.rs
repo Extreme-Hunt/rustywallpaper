@@ -455,7 +455,15 @@ impl Studio {
             liquid_slider(id, &state, p, focus, cx)
         } else {
             use gpui_kit::component::slider::Slider as KitSlider;
-            KitSlider::new(&state).flex_1().into_any_element()
+            // The kit slider has a fixed intrinsic width: in a narrow
+            // card it spills past the border instead of shrinking
+            // (Noah's inspector overflow). Wrap it shrinkable so the
+            // card wins; the liquid path already sizes from bounds.
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(KitSlider::new(&state))
+                .into_any_element()
         }
     }
 }

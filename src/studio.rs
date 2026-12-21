@@ -2087,9 +2087,12 @@ impl Studio {
     /// runs the body paints offset + faded; at rest it is untouched.
     pub(crate) fn page_transition(&self, body: AnyElement) -> AnyElement {
         if self.page_frame().is_some() {
-            // 90 ms fade only. Nothing repaints on its own during a tab
-            // switch, so drive the fade from GPUI's animation clock
-            // instead of sampling elapsed time once at render.
+            // 220 ms rustyfiles navigation: opacity completes in the
+            // first 45%, then the body rises the last 24px and
+            // settles (motion::page_frame). Driven from GPUI's
+            // animation clock — nothing repaints on its own during a
+            // tab switch, so sampling elapsed time once at render
+            // (the old approach) froze at frame zero.
             div()
                 .relative()
                 .size_full()
@@ -2098,7 +2101,10 @@ impl Studio {
                     ("page-in", self.page as u32),
                     Animation::new(Duration::from_millis(motion::PAGE_TRANSITION_MS))
                         .with_easing(motion::ease_out_quint()),
-                    |el, t| el.opacity(t),
+                    |el, t| {
+                        let f = motion::page_frame(t);
+                        el.opacity(f.opacity).mt(px(f.dy))
+                    },
                 )
                 .into_any_element()
         } else {
@@ -2393,11 +2399,9 @@ impl Studio {
         }
         show_window(window);
         // Fit the whole screen (Noah): the selector is a picker, not a
-        // settings page — zoom toggles maximized on Windows. close_
-        // selector's restore only handles Hidden/Minimized today, so a
-        // zoomed window stays zoomed after Esc; acceptable (maximized
-        // studio is a fine state) and far better than a 3-wide grid in
-        // a floating window.
+        // settings page — zoom toggles maximized on Windows.
+        // restore_win_state now un-zooms on close (WinState::Zoomed),
+        // so Esc returns the window to how it was.
         window.zoom_window();
         // Focus AFTER the show/zoom settles: focusing before the window
         // is foreground is the same first-press-dead-input class as the
@@ -2443,6 +2447,10 @@ impl Studio {
                 }
             }
             Some(WinState::Minimized) => window.minimize_window(),
+            // The selector zoomed us to fill the screen; put the
+            // window back the way it was. zoom_window toggles on
+            // Windows, and we only reach here from Zoomed.
+            Some(WinState::Zoomed) => window.zoom_window(),
             Some(WinState::Normal) | None => {}
         }
     }
@@ -4525,12 +4533,7 @@ impl Render for Studio {
                                 ("Performance", layout::PAGE_PERFORMANCE, None),
                                 ("Widgets", layout::PAGE_WIDGETS, None),
                                 ("Displays", layout::PAGE_DISPLAYS, None),
-                                // "Desktop" (Taskbar/Start Menu/Radial) is
-                                // hidden for now: it needs more extensive
-                                // testing before users reach it. The page
-                                // and its state stay in the binary; putting
-                                // the tab back is one line here (and routing
-                                // in render() already handles PAGE_DESKTOP).
+                                ("Desktop", layout::PAGE_DESKTOP, None),
                             ]
                             .into_iter()
                             .map(|(label, page_id, count)| {
@@ -4888,6 +4891,8 @@ enum WinState {
     Hidden,
     Minimized,
     Normal,
+    /// Was maximized when the selector opened; restore un-zooms.
+    Zoomed,
 }
 
 /// Pure read of the window's visibility for selector restore.
@@ -4897,12 +4902,14 @@ fn win_state(window: &Window) -> WinState {
         return WinState::Normal;
     }
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, IsZoomed};
         let h = windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void);
         if !IsWindowVisible(h).as_bool() {
             WinState::Hidden
         } else if IsIconic(h).as_bool() {
             WinState::Minimized
+        } else if IsZoomed(h).as_bool() {
+            WinState::Zoomed
         } else {
             WinState::Normal
         }
