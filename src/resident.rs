@@ -262,7 +262,7 @@ unsafe fn run_inner() -> i32 {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DispatchMessageW, GetMessageW, RegisterClassW, RegisterWindowMessageW,
+        CreateWindowExW, DispatchMessageW, RegisterClassW, RegisterWindowMessageW,
         TranslateMessage, UnregisterClassW, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE,
         WNDCLASSW,
     };
@@ -325,6 +325,11 @@ unsafe fn run_inner() -> i32 {
 
     crate::hotkey::start(&settings_hotkey());
     add_icon(hwnd);
+    // Boot path: a resident started by the Logon Run entry (or a
+    // manual `--resident` after a reboot) brings the wallpaper up
+    // too. A resident spawned by a running studio finds the pipe
+    // already up and the engine CLI just answers-and-exits.
+    spawn_engine_start();
 
     // Message pump with a settings poll: GetMessage blocks, so run a
     // PeekMessage loop with a short sleep — the stub does nothing
@@ -359,6 +364,98 @@ unsafe fn run_inner() -> i32 {
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+// ---------------------------------------------------------------------
+// Autostart: HKCU Run -> `"exe" --resident`. The Logon task keeps
+// booting the engine at logon; the Run entry boots this stub, which
+// brings the tray/hotkey up and spawns the engine `--start` at boot,
+// so a reboot lands with wallpaper + tray and no studio window.
+// ---------------------------------------------------------------------
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "RustyWallpaper";
+
+/// The Run command for this exe in resident mode (quoted: paths with
+/// spaces must survive regsvr-style parsing).
+fn run_command() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    Some(format!("\"{}\" --resident", exe.to_string_lossy()))
+}
+
+/// True when the Run value exists and points at --resident.
+pub fn startup_enabled() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let key = wide(RUN_KEY);
+    let name = wide(RUN_VALUE);
+    let mut buf = vec![0u16; 512];
+    let mut bytes = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            Some(&mut bytes),
+        )
+    };
+    if status.is_err() {
+        return false;
+    }
+    let len = ((bytes as usize) / 2).min(buf.len());
+    let text = String::from_utf16_lossy(&buf[..len]);
+    text.to_ascii_lowercase().contains("--resident")
+}
+
+/// Writes/removes the Run value. `HKEY` import kept explicit for the
+/// RegSetKeyValueW signature.
+pub fn set_startup(enabled: bool) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+    };
+    let key = wide(RUN_KEY);
+    let name = wide(RUN_VALUE);
+    if enabled {
+        let Some(cmd) = run_command() else { return false };
+        let data = wide(&cmd);
+        let status = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                REG_SZ.0,
+                Some(data.as_ptr() as *const core::ffi::c_void),
+                (data.len() * 2) as u32,
+            )
+        };
+        status.is_ok()
+    } else {
+        let status = unsafe {
+            RegDeleteKeyValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+            )
+        };
+        status.is_ok() || status.0 == 2 // ERROR_FILE_NOT_FOUND: already gone
+    }
+}
+
+/// Engine first-boot at resident start: detached `--start` (restores
+/// the saved assignment). No-op when the engine pipe is already up
+/// (the engine then answers-and-exits, per its CLI discipline).
+fn spawn_engine_start() {
+    use std::os::windows::process::CommandExt;
+    if let Some(exe) = crate::engine::engine_path() {
+        let _ = std::process::Command::new(exe)
+            .arg("--start")
+            .creation_flags(0x0000_0008 | 0x0000_0200)
+            .spawn();
     }
 }
 

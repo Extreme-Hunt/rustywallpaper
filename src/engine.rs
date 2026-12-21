@@ -553,9 +553,13 @@ pub fn set_monitor_mode(mode: &str) -> Result<Value, String> {
     call(&["--monitor-mode", mode])
 }
 
-/// Registers/removes the engine's Windows startup task (its own verb;
-/// never boots the runtime).
+/// Registers/removes autostart. The resident stub owns the tray and
+/// hotkey now, so the Logon entry boots `--resident` (which spawns
+/// the engine `--start` at boot); this still goes through the engine
+/// CLI verbs so the engine's own task state stays in sync, and the
+/// Run value is written here too.
 pub fn set_startup(enabled: bool) -> Result<Value, String> {
+    crate::resident::set_startup(enabled);
     if enabled {
         call(&["--register-startup"])
     } else {
@@ -563,7 +567,12 @@ pub fn set_startup(enabled: bool) -> Result<Value, String> {
     }
 }
 
-/// Whether the engine's Windows startup task is registered.
+/// Whether autostart is registered: the resident's Run value, or the
+/// engine's legacy task (either boots us at logon).
 pub fn query_startup() -> Result<Value, String> {
+    let resident = crate::resident::startup_enabled();
+    if resident {
+        return Ok(serde_json::json!({ "enabled": true }));
+    }
     call(&["--query-startup"])
 }

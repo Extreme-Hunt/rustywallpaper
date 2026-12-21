@@ -685,7 +685,7 @@ impl Studio {
         // shows the stored setting so the page never blanks on it.
         let startup_on = self.startup_known.unwrap_or(self.settings.start_with_windows);
         let startup_note = match self.startup_known {
-            Some(true) => "Registered — the engine starts with Windows.",
+            Some(true) => "Registered — the tray stub and engine start with Windows.",
             Some(false) => "Not registered.",
             None => "Asking the engine…",
         };
