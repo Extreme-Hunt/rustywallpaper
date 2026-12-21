@@ -399,8 +399,9 @@ impl Studio {
                             .child(div().text_xs().text_color(muted).truncate().child(summary)),
                     )
                     .child(div().text_color(muted).child(glyph('\u{E710}', 12., muted)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         let Some(entry) = litewall_core::widgets::find_catalog(&slug) else { return };
+                        let mut new_uid: Option<String> = None;
                         if let Some(c) = this.widgets_cfg.as_mut() {
                             let uid = c.next_uid(entry.slug);
                             let (x, y) = c.suggest_position(
@@ -411,10 +412,19 @@ impl Studio {
                             );
                             c.widgets.push(litewall_core::widgets::WidgetInstance::from_catalog(
                                 entry,
-                                uid,
+                                uid.clone(),
                                 x,
                                 y,
                             ));
+                            new_uid = Some(uid);
+                        }
+                        if let Some(uid) = new_uid {
+                            this.widget_delete_armed = None;
+                            this.widget_sel = Some(uid.clone());
+                            if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|x| x.uid == uid).cloned()) {
+                                this.widget_sync_fields(&inst, window, cx);
+                            }
+                            this.toast("Widget added — drag it on the desktop to place it", cx);
                         }
                         this.send_widgets_config(cx);
                         cx.notify();
@@ -452,16 +462,17 @@ impl Studio {
                 .map(|e| e.name.to_string())
                 .unwrap_or_else(|| kind.clone());
             let on = self.widget_sel.as_deref() == Some(uid.as_str());
+            let armed = self.widget_delete_armed.as_deref() == Some(uid.as_str());
             act_rows.push(
                 h_flex()
                     .id(format!("{}-{}", "wgt-act", uid))
                     .w_full()
-                    .h(px(46.))
+                    .h(px(52.))
                     .px_3()
                     .gap_2()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(p.border)
+                    .border_color(if armed { p.danger } else { p.border })
                     .bg(if on { sel_bg } else { p.hover })
                     .hover(|s| s.bg(p.pressed))
                     .items_center()
@@ -474,14 +485,19 @@ impl Studio {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(muted)
-                                    .child(format!(
-                                        "{} · @{},{} · {}%",
-                                        if w.enabled { "shown" } else { "hidden" },
-                                        w.x,
-                                        w.y,
-                                        w.scale_pct
-                                    )),
+                                    .text_color(if armed { p.danger } else { muted })
+                                    .child(if armed {
+                                        "Click trash again to delete — click the row to keep it.".to_string()
+                                    } else {
+                                        format!(
+                                            "{} · @{},{} · {}%{}",
+                                            if w.enabled { "shown" } else { "hidden" },
+                                            w.x,
+                                            w.y,
+                                            w.scale_pct,
+                                            if w.locked || cfg.global_locked { " · locked" } else { "" }
+                                        )
+                                    }),
                             ),
                     )
                     .child(
@@ -534,52 +550,44 @@ impl Studio {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(28.))
-                            .h(px(28.))
+                            .w(px(32.))
+                            .h(px(32.))
                             .rounded(px(6.))
-                            .text_color(muted)
-                            .hover(|s| s.text_color(p.danger))
-                            .child(glyph('\u{E711}', 12., muted))
+                            .text_color(if armed { p.danger } else { muted })
+                            .bg(if armed { p.selection } else { p.hover })
+                            .hover(|s| s.bg(if armed { p.selection } else { p.pressed }).text_color(p.danger))
+                            .child(glyph('\u{E711}', 13., if armed { p.danger } else { muted }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if let Some(c) = this.widgets_cfg.as_mut() {
-                                    c.widgets.retain(|x| x.uid != uid_del);
+                                if this.widget_delete_armed.as_deref() == Some(uid_del.as_str()) {
+                                    if let Some(c) = this.widgets_cfg.as_mut() {
+                                        c.widgets.retain(|x| x.uid != uid_del);
+                                    }
+                                    this.widget_delete_armed = None;
+                                    if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
+                                        this.widget_sel = None;
+                                    }
+                                    this.send_widgets_config(cx);
+                                    this.toast("Widget deleted", cx);
+                                } else {
+                                    // First click only arms: same pattern as
+                                    // the library Remove in the context menu.
+                                    this.widget_delete_armed = Some(uid_del.clone());
+                                    this.widget_sel = Some(uid_del.clone());
+                                    cx.notify();
+                                    return;
                                 }
-                                if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
-                                    this.widget_sel = None;
-                                }
-                                this.send_widgets_config(cx);
                                 cx.notify();
                             })),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.widget_delete_armed = None;
                         this.widget_sel = Some(uid.clone());
                         if let Some(inst) = this
                             .widgets_cfg
                             .as_ref()
                             .and_then(|c| c.widgets.iter().find(|x| x.uid == uid).cloned())
                         {
-                            this.widget_param_state
-                                .update(cx, |st, cx| st.set_value(&inst.param, window, cx));
-                            this.widget_accent_state
-                                .update(cx, |st, cx| st.set_value(&format!("#{:06X}", inst.accent_rgb), window, cx));
-                            this.widget_x_state
-                                .update(cx, |st, cx| st.set_value(&inst.x.to_string(), window, cx));
-                            this.widget_y_state
-                                .update(cx, |st, cx| st.set_value(&inst.y.to_string(), window, cx));
-                            this.widget_scale_slider.update(cx, |st, cx| {
-                                let _ = st.set_value(
-                                    gpui_kit::component::slider::SliderValue::Single(inst.scale_pct as f32),
-                                    window,
-                                    cx,
-                                );
-                            });
-                            this.widget_opacity_slider.update(cx, |st, cx| {
-                                let _ = st.set_value(
-                                    gpui_kit::component::slider::SliderValue::Single(inst.opacity_pct as f32),
-                                    window,
-                                    cx,
-                                );
-                            });
+                            this.widget_sync_fields(&inst, window, cx);
                         }
                         let _ = i;
                         cx.notify();
@@ -723,20 +731,54 @@ impl Studio {
                                     .into_any_element(),
                             );
                         }
-                        // A delete here too: the row trash is 28px and easy
-                        // to miss when the list is scrolled away.
+                        // A delete here too: same two-click arm as the row
+                        // trash, so a stray click never wipes a widget.
                         let uid_del = w.uid.clone();
+                        let del_name = litewall_core::widgets::find_catalog(&w.kind)
+                            .map(|e| e.name.to_string())
+                            .unwrap_or_else(|| w.kind.clone());
+                        let armed = self.widget_delete_armed.as_deref() == Some(uid_del.as_str());
+                        let del_label = if armed {
+                            format!("Click again to delete {del_name}")
+                        } else {
+                            format!("Delete {del_name}")
+                        };
                         pk.push(
-                            Self::card_button(&p, "wgt-delete", "Delete this widget".into(), cx, move |this, cx| {
-                                if let Some(c) = this.widgets_cfg.as_mut() {
-                                    c.widgets.retain(|x| x.uid != uid_del);
-                                }
-                                if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
-                                    this.widget_sel = None;
-                                }
-                                this.send_widgets_config(cx);
-                                cx.notify();
-                            }),
+                            div()
+                                .id("wgt-delete")
+                                .h(px(32.))
+                                .px_4()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.))
+                                .text_sm()
+                                .cursor_pointer()
+                                .tab_index(0)
+                                .active(|s| s.opacity(0.8))
+                                .bg(if armed { p.danger } else { p.hover })
+                                .border_1()
+                                .border_color(if armed { p.danger } else { p.border })
+                                .text_color(if armed { p.accent_text } else { p.danger })
+                                .hover(|s| s.bg(if armed { p.danger } else { p.pressed }))
+                                .child(del_label)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if this.widget_delete_armed.as_deref() == Some(uid_del.as_str()) {
+                                        if let Some(c) = this.widgets_cfg.as_mut() {
+                                            c.widgets.retain(|x| x.uid != uid_del);
+                                        }
+                                        this.widget_delete_armed = None;
+                                        if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
+                                            this.widget_sel = None;
+                                        }
+                                        this.send_widgets_config(cx);
+                                        this.toast("Widget deleted", cx);
+                                    } else {
+                                        this.widget_delete_armed = Some(uid_del.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
                         );
                     }
                 }
@@ -798,10 +840,23 @@ impl Studio {
                 let name = litewall_core::widgets::find_catalog(&w.kind)
                     .map(|e| e.name.to_string())
                     .unwrap_or_else(|| w.kind.clone());
+                let eff_locked = w.locked || cfg.global_locked;
                 rk.push(
-                    div()
-                        .text_sm()
-                        .child(format!("{name} ({})", w.uid))
+                    v_flex()
+                        .gap_0p5()
+                        .child(div().text_sm().child(format!("{name} ({})", w.uid)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!(
+                                    "{} · {} · @{},{}",
+                                    if w.enabled { "shown" } else { "hidden" },
+                                    if eff_locked { "locked" } else { "unlocked — drag on desktop" },
+                                    w.x,
+                                    w.y
+                                )),
+                        )
                         .into_any_element(),
                 );
                 // Live preview of this instance with current edits applied;
@@ -854,53 +909,42 @@ impl Studio {
                 // One card: title/desc left, the two fields right; the
                 // drag hint stays as the card description's second line
                 // by appending it under the hint div below the card.
-                let drag_hint: &'static str = if w.locked || cfg.global_locked {
-                    "Locked — unlock (padlock in the list, or Lock all above) then drag the widget on the desktop itself, or type coordinates here."
+                let pos_desc: String = if eff_locked {
+                    "Type X/Y and press Enter. Unlock (padlock in the list) to drag it on the desktop instead.".to_string()
                 } else {
-                    "Unlocked — drag the widget right on the desktop to place it; the position saves itself."
+                    "Drag it on the desktop, or type X/Y and press Enter.".to_string()
+                };
+                let axis_field = |state: &gpui::Entity<InputState>, letter: &'static str| {
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(div().text_sm().text_color(muted).child(letter))
+                        .child(
+                            div()
+                                .w(px(64.))
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(border)
+                                .bg(p.tile_bg)
+                                .flex()
+                                .items_center()
+                                .child(Input::new(state).appearance(false).px_0()),
+                        )
+                        .into_any_element()
                 };
                 rk.push(Self::card(
                     &p,
                     None,
                     "Position",
-                    "Enter to save. Drag it on the desktop when unlocked.",
+                    &pos_desc,
                     h_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .w(px(72.))
-                                .h(px(28.))
-                                .px_2()
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(border)
-                                .bg(p.tile_bg)
-                                .flex()
-                                .items_center()
-                                .child(Input::new(&self.widget_x_state).appearance(false).px_0()),
-                        )
-                        .child(
-                            div()
-                                .w(px(72.))
-                                .h(px(28.))
-                                .px_2()
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(border)
-                                .bg(p.tile_bg)
-                                .flex()
-                                .items_center()
-                                .child(Input::new(&self.widget_y_state).appearance(false).px_0()),
-                        )
+                        .gap_2()
+                        .child(axis_field(&self.widget_x_state, "X"))
+                        .child(axis_field(&self.widget_y_state, "Y"))
                         .into_any_element(),
                 ));
-                rk.push(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(drag_hint)
-                        .into_any_element(),
-                );
                 // Monitor assignment: the engine places widgets by virtual-
                 // desktop x/y, so picking a monitor translates the widget's
                 // current offset into that monitor's coordinate space.
@@ -981,9 +1025,10 @@ impl Studio {
                             .items_center()
                             .justify_center()
                             .text_sm()
-                            .bg(if on { p.selection } else { p.tile_bg })
-                            .text_color(if on { p.text } else { p.text_secondary })
-                            .hover(|s| s.bg(p.tile_hover))
+                            .bg(if on { p.accent } else { p.tile_bg })
+                            .text_color(if on { p.accent_text } else { p.text_secondary })
+                            .when(on, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                            .when(!on, |d| d.hover(|s| s.bg(p.tile_hover)))
                             .child(*label)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(c) = this.widgets_cfg.as_mut() {
@@ -1087,9 +1132,10 @@ impl Studio {
                             .items_center()
                             .justify_center()
                             .text_sm()
-                            .bg(if on { p.selection } else { p.tile_bg })
-                            .text_color(if on { p.text } else { p.text_secondary })
-                            .hover(|s| s.bg(p.tile_hover))
+                            .bg(if on { p.accent } else { p.tile_bg })
+                            .text_color(if on { p.accent_text } else { p.text_secondary })
+                            .when(on, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                            .when(!on, |d| d.hover(|s| s.bg(p.tile_hover)))
                             .child(label)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(c) = this.widgets_cfg.as_mut() {
@@ -1129,7 +1175,7 @@ impl Studio {
                             .items_center()
                             .justify_center()
                             .text_xs()
-                            .bg(if on { p.selection } else { p.tile_bg })
+                            .bg(p.tile_bg)
                             .text_color(p.text_secondary)
                             .hover(|s| s.bg(p.tile_hover))
                             .child(*label)
@@ -1234,45 +1280,101 @@ impl Studio {
                 h_flex()
                     .w_full()
                     .gap_1()
-                    .child(Self::card_button(&p, "wgt-duplicate", "Duplicate widget".into(), cx, move |this, cx| {
-                        if let Some(entry) = litewall_core::widgets::find_catalog(&wdup.kind) {
-                            if let Some(c) = this.widgets_cfg.as_mut() {
-                                if c.widgets.len() < litewall_core::widgets::MAX_WIDGETS {
-                                    let uid = c.next_uid(entry.slug);
-                                    let mut copy = wdup.clone();
-                                    copy.uid = uid;
-                                    copy.x += 28;
-                                    copy.y += 28;
-                                    c.widgets.push(copy);
-                                }
-                            }
-                        }
-                        this.send_widgets_config(cx);
-                        cx.notify();
-                    }))
-                    .child(Self::card_button(&p, "wgt-reset-one", "Reset to defaults".into(), cx, {
-                        let uidr = wsel.uid.clone();
-                        move |this, cx| {
-                            let kind = this
-                                .widgets_cfg
-                                .as_ref()
-                                .and_then(|c| c.widgets.iter().find(|w| w.uid == uidr).map(|w| w.kind.clone()));
-                            if let (Some(kind), Some(entry)) = (kind.clone(), kind.as_deref().and_then(litewall_core::widgets::find_catalog)) {
-                                if let Some(c) = this.widgets_cfg.as_mut() {
-                                    if let Some(inst) = c.widgets.iter_mut().find(|w| w.uid == uidr) {
-                                        inst.surface = entry.default_surface.to_string();
-                                        inst.accent_rgb = entry.default_accent;
-                                        inst.text_mode = "auto".into();
-                                        inst.param = entry.default_param.to_string();
-                                        inst.scale_pct = 100;
-                                        inst.opacity_pct = 100;
+                    .child(
+                        div()
+                            .id("wgt-duplicate")
+                            .h(px(32.))
+                            .px_4()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .text_sm()
+                            .cursor_pointer()
+                            .tab_index(0)
+                            .active(|s| s.opacity(0.8))
+                            .bg(p.hover)
+                            .border_1()
+                            .border_color(p.border)
+                            .text_color(p.text)
+                            .hover(|s| s.bg(p.pressed))
+                            .child("Duplicate")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                if let Some(entry) = litewall_core::widgets::find_catalog(&wdup.kind) {
+                                    let mut new_uid: Option<String> = None;
+                                    if let Some(c) = this.widgets_cfg.as_mut() {
+                                        if c.widgets.len() < litewall_core::widgets::MAX_WIDGETS {
+                                            let uid = c.next_uid(entry.slug);
+                                            let mut copy = wdup.clone();
+                                            copy.uid = uid.clone();
+                                            copy.x += 28;
+                                            copy.y += 28;
+                                            c.widgets.push(copy);
+                                            new_uid = Some(uid);
+                                        }
+                                    }
+                                    if let Some(uid) = new_uid {
+                                        this.widget_delete_armed = None;
+                                        this.widget_sel = Some(uid.clone());
+                                        if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|x| x.uid == uid).cloned()) {
+                                            this.widget_sync_fields(&inst, window, cx);
+                                        }
+                                        this.toast("Widget duplicated", cx);
                                     }
                                 }
-                            }
-                            this.send_widgets_config(cx);
-                            cx.notify();
-                        }
-                    }))
+                                this.send_widgets_config(cx);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    )
+                    .child(
+                        div()
+                            .id("wgt-reset-one")
+                            .h(px(32.))
+                            .px_4()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .text_sm()
+                            .cursor_pointer()
+                            .tab_index(0)
+                            .active(|s| s.opacity(0.8))
+                            .bg(p.hover)
+                            .border_1()
+                            .border_color(p.border)
+                            .text_color(p.text)
+                            .hover(|s| s.bg(p.pressed))
+                            .child("Reset to defaults")
+                            .on_click({
+                                let uidr = wsel.uid.clone();
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    let kind = this
+                                        .widgets_cfg
+                                        .as_ref()
+                                        .and_then(|c| c.widgets.iter().find(|w| w.uid == uidr).map(|w| w.kind.clone()));
+                                    if let (Some(kind), Some(entry)) = (kind.clone(), kind.as_deref().and_then(litewall_core::widgets::find_catalog)) {
+                                        if let Some(c) = this.widgets_cfg.as_mut() {
+                                            if let Some(inst) = c.widgets.iter_mut().find(|w| w.uid == uidr) {
+                                                inst.surface = entry.default_surface.to_string();
+                                                inst.accent_rgb = entry.default_accent;
+                                                inst.text_mode = "auto".into();
+                                                inst.param = entry.default_param.to_string();
+                                                inst.scale_pct = 100;
+                                                inst.opacity_pct = 100;
+                                            }
+                                        }
+                                        if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|w| w.uid == uidr).cloned()) {
+                                            this.widget_sync_fields(&inst, window, cx);
+                                        }
+                                        this.toast("Widget reset to defaults", cx);
+                                    }
+                                    this.send_widgets_config(cx);
+                                    cx.notify();
+                                })
+                            })
+                            .into_any_element(),
+                    )
                     .into_any_element(),
             );
         }
