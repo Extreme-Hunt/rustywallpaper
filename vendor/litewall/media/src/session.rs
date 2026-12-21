@@ -1570,10 +1570,10 @@ struct MediaOwner {
 impl MediaOwner {
     fn new(shared: Arc<MediaShared>) -> Self {
         let mut audio = crate::audio::AudioController::new();
-        // frame-rust spectrum: analysis runs whenever the audio worker does
-        // (it is inert while muted/volume==0 — the worker doesn't exist then).
-        // The controller publishes into the shared cell (single source).
-        audio.set_spectrum_enabled(true);
+        // frame-rust spectrum: analysis stays off unless a consumer enables
+        // it — the analyzer costs CPU on every audio buffer and nothing in
+        // the studio reads it yet. The controller publishes into the shared
+        // cell (single source) once enabled.
         audio.share_spectrum_cell(shared.spectrum.clone());
         let cfg_audio = shared.config.settings.audio.clone();
         let cfg_rate = shared.config.settings.rate_milli;

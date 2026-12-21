@@ -261,7 +261,7 @@ fn decode_frame(
         if locked2d {
             unsafe {
                 if let Some(two_d) = &two_d {
-                    let _ = two_d.Unlock2D();
+                    let _ = unsafe { two_d.Unlock2D() };
                 }
             }
         } else {
@@ -289,7 +289,7 @@ fn decode_frame(
     if locked2d {
         unsafe {
             if let Some(two_d) = &two_d {
-                let _ = two_d.Unlock2D();
+                let _ = unsafe { two_d.Unlock2D() };
             }
         }
     } else {
@@ -320,6 +320,236 @@ pub fn media_kind_for_path(path: &Path) -> &'static str {
 pub fn query_startup_status() -> bool {
     litewall_win::startup_task::task_startup_enabled()
         || litewall_win::startup_task::legacy_startup_enabled()
+}
+
+/// Frame-rust's hover-animated tile preview: frames sampled across
+/// the first 10 seconds (or the whole clip), downscaled to 320px wide,
+/// encoded as a looping animated GIF. GPUI's `img()` plays
+/// multi-frame images on its own, so the studio only swaps the source
+/// on hover dwell. Sequential decode only (no seeking): the first
+/// ~10s is read once, sampled every Nth frame.
+pub fn make_animated_thumb(video: &Path, out: &Path) -> Result<()> {
+    if video.to_string_lossy().starts_with(r"\\") || !video.is_file() {
+        return Err(Error::new("Choose an existing local media file"));
+    }
+    let _media = ComMedia::new()?;
+    let mut attributes: Option<IMFAttributes> = None;
+    unsafe {
+        MFCreateAttributes(&mut attributes, 3)?;
+    }
+    let attributes = attributes.ok_or_else(|| Error::new("preview attributes"))?;
+    unsafe {
+        attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+        attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 0)?;
+    }
+    let wide = litewall_win::strings::to_wide(&video.to_string_lossy());
+    let reader = unsafe { MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), &attributes)? };
+    unsafe {
+        let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
+        let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, true);
+    }
+    let native =
+        unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)? };
+    let (native_w, native_h) = capability::mf_size(&native, &MF_MT_FRAME_SIZE)?;
+    if native_w == 0 || native_h == 0 || native_w > 7680 || native_h > 7680 {
+        return Err(Error::new("preview pixel budget"));
+    }
+    // Read sequentially until ~10s of media time (or 240 frames), keep
+    // every 30th frame (0.5s at 60fps, 1s at 30fps) up to 10 frames.
+    let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+    let rgb = unsafe { MFCreateMediaType()? };
+    unsafe {
+        rgb.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        rgb.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+        reader.SetCurrentMediaType(stream, None, &rgb)?;
+    }
+    let mut frames: Vec<DecodedFrame> = Vec::new();
+    let mut seen: u64 = 0;
+    let mut first_pts: Option<i64> = None;
+    for _ in 0..240 {
+        let mut flags = 0u32;
+        let mut pts = 0i64;
+        let mut read: Option<IMFSample> = None;
+        unsafe {
+            reader.ReadSample(
+                stream,
+                0,
+                None,
+                Some(&mut flags),
+                Some(&mut pts),
+                Some(&mut read),
+            )?;
+        }
+        if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0
+            || flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0
+        {
+            break;
+        }
+        if read.is_none() {
+            continue;
+        }
+        let base = *first_pts.get_or_insert(pts);
+        if pts - base > 10 * 10_000_000 && !frames.is_empty() {
+            break;
+        }
+        seen += 1;
+        if seen % 30 != 1 {
+            continue;
+        }
+        // Reuse the proven frame-copy path via `decode_frame_next`
+        // (same conversion as the still poster, capped width).
+        match grab_sample_frame(&reader, &read.unwrap(), native_w, native_h) {
+            Ok(frame) => {
+                frames.push(downscale_frame(frame, 320));
+                if frames.len() >= 10 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if frames.len() < 2 {
+        return Err(Error::new("animated thumb needs at least 2 frames"));
+    }
+    let (w, h) = (frames[0].width, frames[0].height);
+    let mut buf: Vec<u8> = Vec::new();
+    {
+        use std::io::Cursor;
+        let mut enc = image::codecs::gif::GifEncoder::new(Cursor::new(&mut buf));
+        enc.set_repeat(image::codecs::gif::Repeat::Infinite)
+            .map_err(|e| Error::new(e.to_string()))?;
+        for frame in &frames {
+            let mut rgba = frame.pixels.clone();
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            let img = image::RgbaImage::from_raw(w, h, rgba)
+                .ok_or_else(|| Error::new("thumb frame size mismatch"))?;
+            let delay = image::Delay::from_saturating_duration(std::time::Duration::from_millis(200));
+            let frame = image::Frame::from_parts(img, 0, 0, delay);
+            enc.encode_frame(frame)
+                .map_err(|e| Error::new(e.to_string()))?;
+        }
+    }
+    std::fs::write(out, &buf).map_err(|e| Error::new(e.to_string()))?;
+    Ok(())
+}
+
+/// The frame-copy tail of `decode_frame`, factored for sampled frames:
+/// converts one already-read RGB32 sample to BGRA pixels at native size
+/// (aperture-aware), exactly like the still-poster path.
+fn grab_sample_frame(
+    reader: &IMFSourceReader,
+    sample: &IMFSample,
+    native_width: u32,
+    native_height: u32,
+) -> Result<DecodedFrame> {
+    let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+    let actual = unsafe { reader.GetCurrentMediaType(stream)? };
+    let (decoded_width, decoded_height) = capability::mf_size(&actual, &MF_MT_FRAME_SIZE)?;
+    if decoded_width == 0 || decoded_height == 0 {
+        return Err(Error::new("preview pixel budget"));
+    }
+    let (mut width, mut height) = (decoded_width.min(native_width), decoded_height.min(native_height));
+    let (mut crop_left, mut crop_top) = (0u32, 0u32);
+    if let Some((x, y, cx, cy)) = media_type_aperture(&actual, decoded_width, decoded_height) {
+        crop_left = x;
+        crop_top = y;
+        width = cx;
+        height = cy;
+    }
+    let buffer = unsafe { sample.ConvertToContiguousBuffer()? };
+    let mut out = vec![0u8; width as usize * height as usize * 4];
+    let two_d: Option<IMF2DBuffer> = buffer.cast().ok();
+    let mut top_ptr: *mut u8 = std::ptr::null_mut();
+    let mut pitch: i32 = 0;
+    let locked2d = if let Some(two_d) = &two_d {
+        !unsafe { two_d.Lock2D(&mut top_ptr, &mut pitch) }.is_err()
+    } else {
+        false
+    };
+    let mut length = 0u32;
+    if !locked2d {
+        unsafe {
+            buffer.Lock(&mut top_ptr, None, Some(&mut length))?;
+        }
+        pitch = rgb_stride(
+            unsafe { actual.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.ok(),
+            decoded_width,
+        ) as i32;
+        if pitch < 0 {
+            unsafe {
+                top_ptr =
+                    top_ptr.add((decoded_height - 1) as usize * pitch.unsigned_abs() as usize);
+            }
+        }
+    }
+    if pitch.unsigned_abs() < decoded_width * 4 {
+        if locked2d {
+            if let Some(two_d) = &two_d {
+                let _ = unsafe { two_d.Unlock2D() };
+            }
+        } else {
+            unsafe {
+                let _ = buffer.Unlock();
+            }
+        }
+        return Err(Error::new("Invalid preview row"));
+    }
+    for row in 0..height as usize {
+        let destination = &mut out[row * width as usize * 4..(row + 1) * width as usize * 4];
+        let source = unsafe {
+            std::slice::from_raw_parts(
+                top_ptr
+                    .offset((row + crop_top as usize) as isize * pitch as isize)
+                    .add(crop_left as usize * 4),
+                width as usize * 4,
+            )
+        };
+        destination.copy_from_slice(source);
+        for pixel in destination.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+    }
+    if locked2d {
+        if let Some(two_d) = &two_d {
+            let _ = unsafe { two_d.Unlock2D() };
+        }
+    } else {
+        unsafe {
+            let _ = buffer.Unlock();
+        }
+    }
+    Ok(DecodedFrame {
+        pixels: out,
+        width,
+        height,
+    })
+}
+
+/// Nearest-neighbour downscale to `target_w` (no-op when already
+/// narrower). Thumbs are 320px; poster generation stays full-size.
+fn downscale_frame(frame: DecodedFrame, target_w: u32) -> DecodedFrame {
+    if frame.width <= target_w || frame.width == 0 {
+        return frame;
+    }
+    let scale = target_w as f32 / frame.width as f32;
+    let new_h = ((frame.height as f32 * scale).round() as u32).max(1);
+    let mut out = vec![0u8; (target_w * new_h * 4) as usize];
+    for y in 0..new_h {
+        let sy = ((y as f32 / scale) as u32).min(frame.height - 1);
+        for x in 0..target_w {
+            let sx = ((x as f32 / scale) as u32).min(frame.width - 1);
+            let si = ((sy * frame.width + sx) * 4) as usize;
+            let di = ((y * target_w + x) * 4) as usize;
+            out[di..di + 4].copy_from_slice(&frame.pixels[si..si + 4]);
+        }
+    }
+    DecodedFrame {
+        pixels: out,
+        width: target_w,
+        height: new_h,
+    }
 }
 
 pub fn make_preview(video: &Path, image: &Path) -> Result<Json> {

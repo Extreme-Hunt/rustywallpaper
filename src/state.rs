@@ -201,6 +201,103 @@ pub fn open_folder(path: &Path) {
     let _ = Command::new("explorer.exe").arg(path).spawn();
 }
 
+/// User-starred favorites (`%LOCALAPPDATA%\RustyWallpaper\favorites.json`):
+/// a plain array of wallpaper paths, studio-owned (the engine's
+/// `recent.json` stays the "Recent" pill's data, not this star).
+pub fn favorite_paths() -> Vec<PathBuf> {
+    std::fs::read_to_string(dir().join("favorites.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| {
+            v.as_array().map(|rows| {
+                rows.iter()
+                    .filter_map(|r| r.as_str())
+                    .map(PathBuf::from)
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_favorite_paths(paths: &[PathBuf]) {
+    let _ = std::fs::create_dir_all(dir());
+    let text = serde_json::to_string_pretty(
+        &paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_default();
+    let _ = std::fs::write(dir().join("favorites.json"), text);
+}
+
+/// The library kind label for a path (frame-rust's Type filter / chip):
+/// "Video" for the engine's formats, "Image" for stills (poster files
+/// also count as library entries once animated thumbs land).
+pub fn library_kind(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mp4" | "webm" | "mkv" | "mov" | "m4v" | "avi" | "wmv") => "Video",
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") => "Image",
+        _ => "Video",
+    }
+}
+
+/// One quality preset (frame-rust's Low→Ultra): the fps cap it sets and
+/// the visual-slider vector it applies. The engine knows no preset
+/// names — applying one writes these into `Settings` and the normal
+/// Apply sends them. Render scale / particles / bloom / SSAO have no
+/// engine equivalent and are deliberately absent.
+pub struct QualityPreset {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub fps: Option<u32>,
+    pub visual: [f64; 5],
+    pub blurb: &'static str,
+}
+
+pub const QUALITY_PRESETS: &[QualityPreset] = &[
+    QualityPreset {
+        name: "low",
+        label: "Low",
+        fps: Some(15),
+        visual: [-10.0, -5.0, 0.0, 0.0, 0.0],
+        blurb: "15 FPS · softer picture, gentler on the GPU",
+    },
+    QualityPreset {
+        name: "medium",
+        label: "Medium",
+        fps: Some(24),
+        visual: [-5.0, 0.0, 5.0, 0.0, 0.0],
+        blurb: "24 FPS · balanced picture and cost",
+    },
+    QualityPreset {
+        name: "high",
+        label: "High (Default)",
+        fps: Some(30),
+        visual: [0.0, 0.0, 0.0, 0.0, 0.0],
+        blurb: "30 FPS · native picture, no filters",
+    },
+    QualityPreset {
+        name: "ultra",
+        label: "Ultra",
+        fps: Some(60),
+        visual: [5.0, 5.0, 10.0, 0.0, 5.0],
+        blurb: "60 FPS · richest picture the engine can show",
+    },
+];
+
+pub fn quality_preset(name: &str) -> &'static QualityPreset {
+    QUALITY_PRESETS
+        .iter()
+        .find(|q| q.name == name)
+        .unwrap_or(&QUALITY_PRESETS[2])
+}
+
 /// The paths the engine recorded in `recent.json` (the library's Favorites pill).
 pub fn recent_paths() -> Vec<PathBuf> {
     std::fs::read_to_string(dir().join("recent.json"))
@@ -362,6 +459,18 @@ pub struct Settings {
     /// (LiteWallpaper default), `true` = 2-column thumbnail grid.
     #[serde(default)]
     pub library_grid: bool,
+    /// Library tile density (frame-rust's S/M/L): 0 compact (158px),
+    /// 1 medium (212px, default), 2 large (276px). Studio-side only.
+    #[serde(default = "density_default")]
+    pub library_density: u8,
+    /// The frame-rust Filter Results drawer is open beside the grid.
+    #[serde(default)]
+    pub filter_drawer_open: bool,
+    /// Quality preset (`low` | `medium` | `high` | `ultra`): maps to the
+    /// fps cap + visual sliders below. Studio-side only (the preset name
+    /// never enters the engine document).
+    #[serde(default = "quality_default")]
+    pub quality_preset: String,
     #[serde(default = "volume_default")]
     pub audio_volume: i32,
 }
@@ -415,6 +524,12 @@ pub fn night_hour_default() -> u32 {
 pub fn volume_default() -> i32 {
     50
 }
+pub fn density_default() -> u8 {
+    1
+}
+pub fn quality_default() -> String {
+    "high".into()
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -460,6 +575,9 @@ impl Default for Settings {
             monitor_assignments: Default::default(),
             audio_muted: true,
             library_grid: true,
+            library_density: 1,
+            filter_drawer_open: false,
+            quality_preset: "high".into(),
             audio_volume: 50,
         }
     }
@@ -603,6 +721,44 @@ pub fn poster_path(video: &Path) -> PathBuf {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "wallpaper".into());
     dir().join("posters").join(format!("{stem}.png"))
+}
+
+/// The hover-animated preview thumb (`posters\<stem>.anim.gif`),
+/// generated beside the still poster. `None` until generated.
+pub fn animated_thumb_path(video: &Path) -> PathBuf {
+    let stem = video
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "wallpaper".into());
+    dir().join("posters").join(format!("{stem}.anim.gif"))
+}
+
+/// The animated thumb path IF it already exists on disk. Render must
+/// never generate: thumbnail decoding is seconds of Media Foundation
+/// work and would freeze the UI thread on the first paint of every
+/// tile. Generation happens on the background executor (see
+/// `ensure_animated_thumb` in studio.rs); render only reads.
+pub fn animated_thumb_if_exists(video: &Path) -> Option<PathBuf> {
+    let thumb = animated_thumb_path(video);
+    thumb.exists().then_some(thumb)
+}
+
+/// Generates the animated thumb when stale/absent; returns the path if
+/// generation succeeded. Best-effort: any failure is `None` and the
+/// tile keeps its static poster (frame-rust falls back the same way).
+/// Call OFF the render path only.
+pub fn animated_thumb(video: &Path) -> Option<PathBuf> {
+    let dirp = dir().join("posters");
+    std::fs::create_dir_all(&dirp).ok()?;
+    let thumb = animated_thumb_path(video);
+    let fresh = match (thumb.metadata(), video.metadata()) {
+        (Ok(t), Ok(v)) => t.modified().ok().map(|tm| tm >= v.modified().unwrap_or(tm)).unwrap_or(false) && t.len() > 0,
+        _ => false,
+    };
+    if !fresh {
+        crate::media_jobs::make_animated_thumb(video, &thumb).ok()?;
+    }
+    thumb.exists().then_some(thumb)
 }
 
 pub fn poster_for(video: &Path) -> Result<String, String> {

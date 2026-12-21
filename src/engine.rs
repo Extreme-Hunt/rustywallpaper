@@ -517,6 +517,10 @@ pub fn resume() -> Result<Value, String> {
     call(&["--resume"])
 }
 
+pub fn next() -> Result<Value, String> {
+    call(&["--next"])
+}
+
 pub fn stop() -> Result<Value, String> {
     call(&["--stop"])
 }

@@ -759,6 +759,65 @@ impl Studio {
                                     .into_any_element(),
                             )
                             .child(heading("Behavior"))
+                            .child(Self::pref_row(
+                                &p,
+                                "QUALITY PRESET",
+                                {
+                                    // Frame-rust's preset cards: pick one and
+                                    // the fps cap + visual vector follow.
+                                    let cur = self.settings.quality_preset.clone();
+                                    let mut cards: Vec<AnyElement> = Vec::new();
+                                    for preset in crate::state::QUALITY_PRESETS {
+                                        let on = cur == preset.name;
+                                        let name = preset.name.to_string();
+                                        cards.push(
+                                            div()
+                                                .id(format!("pref-quality-{name}"))
+                                                .flex_1()
+                                                .min_w_0()
+                                                .p(px(10.))
+                                                .rounded(px(6.))
+                                                .border_1()
+                                                .border_color(if on { p.accent } else { p.divider })
+                                                .bg(if on { p.selection } else { p.tile_bg })
+                                                .cursor_pointer()
+                                                .hover(|st| st.bg(p.tile_hover))
+                                                .child(
+                                                    v_flex()
+                                                        .gap_1()
+                                                        .child(
+                                                            div()
+                                                                .text_sm()
+                                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                                .text_color(p.text)
+                                                                .child(preset.label.to_string()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(p.text_secondary)
+                                                                .child(preset.blurb.to_string()),
+                                                        ),
+                                                )
+                                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                    this.apply_quality_preset(&name, cx);
+                                                }))
+                                                .into_any_element(),
+                                        );
+                                    }
+                                    v_flex()
+                                        .w_full()
+                                        .gap_1()
+                                        .child(h_flex().w_full().gap_1().children(cards).into_any_element())
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.text_secondary)
+                                                .child("Applies the FPS cap and picture sliders; press Apply in the footer to send them to the engine."),
+                                        )
+                                        .into_any_element()
+                                },
+                            ))
                             .child(heading("Appearance"))
                             .child(Self::pref_row(
                                 &p,

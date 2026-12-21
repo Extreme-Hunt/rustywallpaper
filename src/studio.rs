@@ -7,7 +7,7 @@
 //! `%LOCALAPPDATA%\RustyWallpaper\library`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-#![recursion_limit = "1024"]
+#![recursion_limit = "4096"]
 
 mod app_icon;
 mod brand;
@@ -57,6 +57,7 @@ use gpui_kit::*;
 use fit::Fit;
 use glass::{Glass, Poll};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui::ClipboardItem;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use palette::Palette;
@@ -160,10 +161,38 @@ pub(crate) struct Studio {
     _search_sub: Subscription,
     /// Library sort: 0 manual (folder order), 1 name, 2 size (largest first)
     sort_mode: i32,
-    /// Library filter pill: 0 All, 1 Favorites (recent.json), 2 Pinned (now playing)
+    /// Library filter pill: 0 All, 1 Favorites (user stars), 2 Recent
+    /// (engine `recent.json`), 3 Now playing
     filter_mode: i32,
-    /// Paths seen in `recent.json` (the Favorites pill's data)
+    /// Paths seen in `recent.json` (the Recent pill's data)
     recent_paths: Vec<PathBuf>,
+    /// User-starred favorites (`favorites.json`): the star toggle + the
+    /// Favorites pill/filter. Studio-side only.
+    pub(crate) favorites: Vec<PathBuf>,
+    /// Frame-rust Filter Results drawer state: shown-only checkboxes.
+    pub(crate) filter_audio_only: bool,
+    pub(crate) filter_media_only: bool,
+    pub(crate) filter_custom_only: bool,
+    /// Tile context menu (right-click): the library index it targets +
+    /// the window point it opened at. `None` = closed.
+    pub(crate) ctx_menu: Option<(usize, Point<Pixels>)>,
+    /// Two-click arm for the context menu's Remove row (same idx).
+    pub(crate) ctx_armed: Option<usize>,
+    /// Drag-over import overlay (frame-rust's drop overlay): true while
+    /// files hover the window. GPUI has no drag-enter event, so this is
+    /// driven by `on_drag_move` on the root (any drag in flight shows it).
+    pub(crate) drag_hover: bool,
+    /// Hover-animated tile preview: the library index currently hovered
+    /// past the 140ms dwell (frame-rust). `None` = all static posters.
+    pub(crate) hover_anim_idx: Option<usize>,
+    /// Dwell arm for the hover animation (idx, armed-at, generation).
+    /// Generation invalidates stale timers: only the latest move for a
+    /// tile may start generation, and only one thumb job runs at a time.
+    pub(crate) hover_arm: Option<(usize, StdInstant, u64)>,
+    /// Monotonic counter for hover-dwell generations (see hover_arm).
+    pub(crate) hover_gen: u64,
+    /// A thumbnail generation job is currently running (single-flight).
+    pub(crate) hover_busy: bool,
     /// Preferences page: the pause-apps text field
     pause_app_state: Entity<InputState>,
     /// Accent custom-hex field (Preferences > Appearance).
@@ -1082,6 +1111,17 @@ impl Studio {
             sort_mode: 0,
             filter_mode: 0,
             recent_paths: recent_paths(),
+            favorites: state::favorite_paths(),
+            filter_audio_only: false,
+            filter_media_only: false,
+            filter_custom_only: false,
+            ctx_menu: None,
+            ctx_armed: None,
+            drag_hover: false,
+            hover_anim_idx: None,
+            hover_arm: None,
+            hover_gen: 0,
+            hover_busy: false,
             pause_app_state,
             _pause_app_sub: pause_app_sub,
             accent_state,
@@ -1875,6 +1915,200 @@ impl Studio {
         col.into_any_element()
     }
 
+    /// The tile context menu (frame-rust's `ctx-menu`): fixed at the
+    /// cursor, 95ms flyout-in in frame-rust; here the drawer timing
+    /// (140ms ease_out_quint) gated by AnimPref. Verbs map to RW's real
+    /// actions: Apply, star toggle, open folder, copy path, reset
+    /// props, remove (danger verb is a two-click arm — first click
+    /// turns the row into a confirm, like frame-rust's `confirm()`).
+    pub(crate) fn ctx_menu_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((idx, at)) = self.ctx_menu else {
+            return div().into_any_element();
+        };
+        let Some(video) = self.videos.get(idx).cloned() else {
+            return div().into_any_element();
+        };
+        let p = self.p;
+        let fav = self.is_favorite(&video);
+        let name = crate::file_name(&video.to_string_lossy());
+        let armed = self.ctx_armed == Some(idx);
+        // One menu row. `verb` names the action; the click handler is
+        // built per-row so each captures its own idx/path.
+        let row = |id: &'static str,
+                   label: String,
+                   danger: bool,
+                   verb: &'static str,
+                   cx: &mut Context<Self>|
+         -> AnyElement {
+            let video = video.clone();
+            div()
+                .id(id)
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .text_sm()
+                .cursor_pointer()
+                .text_color(if danger { p.danger } else { p.text })
+                .hover(|s| s.bg(p.hover))
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    match verb {
+                        "apply" => {
+                            this.ctx_menu = None;
+                            this.ctx_armed = None;
+                            this.selected = Some(idx);
+                            this.apply(cx);
+                        }
+                        "favorite" => {
+                            this.ctx_menu = None;
+                            this.ctx_armed = None;
+                            this.toggle_favorite(&video, cx);
+                        }
+                        "folder" => {
+                            this.ctx_menu = None;
+                            this.ctx_armed = None;
+                            open_folder(&video);
+                        }
+                        "copy" => {
+                            this.ctx_menu = None;
+                            this.ctx_armed = None;
+                            this.copy_wallpaper_path(&video, cx);
+                        }
+                        "reset" => {
+                            this.ctx_menu = None;
+                            this.ctx_armed = None;
+                            this.reset_wallpaper_props(cx);
+                        }
+                        "remove" => {
+                            if this.ctx_armed == Some(idx) {
+                                this.ctx_menu = None;
+                                this.ctx_armed = None;
+                                this.remove_from_library(&video, cx);
+                            } else {
+                                this.ctx_armed = Some(idx);
+                                cx.notify();
+                            }
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let menu = v_flex()
+            .w(px(216.))
+            .p(px(4.))
+            .gap(px(2.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.card_bg)
+            .shadow_lg()
+            .child(row("ctx-apply", "Apply Wallpaper".into(), false, "apply", cx))
+            .child(row(
+                "ctx-fav",
+                if fav {
+                    "Remove from Favorites".into()
+                } else {
+                    "Add to Favorites".into()
+                },
+                false,
+                "favorite",
+                cx,
+            ))
+            .child(row(
+                "ctx-folder",
+                "Open in File Explorer".into(),
+                false,
+                "folder",
+                cx,
+            ))
+            .child(row("ctx-copy", "Copy path".into(), false, "copy", cx))
+            .child(div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(p.divider))
+            .child(row(
+                "ctx-reset",
+                "Reset Properties".into(),
+                false,
+                "reset",
+                cx,
+            ))
+            .child(row(
+                "ctx-remove",
+                if armed {
+                    format!("Click again to delete {name}")
+                } else {
+                    format!("Remove {name} from Library")
+                },
+                true,
+                "remove",
+                cx,
+            ));
+        let menu = if self.animations() {
+            menu.with_animation(
+                ("ctx-in", idx),
+                Animation::new(Duration::from_millis(95))
+                    .with_easing(motion::ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(-3.0 * (1.0 - t))),
+            )
+            .into_any_element()
+        } else {
+            menu.into_any_element()
+        };
+        div()
+            .absolute()
+            .left(at.x)
+            .top(at.y)
+            .child(menu)
+            .into_any_element()
+    }
+
+    /// Frame-rust's drop overlay: shown while files hover the window
+    /// (driven by `on_drag_move` on the root — GPUI has no drag-enter).
+    /// Rendered last so it paints above everything, including the menu.
+    pub(crate) fn drop_overlay_layer(&self) -> AnyElement {
+        if !self.drag_hover {
+            return div().into_any_element();
+        }
+        let p = self.p;
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(Hsla {
+                h: 0.0,
+                s: 0.0,
+                l: 0.0,
+                a: 0.45,
+            })
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_2()
+                    .p(px(24.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.card_bg)
+                    .child(
+                        div()
+                            .text_color(p.accent)
+                            .child(glyph('\u{E8E5}', 28., p.accent)),
+                    )
+                    .child(div().text_sm().child("Drop files or folders to import"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child("Copies media into the library and generates posters"),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// Opens (or closes) the command palette, clearing its query input
     /// so an open always starts blank (rustyfiles palette behavior).
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2219,6 +2453,147 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    /// Frame-rust transport verbs, wired to the same engine calls the
+    /// footer uses so the header glyphs, the live pill and Space all
+    /// share one path. Mute flips the studio's `audio_muted` setting and
+    /// re-sends the document (the engine's `audio` block owns it); Next
+    /// is the engine's `--next` verb (playlist rotation step).
+    pub(crate) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        self.settings.audio_muted = !self.settings.audio_muted;
+        save_settings(&self.settings);
+        let settings = engine_settings(&self.settings);
+        self.busy = Some("mute");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let now = cx
+                .background_executor()
+                .spawn(async move {
+                    let _ = engine::set_settings(&settings);
+                    engine::status()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                this.toast(
+                    if this.settings.audio_muted {
+                        "Wallpaper muted"
+                    } else {
+                        "Wallpaper audio on"
+                    },
+                    cx,
+                );
+                this.playing = now;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn next_wallpaper(&mut self, cx: &mut Context<Self>) {
+        self.busy = Some("next");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let now = cx
+                .background_executor()
+                .spawn(async move {
+                    let _ = engine::next();
+                    engine::status()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                this.playing = now;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Toggles the user star on a library path (`favorites.json`).
+    pub(crate) fn toggle_favorite(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(pos) = self.favorites.iter().position(|p| p == path) {
+            self.favorites.remove(pos);
+            self.toast("Removed from Favorites", cx);
+        } else {
+            self.favorites.push(path.to_path_buf());
+            self.toast("Added to Favorites", cx);
+        }
+        state::save_favorite_paths(&self.favorites);
+        cx.notify();
+    }
+
+    pub(crate) fn is_favorite(&self, path: &Path) -> bool {
+        self.favorites.iter().any(|p| p == path)
+    }
+
+    /// Applies a quality preset: fps cap + visual vector into Settings,
+    /// persisted at once; the footer Apply (or a playing re-apply) is
+    /// what reaches the engine, exactly like every other setting here.
+    /// Frame-rust's display-mode pivot values mapped to the engine's
+    /// `monitor_mode` spellings (`per-monitor` | `duplicate` | `span`).
+    pub(crate) fn set_display_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        self.settings.monitor_mode = mode.to_string();
+        save_settings(&self.settings);
+        let mode = mode.to_string();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { engine::set_monitor_mode(&mode) })
+                .await;
+            let _ = this.update(cx, |this, cx| cx.notify());
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn apply_quality_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+        let preset = state::quality_preset(name);
+        self.settings.quality_preset = preset.name.to_string();
+        self.settings.max_fps = preset.fps;
+        self.settings.visual = preset.visual;
+        save_settings(&self.settings);
+        self.toast(format!("Quality preset: {}", preset.label), cx);
+        cx.notify();
+    }
+
+    /// Frame-rust's "Reset Properties": the per-wallpaper property set
+    /// here is the shared visual vector + speed/fit (there is no
+    /// per-file property store in RW), so reset returns those to the
+    /// engine-neutral defaults and re-applies when playing.
+    pub(crate) fn reset_wallpaper_props(&mut self, cx: &mut Context<Self>) {
+        self.settings.visual = [0.0; 5];
+        self.settings.speed = 1.0;
+        self.settings.quality_preset = "high".into();
+        save_settings(&self.settings);
+        self.toast("Properties reset", cx);
+        cx.notify();
+    }
+
+    /// Removes a library entry: the file + its poster leave the disk,
+    /// the star leaves with it, and the library rescans. The caller
+    /// (context menu) confirms first — this is the destructive verb.
+    pub(crate) fn remove_from_library(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(poster_path(path));
+        if let Some(pos) = self.favorites.iter().position(|p| p == path) {
+            self.favorites.remove(pos);
+            state::save_favorite_paths(&self.favorites);
+        }
+        self.refresh(cx);
+        self.toast("Removed from Library", cx);
+        cx.notify();
+    }
+
+    /// Copies the wallpaper's full path (frame-rust's "Copy ID" —
+    /// RW wallpapers have no workshop IDs, the path is the identity).
+    pub(crate) fn copy_wallpaper_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            path.to_string_lossy().into_owned(),
+        ));
+        self.toast("Copied path", cx);
+        cx.notify();
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -2618,9 +2993,39 @@ impl Render for Studio {
                 if !query.is_empty() && !name.contains(&query) {
                     return false;
                 }
+                // Frame-rust filter semantics: the pill picks the set
+                // (All / Favorites-stars / Recent / Now playing); the
+                // drawer checkboxes stack on top. RW wallpapers are all
+                // local videos today, so audio/media/customizable have
+                // no true signal yet — they read the honest local faces:
+                // audio = has an audio stream flag in status, media =
+                // known video kind, customizable = has a poster (a
+                // generated, inspectable entry).
+                if self.filter_audio_only {
+                    let has_audio = self
+                        .playing
+                        .as_ref()
+                        .filter(|pl| pl.active() && pl.path == v.to_string_lossy())
+                        .map(|_| true)
+                        .unwrap_or(false);
+                    if !has_audio && playing_path.is_some() {
+                        return false;
+                    }
+                }
+                if self.filter_media_only && state::library_kind(v) != "Video" {
+                    return false;
+                }
+                if self.filter_custom_only && !poster_path(v).exists() {
+                    // customizable = an entry the studio has made its own
+                    // (poster generated); fresh imports without one hide.
+                    if self.filter_custom_only {
+                        return false;
+                    }
+                }
                 match self.filter_mode {
-                    1 => self.recent_paths.contains(v),
-                    2 => playing_path.as_ref().is_some_and(|pp| pp == *v),
+                    1 => self.favorites.contains(v),
+                    2 => self.recent_paths.contains(v),
+                    3 => playing_path.as_ref().is_some_and(|pp| pp == *v),
                     _ => true,
                 }
             })
@@ -2699,77 +3104,234 @@ impl Render for Studio {
                     .map(|m| format!("{:.1} MB", m.len() as f64 / 1_048_576.0))
                     .unwrap_or_default();
                 let chosen = self.selected == Some(i);
-                // WE/frame-rust grid tile: poster with the name scrimmed
-                // over its bottom edge (white on a black gradient, legible
-                // on any poster), size as a tiny caption beneath. Selected
-                // tile carries its own bg (no glide capsule here).
+                // Frame-rust grid tile: full-bleed 16:9 poster, scrim
+                // title + live/paused dot at the bottom, hover star at
+                // top-right (opacity via group_hover), double-click =
+                // apply, right-click = context menu. Selection is the
+                // accent ring (frame-rust `is-selected`), no capsule.
                 if self.settings.library_grid {
-                    let tile = v_flex()
+                    let video_path = video.clone();
+                    let is_fav = self.is_favorite(video);
+                    let is_playing =
+                        playing_path.as_ref().is_some_and(|pp| pp == video);
+                    let is_paused = self
+                        .playing
+                        .as_ref()
+                        .map(|pl| pl.paused)
+                        .unwrap_or(false);
+                    let group_name =
+                        gpui::SharedString::from(format!("libtile-{i}"));
+                    let tile = div()
                         .id(("libtile", i))
+                        .relative()
                         .w_full()
-                        .gap_1()
-                        .p_1()
-                        .rounded(px(6.))
-                        .when(chosen, |d| d.bg(sel).border_1().border_color(accent))
-                        .when(!chosen, |d| d.border_1().border_color(border).hover(|s| s.bg(hover)))
+                        .aspect_ratio(16.0 / 9.0)
+                        .group(group_name.clone())
+                        .rounded(px(4.))
+                        .overflow_hidden()
+                        .bg(hover)
+                        .border_1()
+                        .border_color(if chosen { accent } else { border })
+                        .when(chosen, |d| d.shadow_sm())
+                        .when(has_poster, |d| {
+                            // Hover-animated preview (frame-rust): the
+                            // one hovered tile swaps its static poster
+                            // for the animated WebP thumb once generated;
+                            // until then the poster itself (a still when
+                            // the thumb file is absent).
+                            // Render path: read only. Generation is
+                            // queued by the hover-dwell timer.
+                            let src = state::animated_thumb_if_exists(video)
+                                .filter(|_| self.hover_anim_idx == Some(i));
+                            let src = src.unwrap_or_else(|| poster.clone());
+                            d.child(
+                                img(src)
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(ObjectFit::Cover),
+                            )
+                        })
+                        .when(!has_poster, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(state::library_kind(video)),
+                            )
+                        })
                         .child(
+                            // bottom scrim + live dot + name (frame-rust footer)
                             div()
-                                .relative()
-                                .w_full()
-                                .h(px(64.))
-                                .rounded(px(4.))
-                                .overflow_hidden()
-                                .bg(hover)
-                                .when(has_poster, |d| {
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(30.))
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(
+                                        Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 },
+                                        0.,
+                                    ),
+                                    linear_color_stop(
+                                        Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.92 },
+                                        1.,
+                                    ),
+                                ))
+                                .flex()
+                                .items_end()
+                                .gap_1()
+                                .px_2()
+                                .pb_1()
+                                .when(is_playing, |d| {
                                     d.child(
-                                        img(poster.clone())
-                                            .w_full()
-                                            .h_full()
-                                            .object_fit(ObjectFit::Cover),
+                                        div()
+                                            .w(px(6.))
+                                            .h(px(6.))
+                                            .flex_none()
+                                            .rounded_full()
+                                            .mb(px(3.))
+                                            .bg(if is_paused {
+                                                Hsla { h: 0.11, s: 0.85, l: 0.55, a: 1.0 }
+                                            } else {
+                                                Hsla { h: 0.38, s: 0.70, l: 0.50, a: 1.0 }
+                                            }),
                                     )
                                 })
                                 .child(
-                                    // bottom scrim + name (WE tile label)
                                     div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .bottom_0()
-                                        .h(px(26.))
-                                        .bg(linear_gradient(
-                                            180.,
-                                            linear_color_stop(
-                                                Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 },
-                                                0.,
-                                            ),
-                                            linear_color_stop(
-                                                Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.78 },
-                                                1.,
-                                            ),
-                                        ))
-                                        .flex()
-                                        .items_end()
-                                        .px_1()
-                                        .pb_1()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.text)
-                                                .id(("tile-name", i))
-                                                .truncate()
-                                                .tooltip(crate::ui::tip::tip(&p, name.clone()))
-                                                .child(crate::state::middle_truncate(&name, 26)),
-                                        ),
+                                        .id(("tile-name", i))
+                                        .text_xs()
+                                        .text_color(gpui_kit::hsla(0., 0., 1., 1.))
+                                        .truncate()
+                                        .tooltip(crate::ui::tip::tip(&p, name.clone()))
+                                        .child(crate::state::middle_truncate(&name, 30)),
                                 ),
                         )
-                        // No caption under the poster: the name is scrimmed
-                        // on it, and the size lives in the info strip — the
-                        // tile stays poster-dominant like WE's, so more
-                        // wallpapers fit the sidebar.
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .child(
+                            // hover star (frame-rust): visible on tile hover
+                            // or when starred; gold when on.
+                            div()
+                                .id(("tile-fav", i))
+                                .absolute()
+                                .top(px(7.))
+                                .right(px(7.))
+                                .w(px(26.))
+                                .h(px(26.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(if is_fav {
+                                    Hsla { h: 0.13, s: 0.90, l: 0.65, a: 0.45 }
+                                } else {
+                                    Hsla { h: 0.0, s: 0.0, l: 1.0, a: 0.14 }
+                                })
+                                .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.84 })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(if is_fav { 1.0 } else { 0.0 })
+                                .group_hover(group_name.clone(), |s| s.opacity(1.0))
+                                .cursor_pointer()
+                                .child(glyph(
+                                    if is_fav { '\u{E734}' } else { '\u{E735}' },
+                                    13.,
+                                    if is_fav {
+                                        Hsla { h: 0.13, s: 0.90, l: 0.65, a: 1.0 }
+                                    } else {
+                                        muted
+                                    },
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        let _ = ev;
+                                        this.toggle_favorite(&video_path, cx);
+                                    }),
+                                ),
+                        )
+                        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _window, cx| {
+                            // Frame-rust hover dwell: after 140ms on one
+                            // card its animated preview may play. Every
+                            // move bumps the generation, so only the last
+                            // timer for this tile survives; a running job
+                            // blocks new ones instead of piling up.
+                            if ev.pressed_button.is_some() {
+                                return;
+                            }
+                            if this.hover_anim_idx == Some(i) {
+                                return;
+                            }
+                            this.hover_gen = this.hover_gen.wrapping_add(1);
+                            let generation = this.hover_gen;
+                            this.hover_arm = Some((i, StdInstant::now(), generation));
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(140))
+                                    .await;
+                                // Re-check on the UI thread before spending
+                                // a decode: still armed for this tile/gen,
+                                // still hovering, and no other job running.
+                                let path = this
+                                    .update(cx, |this, _cx| {
+                                        if this.hover_busy
+                                            || this.hover_arm.map(|(idx, _, g)| idx == i && g == generation) != Some(true)
+                                        {
+                                            return None;
+                                        }
+                                        this.hover_busy = true;
+                                        this.videos.get(i).cloned()
+                                    })
+                                    .ok()
+                                    .flatten();
+                                if let Some(path) = path {
+                                    let _ = cx
+                                        .background_executor()
+                                        .spawn(async move { state::animated_thumb(&path) })
+                                        .await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.hover_busy = false;
+                                        if this.hover_arm.map(|(idx, _, g)| idx == i && g == generation) == Some(true) {
+                                            this.hover_anim_idx = Some(i);
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            })
+                            .detach();
+                        }))
+                        .on_mouse_exit(cx.listener(move |this, _: &MouseExitEvent, _, cx| {
+                            if this.hover_arm.map(|(idx, _, _)| idx) == Some(i) {
+                                this.hover_arm = None;
+                                this.hover_gen = this.hover_gen.wrapping_add(1);
+                            }
+                            if this.hover_anim_idx == Some(i) {
+                                this.hover_anim_idx = None;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                             this.selected = Some(i);
+                            if ev.click_count() >= 2 {
+                                this.apply(cx);
+                            }
                             cx.notify();
-                        }));
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.selected = Some(i);
+                                this.ctx_menu = Some((i, ev.position));
+                                this.ctx_armed = None;
+                                cx.notify();
+                            }),
+                        );
                     return tile.into_any_element();
                 }
                 let row = h_flex()
@@ -2820,20 +3382,259 @@ impl Render for Studio {
                                     }),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         this.selected = Some(i);
+                        if ev.click_count() >= 2 {
+                            this.apply(cx);
+                        }
                         cx.notify();
-                    }));
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.selected = Some(i);
+                            this.ctx_menu = Some((i, ev.position));
+                            this.ctx_armed = None;
+                            cx.notify();
+                        }),
+                    );
                 row.into_any_element()
             })
             .collect();
 
+        // Frame-rust command bar over the grid: Filter Results toggle,
+        // the drawer's active state, then the S/M/L density pivot.
+        // (Search + sort stay in the sidebar rail — the command bar
+        // carries what the rail cannot: filters and density.)
+        let filter_active = self.filter_audio_only
+            || self.filter_media_only
+            || self.filter_custom_only
+            || self.filter_mode != 0;
+        let drawer_open_now = self.settings.filter_drawer_open;
+        let command_bar = h_flex()
+            .flex_none()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .id("lib-filter-toggle")
+                    .h(px(32.))
+                    .px_3()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if drawer_open_now || filter_active {
+                        accent
+                    } else {
+                        border
+                    })
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(drawer_open_now || filter_active, |d| {
+                        d.bg(Hsla { a: 0.16, ..accent }).text_color(accent)
+                    })
+                    .when(!(drawer_open_now || filter_active), |d| {
+                        d.bg(hover).text_color(fg).hover(|st| st.bg(sel))
+                    })
+                    .child(glyph('\u{E72B}', 13., if drawer_open_now || filter_active { accent } else { muted }))
+                    .child("Filter Results")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.settings.filter_drawer_open = !this.settings.filter_drawer_open;
+                        save_settings(&this.settings);
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .p(px(2.))
+                    .gap(px(2.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.28 })
+                    .children(
+                        [("S", 0u8), ("M", 1u8), ("L", 2u8)]
+                            .into_iter()
+                            .map(|(label, d)| {
+                                let on = self.settings.library_density == d;
+                                div()
+                                    .id(format!("density-{label}"))
+                                    .h(px(26.))
+                                    .px_2()
+                                    .min_w(px(28.))
+                                    .rounded(px(3.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .when(on, |el| {
+                                        el.bg(sel)
+                                            .text_color(fg)
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                    })
+                                    .when(!on, |el| {
+                                        el.text_color(muted).hover(|st| st.text_color(fg))
+                                    })
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.settings.library_density = d;
+                                        this.settings.library_grid = true;
+                                        save_settings(&this.settings);
+                                        cx.notify();
+                                    }))
+                                    .into_any_element()
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+            );
+        // The Filter Results drawer (frame-rust): Show-only checkboxes
+        // stacked on the pill set. Local kinds only — RW's library is
+        // videos; the sections frame-rust builds from WE metadata
+        // (ratings/tags) have no honest RW equivalent yet.
+        let filter_drawer: AnyElement = if drawer_open_now {
+            let check = |id: &'static str,
+                         label: &str,
+                         on: bool,
+                         cx: &mut Context<Self>|
+             -> AnyElement {
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .py(px(2.))
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(if on { fg } else { muted })
+                    .hover(|st| st.text_color(fg))
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .h(px(14.))
+                            .flex_none()
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(if on { accent } else { border })
+                            .bg(if on { accent } else { Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 } })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(on, |d| d.child(glyph('\u{E73E}', 9., p.accent_text))),
+                    )
+                    .child(label.to_string())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        match id {
+                            "f-audio" => this.filter_audio_only = !this.filter_audio_only,
+                            "f-media" => this.filter_media_only = !this.filter_media_only,
+                            "f-custom" => this.filter_custom_only = !this.filter_custom_only,
+                            _ => {}
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            };
+            v_flex()
+                .w(px(210.))
+                .flex_none()
+                .h_full()
+                .min_h_0()
+                .gap_3()
+                .p(px(10.))
+                .border_r_1()
+                .border_color(border)
+                .bg(Hsla { h: 0.6, s: 0.08, l: 0.07, a: 1.0 })
+                .child(
+                    div()
+                        .id("lib-filter-reset")
+                        .h(px(30.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.accent_text)
+                        .bg(accent)
+                        .cursor_pointer()
+                        .hover(|st| st.opacity(0.9))
+                        .child("Reset Filters")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.filter_audio_only = false;
+                            this.filter_media_only = false;
+                            this.filter_custom_only = false;
+                            this.filter_mode = 0;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_1()
+                        .p(px(10.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child("Show only:"),
+                        )
+                        .child(check("f-audio", "Audio Responsive", self.filter_audio_only, cx))
+                        .child(check("f-media", "Media Integration", self.filter_media_only, cx))
+                        .child(check("f-custom", "Customizable", self.filter_custom_only, cx)),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child("Type"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child("Video — the library's only kind today; images land with animated previews."),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
         let library_pane =
             // library list: flex_1 so it grows with the window; the
             // scroll contract (scrollbar as overlay sibling) is kept.
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(command_bar)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(filter_drawer)
+                        .child(
             div()
                 .relative()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
                 .child(
                     if self.settings.library_grid {
@@ -2849,7 +3650,17 @@ impl Render for Studio {
                             .gap_2()
                             .children(
                                 rows.into_iter()
-                                    .map(|r| div().w(px(168.)).flex_none().child(r).into_any_element())
+                                    .map(|r| {
+                                    div()
+                                        .w(px(match self.settings.library_density {
+                                            0 => 158.,
+                                            2 => 276.,
+                                            _ => 212.,
+                                        }))
+                                        .flex_none()
+                                        .child(r)
+                                        .into_any_element()
+                                })
                                     .collect::<Vec<_>>(),
                             )
                             .into_any_element()
@@ -2893,6 +3704,8 @@ impl Render for Studio {
                     Scrollbar::vertical(&self.library_scroll)
                         .id("library-scrollbar")
                         .mode(ScrollbarMode::Scrolling),
+                ),
+                        ),
                 )
             .into_any_element();
 
@@ -2913,6 +3726,8 @@ impl Render for Studio {
         } else if self.page == layout::PAGE_WIDGETS {
             let body = self.render_widgets(&sc, cx);
             self.page_transition(body)
+        } else if self.page == layout::PAGE_DISPLAYS {
+            self.page_transition(self.render_displays(cx))
         } else {
             // Wallpaper page (WE shape): the center is the library grid;
             // the inspector carries the selected poster + properties.
@@ -2929,6 +3744,7 @@ impl Render for Studio {
                 &sel_ext,
                 sel_size,
                 sel_poster.clone(),
+                sel_video.clone(),
                 drawer_open,
                 cx,
             )
@@ -3008,6 +3824,25 @@ impl Render for Studio {
                 let k = &ev.keystroke;
                 let mods = &k.modifiers;
                 let key = k.key.as_str();
+                // Frame-rust's global keys (app.js keydown): `/` focuses
+                // search, Space toggles pause, Esc closes menus / clears
+                // search. Typing guard: when an input owns focus we only
+                // take Esc (blur + clear), never `/` or Space.
+                let typing = this
+                    .search_state
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+                    || this
+                        .accent_state
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                    || this
+                        .pause_app_state
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window);
                 if (mods.control && mods.shift && key == "p") || key == "f1" {
                     this.toggle_palette(window, cx);
                 } else if this.palette_open {
@@ -3036,44 +3871,151 @@ impl Render for Studio {
                         }
                         _ => {}
                     }
+                } else if key == "escape" {
+                    if this.ctx_menu.is_some() {
+                        this.ctx_menu = None;
+                        this.ctx_armed = None;
+                        cx.notify();
+                    } else if typing {
+                        // Esc in the search field: clear + blur (frame-rust).
+                        this.search_state
+                            .update(cx, |st, cx| st.set_value("", window, cx));
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                } else if !typing && key == "/" {
+                    if this.page != layout::PAGE_WALLPAPER {
+                        this.goto_page(layout::PAGE_WALLPAPER, cx);
+                    }
+                    let handle = this.search_state.read(cx).focus_handle(cx).clone();
+                    window.focus(&handle, cx);
+                    cx.notify();
+                } else if !typing && key == " " {
+                    if this
+                        .playing
+                        .as_ref()
+                        .map(|pl| pl.active())
+                        .unwrap_or(false)
+                    {
+                        this.toggle_pause(cx);
+                    }
                 }
             }))
+            // click-away closes the tile context menu (frame-rust)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    if this.ctx_menu.is_some() {
+                        this.ctx_menu = None;
+                        this.ctx_armed = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            // drag-over shows the import overlay (frame-rust drop overlay);
+            // cleared on drop and on mouse-up anywhere.
+            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if !this.drag_hover {
+                    this.drag_hover = true;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.drag_hover {
+                        this.drag_hover = false;
+                        cx.notify();
+                    }
+                }),
+            )
             // drag files onto the window to import them into the library
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.drag_hover = false;
                 this.import_paths(paths.0.iter(), cx);
             }))
+            // frame-rust's Wallpaper Engine folder-tab header: filled
+            // accent active tab (38px, taller than idle 36px), mono
+            // counts, live pill, then the transport group (pause /
+            // mute / next) frame-rust puts in the header.
             .child(
                 TitleBar::new().bg(p.window_bg).child(
                     h_flex()
                         .w_full()
                         .items_center()
                         .gap_1()
-                        // Wallpaper Engine's top tab bar (mirrored by frame-rust):
-                        // the single navigation now — the old sidebar rows
-                        // duplicated it and stole library height.
+                        .px_2()
                         .child(div().w(px(sc.sidebar.w)).flex_none())
                         .children(
                             [
-                                ("Installed", layout::PAGE_WALLPAPER),
-                                ("Playlists", layout::PAGE_PLAYLISTS),
-                                ("Preferences", layout::PAGE_PREFERENCES),
-                                ("Performance", layout::PAGE_DESKTOP),
-                                ("Widgets", layout::PAGE_WIDGETS),
+                                ("Installed", layout::PAGE_WALLPAPER, Some(self.videos.len())),
+                                ("Playlists", layout::PAGE_PLAYLISTS, None),
+                                (
+                                    "Preferences",
+                                    layout::PAGE_PREFERENCES,
+                                    None,
+                                ),
+                                ("Performance", layout::PAGE_DESKTOP, None),
+                                ("Widgets", layout::PAGE_WIDGETS, None),
+                                ("Displays", layout::PAGE_DISPLAYS, None),
                             ]
                             .into_iter()
-                            .map(|(label, page_id)| {
+                            .map(|(label, page_id, count)| {
                                 let on = self.page == page_id;
                                 div()
                                     .id(("top-tab", page_id as u32))
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_t(px(6.))
-                                    .border_b_1()
-                                    .border_color(if on { accent } else { border })
-                                    .text_sm()
-                                    .text_color(if on { fg } else { muted })
-                                    .hover(|s| s.bg(hover))
+                                    .h(px(if on { 38. } else { 36. }))
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .rounded_t(px(5.))
+                                    .border_1()
+                                    .border_b_0()
+                                    .border_color(if on {
+                                        accent
+                                    } else {
+                                        Hsla {
+                                            h: 0.0,
+                                            s: 0.0,
+                                            l: 1.0,
+                                            a: 0.07,
+                                        }
+                                    })
+                                    .cursor_pointer()
+                                    .when(on, |d| {
+                                        d.bg(accent)
+                                            .text_color(p.accent_text)
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    })
+                                    .when(!on, |d| {
+                                        d.bg(Hsla {
+                                            h: 0.0,
+                                            s: 0.0,
+                                            l: 1.0,
+                                            a: 0.055,
+                                        })
+                                        .text_color(muted)
+                                        .hover(|s| {
+                                            s.bg(Hsla {
+                                                h: 0.0,
+                                                s: 0.0,
+                                                l: 1.0,
+                                                a: 0.11,
+                                            })
+                                            .text_color(fg)
+                                        })
+                                    })
                                     .child(label)
+                                    .when_some(count, |d, n| {
+                                        d.child(
+                                            div()
+                                                .font_family("Cascadia Mono, Consolas, monospace")
+                                                .text_size(px(11.))
+                                                .opacity(0.72)
+                                                .child(format!("{n}")),
+                                        )
+                                    })
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.goto_page(page_id, cx);
                                     }))
@@ -3081,7 +4023,84 @@ impl Render for Studio {
                             })
                             .collect::<Vec<_>>(),
                         )
-                        .child(div().flex_1().flex().justify_center().child(live_pill)),
+                        .child(div().flex_1().flex().justify_center().child(live_pill))
+                        .child(
+                            // Transport group (frame-rust header controls):
+                            // pause/resume, mute, next — same verbs as the
+                            // footer/pill so every surface agrees.
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id("hdr-pause")
+                                        .w(px(28.))
+                                        .h(px(28.))
+                                        .rounded(px(4.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(muted)
+                                        .hover(|s| s.bg(hover).text_color(fg))
+                                        .child(glyph(
+                                            if self
+                                                .playing
+                                                .as_ref()
+                                                .map(|pl| pl.paused)
+                                                .unwrap_or(false)
+                                            {
+                                                '\u{E768}'
+                                            } else {
+                                                '\u{E769}'
+                                            },
+                                            12.,
+                                            muted,
+                                        ))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.toggle_pause(cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("hdr-mute")
+                                        .h(px(28.))
+                                        .px_2()
+                                        .rounded(px(4.))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_xs()
+                                        .text_color(if self.settings.audio_muted {
+                                            muted
+                                        } else {
+                                            accent
+                                        })
+                                        .hover(|s| s.bg(hover))
+                                        .child(if self.settings.audio_muted {
+                                            "Muted"
+                                        } else {
+                                            "Audio"
+                                        })
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.toggle_mute(cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("hdr-next")
+                                        .h(px(28.))
+                                        .px_2()
+                                        .rounded(px(4.))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .hover(|s| s.bg(hover).text_color(fg))
+                                        .child("Next ▸")
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.next_wallpaper(cx);
+                                        })),
+                                ),
+                        ),
                 ),
             )
             .child(
@@ -3119,7 +4138,9 @@ impl Render for Studio {
                     .child(self.toast_layer())
                     .when(self.palette_open, |d| {
                         d.child(crate::ui::palette::render_palette(self, cx))
-                    }),
+                    })
+                    .child(self.ctx_menu_layer(cx))
+                    .child(self.drop_overlay_layer()),
             )
             .into_any_element()
     }

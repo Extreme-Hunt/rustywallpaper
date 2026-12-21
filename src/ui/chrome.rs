@@ -94,13 +94,14 @@ impl Studio {
             .gap_1()
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .rounded(px(6.))
+                    .rounded(px(3.))
                     .border_1()
-                    .border_color(border)
-                    .bg(hover)
+                    .border_color(Hsla { a: 0.45, ..p.text })
+                    .bg(Hsla { h: 0.6, s: 0.08, l: 0.08, a: 1.0 })
                     .px_2()
                     .flex()
                     .items_center()
@@ -169,7 +170,7 @@ impl Studio {
             .mt_1()
             .gap_1()
             .children(
-                ["All", "Favorites", "Pinned"]
+                ["All", "Favorites", "Recent", "Playing"]
                     .into_iter()
                     .enumerate()
                     .map(|(i, name)| {
@@ -289,6 +290,7 @@ impl Studio {
         sel_ext: &str,
         sel_size: f64,
         sel_poster: Option<std::path::PathBuf>,
+        sel_path: Option<std::path::PathBuf>,
         drawer_open: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -379,6 +381,7 @@ impl Studio {
     // Selected poster + identity header (WE inspector top):
     // what you picked, before its properties.
     let mut insp_poster = div()
+        .relative()
         .flex_none()
         .h(px(168.))
         .m_2()
@@ -405,21 +408,114 @@ impl Studio {
                 .child(div().text_sm().text_color(muted).child("No poster"))
         }
     }
+    // Favorite star on the preview (frame-rust): gold when starred.
+    if let Some(path) = sel_path.clone() {
+        let is_fav = self.is_favorite(&path);
+        insp_poster = insp_poster.child(
+            div()
+                .id("insp-fav")
+                .absolute()
+                .top(px(8.))
+                .right(px(8.))
+                .w(px(28.))
+                .h(px(28.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if is_fav {
+                    Hsla { h: 0.13, s: 0.90, l: 0.65, a: 0.50 }
+                } else {
+                    Hsla { h: 0.0, s: 0.0, l: 1.0, a: 0.14 }
+                })
+                .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.88 })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(glyph(
+                    if is_fav { '\u{E734}' } else { '\u{E735}' },
+                    14.,
+                    if is_fav {
+                        Hsla { h: 0.13, s: 0.90, l: 0.65, a: 1.0 }
+                    } else {
+                        muted
+                    },
+                ))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toggle_favorite(&path, cx);
+                })),
+        );
+    }
+    // Meta chips (frame-rust insp-meta-row): kind, size, play state.
+    let is_playing_sel = sel_path.as_ref().is_some_and(|path| {
+        self.playing
+            .as_ref()
+            .filter(|pl| pl.active())
+            .map(|pl| pl.path == path.to_string_lossy())
+            .unwrap_or(false)
+    });
+    let is_paused_sel = is_playing_sel
+        && self
+            .playing
+            .as_ref()
+            .map(|pl| pl.paused)
+            .unwrap_or(false);
+    let chip = |label: String, kind: u8| -> AnyElement {
+        let (color, border_c) = match kind {
+            1 => (p.accent, Hsla { a: 0.24, ..p.accent }),
+            2 => (
+                Hsla { h: 0.38, s: 0.70, l: 0.50, a: 1.0 },
+                Hsla { h: 0.38, s: 0.70, l: 0.50, a: 0.24 },
+            ),
+            _ => (muted, border),
+        };
+        div()
+            .px(px(7.))
+            .py(px(2.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(border_c)
+            .bg(p.tile_bg)
+            .text_size(px(11.5))
+            .text_color(color)
+            .child(label)
+            .into_any_element()
+    };
     let insp_head = v_flex()
         .flex_none()
         .px_3()
         .pt_2()
-        .gap_0p5()
-        .child(div().id("insp-name").text_sm().truncate().tooltip(crate::ui::tip::tip(&p, sel_name.clone())).child(if sel_name.is_empty() {
+        .gap_1p5()
+        .child(div().id("insp-name").text_sm().font_weight(gpui::FontWeight::SEMIBOLD).truncate().tooltip(crate::ui::tip::tip(&p, sel_name.clone())).child(if sel_name.is_empty() {
             "No wallpaper selected".to_string()
         } else {
             crate::state::middle_truncate(&sel_name, 34)
         }))
         .child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(format!("{sel_ext} · {sel_size:.1} MB")),
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .items_center()
+                .child(chip(
+                    sel_path
+                        .as_ref()
+                        .map(|pp| crate::state::library_kind(pp).to_string())
+                        .unwrap_or_else(|| "Video".into()),
+                    0,
+                ))
+                .child(chip(format!("{sel_ext} · {sel_size:.1} MB"), 0))
+                .when(is_playing_sel, |row| {
+                    row.child(chip(
+                        if is_paused_sel {
+                            "Paused".into()
+                        } else {
+                            "Playing".into()
+                        },
+                        2,
+                    ))
+                })
+                .when(sel_path.is_some() && self.is_favorite(sel_path.as_ref().unwrap()), |row| {
+                    row.child(chip("Favorite".into(), 1))
+                }),
         );
 
     let inspector = v_flex()

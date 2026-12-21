@@ -1,0 +1,526 @@
+//! Displays page (frame-rust's Displays view): the monitor canvas at
+//! real relative geometry with each display's current wallpaper as its
+//! poster, a Per Display / Clone / Span pivot, and one card per display
+//! with the same assign stepper Preferences uses. Clicking a monitor
+//! assigns the library's selected wallpaper to it; the card's ‹ ›
+//! cycles videos then playlists (slideshow), Clear follows the shared
+//! wallpaper. Every change persists + syncs to the engine at once
+//! (`sync_monitor_assignments`), like Preferences.
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::palette::Palette;
+use crate::state::{library_kind, load_playlists, poster_for, poster_path, save_settings};
+use crate::Studio;
+
+/// Monitors as seen by GDI: (device name, width, height, primary,
+/// virtual-desktop left, top). The device name (`\\.\DISPLAY1`) is the
+/// same key the engine's assignments and `monitor_assignments` use.
+fn local_monitors() -> Vec<(String, u32, u32, bool, i32, i32)> {
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+    use windows::Win32::Foundation::{LPARAM, RECT};
+
+    unsafe extern "system" fn collect(
+        handle: HMONITOR,
+        _dc: HDC,
+        _rect: *mut RECT,
+        opaque: LPARAM,
+    ) -> windows::core::BOOL {
+        let list = &mut *(opaque.0 as *mut Vec<(String, u32, u32, bool, i32, i32)>);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(handle, &mut info.monitorInfo).as_bool() {
+            let rc = info.monitorInfo.rcMonitor;
+            if rc.right > rc.left && rc.bottom > rc.top {
+                let name: String = info
+                    .szDevice
+                    .iter()
+                    .take_while(|&&c| c != 0)
+                    .map(|&c| char::from_u32(c as u32).unwrap_or('?'))
+                    .collect();
+                list.push((
+                    name,
+                    (rc.right - rc.left) as u32,
+                    (rc.bottom - rc.top) as u32,
+                    (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0,
+                    rc.left,
+                    rc.top,
+                ));
+            }
+        }
+        windows::core::BOOL(1)
+    }
+
+    let mut list = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect),
+            LPARAM(&mut list as *mut Vec<(String, u32, u32, bool, i32, i32)> as isize),
+        );
+    }
+    list
+}
+
+impl Studio {
+    pub(crate) fn render_displays(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.p;
+        // Engine-reported outputs first; when the engine can't host
+        // video (static-fallback under an ambiguous shell) its outputs
+        // are empty but the monitors still exist — enumerate them
+        // locally (same GDI walk the engine's mapping uses) so the
+        // canvas and assign cards stay usable instead of blank.
+        let mut monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
+            .playing
+            .as_ref()
+            .map(|n| n.monitors.clone())
+            .unwrap_or_default();
+        let detected_only = monitors.is_empty();
+        if detected_only {
+            monitors = local_monitors();
+        }
+        let live: std::collections::BTreeMap<String, String> = self
+            .playing
+            .as_ref()
+            .map(|n| n.assignments.clone())
+            .unwrap_or_default();
+        let shared_path = self
+            .selected
+            .and_then(|i| self.videos.get(i))
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let shown_for = |name: &str| -> String {
+            live.get(name)
+                .cloned()
+                .filter(|x| !x.is_empty())
+                .or_else(|| self.settings.monitor_assignments.get(name).cloned())
+                .unwrap_or_else(|| shared_path.clone())
+        };
+        let display_name = |raw: &str| -> String {
+            if let Some(pid) = raw.strip_prefix("playlist:") {
+                load_playlists()
+                    .iter()
+                    .find(|l| l.id == pid)
+                    .map(|l| format!("⧉ {}", l.name))
+                    .unwrap_or_else(|| raw.to_string())
+            } else {
+                crate::file_name(raw)
+            }
+        };
+
+        // ---- monitor canvas: rects at real relative geometry ----------
+        let canvas = if monitors.is_empty() {
+            div()
+                .w_full()
+                .h(px(180.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.tile_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(p.text_secondary)
+                        .child("No monitors reported yet — apply a wallpaper, then reopen Displays."),
+                )
+                .into_any_element()
+        } else {
+            let min_x = monitors.iter().map(|m| m.4).min().unwrap_or(0);
+            let min_y = monitors.iter().map(|m| m.5).min().unwrap_or(0);
+            let max_x = monitors.iter().map(|m| m.4 + m.1 as i32).max().unwrap_or(1);
+            let max_y = monitors.iter().map(|m| m.5 + m.2 as i32).max().unwrap_or(1);
+            let span_w = (max_x - min_x).max(1) as f32;
+            let span_h = (max_y - min_y).max(1) as f32;
+            let base_w = 640.0_f32;
+            let base_h = (base_w * span_h / span_w).clamp(120.0, 300.0);
+            let mut rects: Vec<AnyElement> = Vec::new();
+            for (idx, (name, w, h, primary, x, y)) in monitors.iter().enumerate() {
+                let name = name.clone();
+                let shown = shown_for(&name);
+                let poster = poster_path(std::path::Path::new(&shown));
+                let has_poster = poster.exists();
+                let left = base_w * ((x - min_x) as f32 / span_w);
+                let top = base_h * ((y - min_y) as f32 / span_h);
+                let rw = base_w * (*w as f32 / span_w);
+                let rh = base_h * (*h as f32 / span_h);
+                rects.push(
+                    div()
+                        .id(format!("disp-rect-{idx}"))
+                        .absolute()
+                        .left(px(left + 3.0))
+                        .top(px(top + 3.0))
+                        .w(px((rw - 6.0).max(34.0)))
+                        .h(px((rh - 6.0).max(22.0)))
+                        .rounded(px(5.))
+                        .border_2()
+                        .border_color(if *primary { p.accent } else { p.divider })
+                        .overflow_hidden()
+                        .bg(p.tile_bg)
+                        .cursor_pointer()
+                        .child(
+                            v_flex()
+                                .size_full()
+                                .relative()
+                                .when(has_poster, |d| {
+                                    d.child(
+                                        img(poster.clone())
+                                            .w_full()
+                                            .h_full()
+                                            .object_fit(ObjectFit::Cover)
+                                            .opacity(0.55),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .px(px(8.))
+                                        .pb(px(6.))
+                                        .pt(px(14.))
+                                        .bg(linear_gradient(
+                                            180.,
+                                            linear_color_stop(
+                                                Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 },
+                                                0.,
+                                            ),
+                                            linear_color_stop(
+                                                Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.85 },
+                                                1.,
+                                            ),
+                                        ))
+                                        .child(
+                                            v_flex()
+                                                .gap_0()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .text_color(gpui_kit::hsla(0., 0., 1., 1.))
+                                                        .truncate()
+                                                        .child(format!(
+                                                            "{}{}",
+                                                            name,
+                                                            if *primary { " · primary" } else { "" }
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(gpui_kit::hsla(0., 0., 1., 0.75))
+                                                        .truncate()
+                                                        .child(format!(
+                                                            "{}×{} · {}",
+                                                            w,
+                                                            h,
+                                                            display_name(&shown)
+                                                        )),
+                                                ),
+                                        ),
+                                ),
+                        )
+                        .on_click(cx.listener({
+                            let name = name.clone();
+                            move |this, _: &ClickEvent, _, cx| {
+                                // Assign the library's selected wallpaper.
+                                if let Some(sel) = this
+                                    .selected
+                                    .and_then(|i| this.videos.get(i))
+                                    .cloned()
+                                {
+                                    let _ = poster_for(&sel);
+                                    this.settings
+                                        .monitor_assignments
+                                        .insert(name.clone(), sel.to_string_lossy().into_owned());
+                                    save_settings(&this.settings);
+                                    this.sync_monitor_assignments(cx);
+                                    this.toast(
+                                        format!("{} assigned to selected wallpaper", name),
+                                        cx,
+                                    );
+                                }
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element(),
+                );
+            }
+            div()
+                .relative()
+                .w(px(base_w))
+                .h(px(base_h))
+                .max_w_full()
+                .rounded(px(5.))
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.content_bg)
+                .overflow_hidden()
+                .children(rects)
+                .into_any_element()
+        };
+
+        // ---- mode pivot -------------------------------------------------
+        let mode_row = {
+            let cur = self.settings.monitor_mode.clone();
+            let seg = |value: &'static str, label: &'static str, cx: &mut Context<Self>| {
+                let on = cur == value;
+                div()
+                    .id(format!("disp-mode-{value}"))
+                    .px(px(10.))
+                    .h(px(26.))
+                    .rounded(px(3.))
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(on, |d| {
+                        d.bg(p.tile_hover)
+                            .text_color(p.text)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                    })
+                    .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.text_color(p.text)))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_display_mode(value, cx);
+                    }))
+                    .into_any_element()
+            };
+            h_flex()
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.tile_bg)
+                .child(seg("per-monitor", "Per Display", cx))
+                .child(seg("duplicate", "Clone", cx))
+                .child(seg("span", "Span All", cx))
+                .into_any_element()
+        };
+
+        // ---- per-display cards -------------------------------------------
+        let mut cards: Vec<AnyElement> = Vec::new();
+        for (idx, (name, w, h, primary, _, _)) in monitors.iter().enumerate() {
+            let name = name.clone();
+            let shown = shown_for(&name);
+            let assigned = self.settings.monitor_assignments.contains_key(&name);
+            let short = display_name(&shown);
+            let kind = library_kind(std::path::Path::new(&shown));
+            let step = |this: &mut Self, name: &str, dir: i32, cx: &mut Context<Self>| {
+                let lists = load_playlists();
+                let total = this.videos.len() + lists.len();
+                if total == 0 {
+                    return;
+                }
+                let cur_raw = this.settings.monitor_assignments.get(name).cloned();
+                let cur = match cur_raw.as_deref() {
+                    Some(raw) if raw.starts_with("playlist:") => {
+                        let pid = raw.strip_prefix("playlist:").unwrap_or("");
+                        this.videos.len()
+                            + lists.iter().position(|l| l.id == pid).unwrap_or(0)
+                    }
+                    Some(raw) => this
+                        .videos
+                        .iter()
+                        .position(|v| v.to_string_lossy() == raw)
+                        .unwrap_or_else(|| this.selected.unwrap_or(0)),
+                    None => this.selected.unwrap_or_else(|| {
+                        this.playing.as_ref().and_then(|n| {
+                            this.videos
+                                .iter()
+                                .position(|v| v.to_string_lossy() == n.path)
+                        }).unwrap_or(0)
+                    }),
+                };
+                let next = ((cur as i32 + dir).rem_euclid(total as i32).max(0) as usize) % total;
+                let value = if next < this.videos.len() {
+                    let _ = poster_for(&this.videos[next]);
+                    this.videos[next].to_string_lossy().into_owned()
+                } else {
+                    format!("playlist:{}", lists[next - this.videos.len()].id)
+                };
+                this.settings.monitor_assignments.insert(name.to_string(), value);
+                save_settings(&this.settings);
+                this.sync_monitor_assignments(cx);
+                cx.notify();
+            };
+            cards.push(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .p(px(13.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.tile_bg)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .truncate()
+                                    .child(format!(
+                                        "{}{}",
+                                        name,
+                                        if *primary { " · primary" } else { "" }
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .px(px(7.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(p.divider)
+                                    .text_size(px(11.5))
+                                    .text_color(p.text_secondary)
+                                    .child(kind),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(p.text_secondary)
+                                    .truncate()
+                                    .child(format!("{}×{} · {}", w, h, short)),
+                            )
+                            .child(Self::pref_button(
+                                &p,
+                                format!("disp-prev-{idx}"),
+                                "‹".into(),
+                                false,
+                                cx,
+                                {
+                                    let n = name.clone();
+                                    move |this, cx| step(this, &n, -1, cx)
+                                },
+                            ))
+                            .child(Self::pref_button(
+                                &p,
+                                format!("disp-next-{idx}"),
+                                "›".into(),
+                                false,
+                                cx,
+                                {
+                                    let n = name.clone();
+                                    move |this, cx| step(this, &n, 1, cx)
+                                },
+                            ))
+                            .child(Self::pref_button(
+                                &p,
+                                format!("disp-clear-{idx}"),
+                                if assigned { "Shared".into() } else { "—".into() },
+                                assigned,
+                                cx,
+                                {
+                                    let n = name.clone();
+                                    move |this, cx| {
+                                        this.settings.monitor_assignments.remove(&n);
+                                        save_settings(&this.settings);
+                                        this.sync_monitor_assignments(cx);
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .id("displays-body")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.engine_scroll)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(1020.))
+                            .mx_auto()
+                            .px_5()
+                            .py_4()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_start()
+                                    .gap_2()
+                                    .child(
+                                        v_flex()
+                                            .gap_0()
+                                            .child(
+                                                div()
+                                                    .text_lg()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(p.text)
+                                                    .child("Displays"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(p.text_secondary)
+                                                    .child("Choose a layout mode, or click a monitor to give it the selected wallpaper"),
+                                            ),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(mode_row),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .p(px(13.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(p.divider)
+                                    .bg(p.tile_bg)
+                                    .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(div().w_full().flex().justify_center().child(canvas))
+                                    .when(detected_only && !monitors.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.text_secondary)
+                                                .child("Monitors detected by the studio — the engine isn't hosting video right now (static fallback), so assignments apply once it can."),
+                                        )
+                                    }),
+                            ),
+                            )
+                            .children(cards),
+                    ),
+            )
+            .child(Scrollbar::vertical(&self.engine_scroll).id("displays-scrollbar").mode(ScrollbarMode::Always))
+            .into_any_element()
+    }
+}
