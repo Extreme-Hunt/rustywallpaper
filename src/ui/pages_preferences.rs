@@ -1016,9 +1016,9 @@ impl Studio {
                     Some(IC[5]),
                     "Transition",
                     "Fade or a circle reveal between wallpapers; the reveal length below.",
-                    h_flex().w_full().gap_2().items_center().children([
-                        div().flex_1().min_w_0().child(transition_row).into_any_element(),
-                        div().flex_1().min_w_0().child(transition_time_row).into_any_element(),
+                    v_flex().w_full().gap_2().children([
+                        transition_row,
+                        transition_time_row,
                     ]).into_any_element(),
                 ));
                 body.push(fullscreen_card);

@@ -302,7 +302,6 @@ impl Studio {
                 .map(|e| e.name.to_string())
                 .unwrap_or_else(|| kind.clone());
             let on = self.widget_sel.as_deref() == Some(uid.as_str());
-            let armed = self.widget_delete_armed.as_deref() == Some(uid.as_str());
             act_rows.push(
                 h_flex()
                     .id(format!("{}-{}", "wgt-act", uid))
@@ -312,7 +311,7 @@ impl Studio {
                     .gap_2()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(if armed { p.danger } else { p.border })
+                    .border_color(p.border)
                     .bg(if on { sel_bg } else { p.hover })
                     .hover(|s| s.bg(p.pressed))
                     .items_center()
@@ -325,19 +324,15 @@ impl Studio {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(if armed { p.danger } else { muted })
-                                    .child(if armed {
-                                        "Click trash again to delete — click the row to keep it.".to_string()
-                                    } else {
-                                        format!(
+                                    .text_color(muted)
+                                    .child(format!(
                                             "{} · @{},{} · {}%{}",
                                             if w.enabled { "shown" } else { "hidden" },
                                             w.x,
                                             w.y,
                                             w.scale_pct,
                                             if w.locked || cfg.global_locked { " · locked" } else { "" }
-                                        )
-                                    }),
+                                    )),
                             ),
                     )
                     .child(
@@ -393,29 +388,24 @@ impl Studio {
                             .w(px(32.))
                             .h(px(32.))
                             .rounded(px(6.))
-                            .text_color(if armed { p.danger } else { muted })
-                            .bg(if armed { p.selection } else { p.hover })
-                            .hover(|s| s.bg(if armed { p.selection } else { p.pressed }).text_color(p.danger))
-                            .child(glyph('\u{E711}', 13., if armed { p.danger } else { muted }))
+                            .text_color(muted)
+                            .bg(p.hover)
+                            .hover(|s| s.bg(p.pressed).text_color(p.danger))
+                            .child(glyph('\u{E711}', 13., muted))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if this.widget_delete_armed.as_deref() == Some(uid_del.as_str()) {
-                                    if let Some(c) = this.widgets_cfg.as_mut() {
-                                        c.widgets.retain(|x| x.uid != uid_del);
-                                    }
-                                    this.widget_delete_armed = None;
-                                    if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
-                                        this.widget_sel = None;
-                                    }
-                                    this.send_widgets_config(cx);
-                                    this.toast("Widget deleted", cx);
-                                } else {
-                                    // First click only arms: same pattern as
-                                    // the library Remove in the context menu.
-                                    this.widget_delete_armed = Some(uid_del.clone());
-                                    this.widget_sel = Some(uid_del.clone());
-                                    cx.notify();
-                                    return;
+                                // X deletes immediately (Noah's call, 2026-12-21):
+                                // the small button's whole point is speed.
+                                if let Some(c) = this.widgets_cfg.as_mut() {
+                                    c.widgets.retain(|x| x.uid != uid_del);
                                 }
+                                if this.widget_delete_armed.as_deref() == Some(uid_del.as_str()) {
+                                    this.widget_delete_armed = None;
+                                }
+                                if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
+                                    this.widget_sel = None;
+                                }
+                                this.send_widgets_config(cx);
+                                this.toast("Widget deleted", cx);
                                 cx.notify();
                             })),
                     )
@@ -797,55 +787,47 @@ impl Studio {
                             .child("Fitted to this pane — scroll for the full native size, or drag it on the desktop to place it.")
                             .into_any_element(),
                     );
-                    // A delete here too: same two-click arm as the row
-                    // trash, so a stray click never wipes a widget.
+                    // A delete here too, same one-click as the row X.
                     let uid_del = w.uid.clone();
                     let del_name = litewall_core::widgets::find_catalog(&w.kind)
                         .map(|e| e.name.to_string())
                         .unwrap_or_else(|| w.kind.clone());
-                    let armed = self.widget_delete_armed.as_deref() == Some(uid_del.as_str());
-                    let del_label = if armed {
-                        format!("Click again to delete {del_name}")
-                    } else {
-                        format!("Delete {del_name}")
-                    };
-                    pk.push(
-                        div()
-                            .id("wgt-delete")
-                            .h(px(32.))
-                            .px_4()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .text_sm()
-                            .cursor_pointer()
-                            .tab_index(0)
-                            .active(|s| s.opacity(0.8))
-                            .bg(if armed { p.danger } else { p.hover })
-                            .border_1()
-                            .border_color(if armed { p.danger } else { p.border })
-                            .text_color(if armed { p.accent_text } else { p.danger })
-                            .hover(|s| s.bg(if armed { p.danger } else { p.pressed }))
-                            .child(del_label)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if this.widget_delete_armed.as_deref() == Some(uid_del.as_str()) {
+                        pk.push(
+                            div()
+                                .id("wgt-delete")
+                                .h(px(32.))
+                                .px_4()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.))
+                                .text_sm()
+                                .cursor_pointer()
+                                .tab_index(0)
+                                .active(|s| s.opacity(0.8))
+                                .bg(p.hover)
+                                .border_1()
+                                .border_color(p.border)
+                                .text_color(p.danger)
+                                .hover(|s| s.bg(p.pressed))
+                                .child(format!("Delete {del_name}"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    // One click, same as the row X.
                                     if let Some(c) = this.widgets_cfg.as_mut() {
                                         c.widgets.retain(|x| x.uid != uid_del);
                                     }
-                                    this.widget_delete_armed = None;
+                                    if this.widget_delete_armed.as_deref() == Some(uid_del.as_str()) {
+                                        this.widget_delete_armed = None;
+                                    }
                                     if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
                                         this.widget_sel = None;
                                     }
                                     this.send_widgets_config(cx);
                                     this.toast("Widget deleted", cx);
-                                } else {
-                                    this.widget_delete_armed = Some(uid_del.clone());
-                                }
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    );
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        );
                 }
             }
             div()
@@ -1124,7 +1106,7 @@ impl Studio {
                     None,
                     "Surface",
                     "Glass, solid or plain.",
-                    h_flex().w(px(240.)).gap_1().children(surf_row).into_any_element(),
+                    h_flex().flex_1().min_w_0().flex_wrap().gap_1().children(surf_row).into_any_element(),
                 ));
 
                 let mut acc_row: Vec<AnyElement> = Vec::new();
@@ -1172,7 +1154,7 @@ impl Studio {
                     "Accent",
                     &format!("Preset colour — now #{:06X}.", w.accent_rgb),
                     h_flex()
-                        .w(px(300.))
+                        .flex_1().min_w_0().flex_wrap()
                         .gap_1()
                         .items_center()
                         .children(acc_row)
@@ -1231,7 +1213,7 @@ impl Studio {
                     None,
                     "Text ink",
                     "Auto follows the surface.",
-                    h_flex().w(px(240.)).gap_1().children(ink_row).into_any_element(),
+                    h_flex().flex_1().min_w_0().flex_wrap().gap_1().children(ink_row).into_any_element(),
                 ));
 
                 let mut snap_row: Vec<AnyElement> = Vec::new();
@@ -1331,9 +1313,8 @@ impl Studio {
                     "Scale",
                     &format!("{}% of native size.", w.scale_pct),
                     div()
-                        .w(px(200.))
                         .flex_1()
-                        .min_w(px(140.))
+                        .min_w_0()
                         .child(self.slider_for(14, self.widget_scale_slider.clone(), &p, cx))
                         .into_any_element(),
                 ));
@@ -1343,9 +1324,8 @@ impl Studio {
                     "Opacity",
                     &format!("{}% opaque.", w.opacity_pct),
                     div()
-                        .w(px(200.))
                         .flex_1()
-                        .min_w(px(140.))
+                        .min_w_0()
                         .child(self.slider_for(15, self.widget_opacity_slider.clone(), &p, cx))
                         .into_any_element(),
                 ));

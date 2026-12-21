@@ -28,7 +28,10 @@ pub(crate) const WORDS_MIN: f32 = 154.0;
 /// right end, wraps under the words when the row is too narrow for
 /// both (RustyFiles' `beside`).
 fn beside(control: AnyElement) -> Div {
-    h_flex().flex_shrink_0().max_w_full().ml_auto().child(control)
+    // Shrinkable + wrapping: a fixed-width control (segment rows, slider
+    // rows) must give up width and wrap under the words, never spill
+    // past the card edge (the Surface/Transition overflow).
+    h_flex().flex_shrink_1().min_w_0().max_w_full().ml_auto().flex_wrap().child(control)
 }
 
 impl Studio {
