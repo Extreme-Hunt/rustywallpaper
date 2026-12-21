@@ -259,7 +259,7 @@ fn settings_section(p: &Palette, title: &str) -> AnyElement {
 /// chosen = raised card fill (rustyfiles' `prompt::segmented`), idle =
 /// quiet with a hover wash.
 fn segment(p: &Palette, id: impl Into<ElementId>, label: &str, on: bool, cx: &mut Context<Self>, pick: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> AnyElement {
-    div()
+    let mut seg = div()
         .id(id)
         .flex_1()
         .h(px(28.))
@@ -271,21 +271,33 @@ fn segment(p: &Palette, id: impl Into<ElementId>, label: &str, on: bool, cx: &mu
         .justify_center()
         .text_sm()
         .cursor_pointer()
-        .when(on, |d| {
-            d.bg(p.card_bg)
-                .shadow_sm()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(p.text)
-                .hover(|s| s.border_color(p.text))
-        })
-        .when(!on, |d| {
-            d.text_color(p.text_secondary)
-                .hover(|s| s.bg(p.hover))
-                .active(|s| s.bg(p.pressed))
-        })
-        .child(label.to_string())
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
+        .focus_visible(|s| s.border_color(Hsla { a: 0.85, ..p.accent }));
+    if on {
+        seg = seg
+            .bg(p.card_bg)
+            .shadow_sm()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(p.text)
+            .hover(|s| s.border_color(p.text));
+    } else {
+        seg = seg
+            .text_color(p.text_secondary)
+            .hover(|s| s.bg(p.hover))
+            .active(|s| s.bg(p.pressed));
+    }
+    let out = seg.child(label.to_string())
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)));
+    if on {
+        out.with_animation(
+            format!("seg-in-{}", label),
+            Animation::new(Duration::from_millis(motion::GLIDE_MS))
+                .with_easing(motion::ease_out_quint()),
+            |el, t| el.opacity(0.35 + 0.65 * t),
+        )
         .into_any_element()
+    } else {
+        out.into_any_element()
+    }
 }
 
 /// Fit as four icon segments: the picture frame (outer box) with the
@@ -346,6 +358,9 @@ fn fit_segment(p: &Palette, kind: Fit, on: bool, label: &str, cx: &mut Context<S
 /// to it on the next frame.
 fn selector_field(&self, p: &Palette, id: &'static str, which: usize, label: String, open: bool, cx: &mut Context<Self>) -> AnyElement {
     let cell = self.field_bounds[which].clone();
+    // Over glass the field is the liquid dropdown: a flat wash, no border,
+    // brightening on hover (rustyfiles' closed dropdown button).
+    let liquid = p.liquid;
     h_flex()
         .id(id)
         .relative()
@@ -355,10 +370,13 @@ fn selector_field(&self, p: &Palette, id: &'static str, which: usize, label: Str
         .gap_2()
         .items_center()
         .rounded(px(6.))
-        .border_1()
-        .border_color(if open { p.selection_border } else { p.border })
-        .bg(if open { p.selection } else { p.tile_bg })
-        .hover(|s| s.bg(p.tile_hover))
+        .when(!liquid, |d| d.border_1().border_color(if open { p.selection_border } else { p.border }))
+        .when(!liquid, |d| d.bg(if open { p.selection } else { p.tile_bg }))
+        .when(liquid, |d| {
+            d.bg(crate::ui::liquid::dropdown_fill(p.dark, false))
+                .hover(|s| s.bg(crate::ui::liquid::dropdown_fill(p.dark, true)))
+        })
+        .when(!liquid, |d| d.hover(|s| s.bg(p.tile_hover)))
         .text_sm()
         .text_color(p.text)
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))

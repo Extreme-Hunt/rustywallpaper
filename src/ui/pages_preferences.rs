@@ -70,6 +70,27 @@ impl Studio {
         cx: &mut Context<Self>,
         pick: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        // Over glass: the liquid button (flat wash, no border); over Mica
+        // the classic bordered button. `on` = chosen/pressed state.
+        if p.liquid {
+            return div()
+                .id(id)
+                .h(px(28.))
+                .px_3()
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .cursor_pointer()
+                .bg(crate::ui::liquid::dropdown_fill(p.dark, false))
+                .hover(|s| s.bg(crate::ui::liquid::dropdown_fill(p.dark, true)))
+                .when(on, |d| d.bg(p.accent).text_color(p.accent_text))
+                .when(!on, |d| d.text_color(p.text))
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
+                .into_any_element();
+        }
         div()
             .id(id)
             .h(px(28.))
@@ -88,7 +109,6 @@ impl Studio {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
             .into_any_element()
     }
-
     /// A segment row: one track with equal segments inside, the chosen one
     /// raised (rustyfiles' `prompt::segmented`): `content_bg` track with a
     /// border, chosen = card fill + small shadow + medium weight.
@@ -106,43 +126,54 @@ impl Studio {
             let value = value.to_string();
             let pick = pick.clone();
             let on = current == value;
-            row.push(
-                div()
-                    .id(format!("{}-{}", id_prefix, value))
-                    .flex_1()
-                    .h(px(28.))
-                    .px_2()
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(gpui_kit::hsla(0., 0., 0., 0.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .cursor_pointer()
-                    .when(on, |d| {
-                        d.bg(p.card_bg)
-                            .shadow_sm()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(p.text)
-                            .hover(|s| s.border_color(p.text))
-                    })
-                    .when(!on, |d| {
-                        d.text_color(p.text_secondary)
-                            .hover(|s| s.bg(p.hover))
-                            .active(|s| s.bg(p.pressed))
-                    })
-                    .child(label.to_string())
-                    .on_click(cx.listener({
-                        let value = value.clone();
-                        move |this, _: &ClickEvent, _, cx| {
-                            pick(this, &value);
-                            save_settings(&this.settings);
-                            cx.notify();
-                        }
-                    }))
-                    .into_any_element(),
-            );
+            let mut seg = div()
+                .id(format!("{}-{}", id_prefix, value))
+                .flex_1()
+                .h(px(28.))
+                .px_2()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(gpui_kit::hsla(0., 0., 0., 0.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .cursor_pointer()
+                .focus_visible(|s| s.border_color(Hsla { a: 0.85, ..p.accent }));
+            if on {
+                seg = seg
+                    .bg(p.card_bg)
+                    .shadow_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(p.text)
+                    .hover(|s| s.border_color(p.text));
+            } else {
+                seg = seg
+                    .text_color(p.text_secondary)
+                    .hover(|s| s.bg(p.hover))
+                    .active(|s| s.bg(p.pressed));
+            }
+            let seg = seg
+                .child(label.to_string())
+                .on_click(cx.listener({
+                    let value = value.clone();
+                    move |this, _: &ClickEvent, _, cx| {
+                        pick(this, &value);
+                        save_settings(&this.settings);
+                        cx.notify();
+                    }
+                }));
+            row.push(if on {
+                seg.with_animation(
+                    format!("seg-in-{}-{}", id_prefix, value),
+                    Animation::new(std::time::Duration::from_millis(crate::motion::GLIDE_MS))
+                        .with_easing(crate::motion::ease_out_quint()),
+                    |el, t| el.opacity(0.35 + 0.65 * t),
+                )
+                .into_any_element()
+            } else {
+                seg.into_any_element()
+            });
         }
         h_flex()
             .w_full()
