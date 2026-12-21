@@ -6,7 +6,6 @@
 //! document only when that layout is the live one. `sc` is only consulted
 //! for the right pane's width.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderValue};
@@ -154,84 +153,98 @@ impl Studio {
                 }
             };
             let is_live = self.widget_edit == live;
+            // One card for the layout pick: title carries the live
+            // state, the description carries whichever caution applies
+            // (specific layout exists / not live / none).
+            let mut layout_desc =
+                "Edit the layout every wallpaper uses, or a per-wallpaper one.".to_string();
+            if matches!(self.widget_edit, WidgetLayoutKey::General)
+                && playing_path.is_empty()
+            {
+                layout_desc = "The layout every wallpaper uses. Pick a wallpaper to give it its own.".to_string();
+            }
             left_kids.push(
-                div()
-                    .text_sm()
-                    .text_color(p.text)
-                    .child(format!(
+                Self::card(
+                    &p,
+                    Some('\u{E8A9}'),
+                    &format!(
                         "{}{}",
                         edit_label,
                         if is_live { " · live" } else { " · not live" }
-                    ))
-                    .into_any_element(),
-            );
-            if !playing_path.is_empty() {
-                let key = canon_wallpaper_key(&playing_path);
-                let playing_path_for_layout = playing_path.clone();
-                let has_specific = self.widget_profiles.wallpapers.contains_key(&key);
-                let pname = std::path::Path::new(&playing_path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| playing_path.clone());
-                let mut layout_row: Vec<AnyElement> = Vec::new();
-                let on_general = self.widget_edit == WidgetLayoutKey::General;
-                let on_specific = self.widget_edit == WidgetLayoutKey::Wallpaper(key.clone());
-                layout_row.push(Self::wgt_button(
-                    &p,
-                    "wgt-layout-general",
-                    "General".into(),
-                    on_general,
-                    cx,
-                    |this, cx| {
-                        this.widget_switch_edit(WidgetLayoutKey::General, true, cx);
-                    },
-                ));
-                layout_row.push(Self::wgt_button(
-                    &p,
-                    "wgt-layout-playing",
-                    if has_specific {
-                        format!("{pname}")
+                    ),
+                    &layout_desc,
+                    if playing_path.is_empty() {
+                        div().into_any_element()
                     } else {
-                        format!("+ New for {pname}")
+                        let mut layout_row: Vec<AnyElement> = Vec::new();
+                        let on_general = self.widget_edit == WidgetLayoutKey::General;
+                        let key = canon_wallpaper_key(&playing_path);
+                        let on_specific = self.widget_edit == WidgetLayoutKey::Wallpaper(key.clone());
+                        let has_specific = self.widget_profiles.wallpapers.contains_key(&key);
+                        let pname = std::path::Path::new(&playing_path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| playing_path.clone());
+                        layout_row.push(Self::wgt_button(
+                            &p,
+                            "wgt-layout-general",
+                            "General".into(),
+                            on_general,
+                            cx,
+                            |this, cx| {
+                                this.widget_switch_edit(WidgetLayoutKey::General, true, cx);
+                            },
+                        ));
+                        let playing_path_for_layout = playing_path.clone();
+                        layout_row.push(Self::wgt_button(
+                            &p,
+                            "wgt-layout-playing",
+                            if has_specific {
+                                format!("{pname}")
+                            } else {
+                                format!("+ New for {pname}")
+                            },
+                            on_specific,
+                            cx,
+                            move |this, cx| {
+                                let key = canon_wallpaper_key(&playing_path_for_layout);
+                                if !this.widget_profiles.wallpapers.contains_key(&key) {
+                                    let g = this.widget_profiles.general.clone();
+                                    this.widget_profiles.wallpapers.insert(key.clone(), g);
+                                }
+                                this.widget_switch_edit(WidgetLayoutKey::Wallpaper(key), true, cx);
+                            },
+                        ));
+                        if self.widget_edit_manual {
+                            layout_row.push(Self::wgt_button(
+                                &p,
+                                "wgt-layout-follow",
+                                "Follow playing".into(),
+                                false,
+                                cx,
+                                |this, cx| {
+                                    this.widget_edit_manual = false;
+                                    let path = this
+                                        .playing
+                                        .as_ref()
+                                        .map(|n| n.path.clone())
+                                        .unwrap_or_default();
+                                    let live = this.live_layout_key(&path);
+                                    this.widget_switch_edit(live, false, cx);
+                                },
+                            ));
+                        }
+                        h_flex().gap_1().children(layout_row).into_any_element()
                     },
-                    on_specific,
-                    cx,
-                    move |this, cx| {
-                        let key = canon_wallpaper_key(&playing_path_for_layout);
-                        let doc = if let Some(d) = this.widget_profiles.wallpapers.get(&key) {
-                            d.clone()
-                        } else {
-                            let g = this.widget_profiles.general.clone();
-                            this.widget_profiles.wallpapers.insert(key.clone(), g.clone());
-                            g
-                        };
-                        this.widget_switch_edit(WidgetLayoutKey::Wallpaper(key), true, cx);
-                        let _ = doc;
-                    },
-                ));
-                if self.widget_edit_manual {
-                    layout_row.push(Self::wgt_button(
-                        &p,
-                        "wgt-layout-follow",
-                        "Follow playing".into(),
-                        false,
-                        cx,
-                        |this, cx| {
-                            this.widget_edit_manual = false;
-                            let path = this
-                                .playing
-                                .as_ref()
-                                .map(|n| n.path.clone())
-                                .unwrap_or_default();
-                            let live = this.live_layout_key(&path);
-                            this.widget_switch_edit(live, false, cx);
-                        },
-                    ));
-                }
-                left_kids.push(
-                    h_flex().w_full().gap_1().children(layout_row).into_any_element(),
-                );
-                if matches!(self.widget_edit, WidgetLayoutKey::General) && has_specific {
+                ),
+            );
+            if matches!(self.widget_edit, WidgetLayoutKey::General) && !playing_path.is_empty() {
+                let key = canon_wallpaper_key(&playing_path);
+                if self.widget_profiles.wallpapers.contains_key(&key) {
+                    let pname = std::path::Path::new(&playing_path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| playing_path.clone());
                     left_kids.push(
                         div()
                             .text_xs()
@@ -242,44 +255,42 @@ impl Studio {
                             .into_any_element(),
                     );
                 }
-                if matches!(self.widget_edit, WidgetLayoutKey::Wallpaper(_)) && !is_live {
-                    left_kids.push(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("Saved to this wallpaper's layout; it goes live when that wallpaper plays.")
-                            .into_any_element(),
-                    );
-                }
+            }
+            if matches!(self.widget_edit, WidgetLayoutKey::Wallpaper(_)) && !is_live {
+                left_kids.push(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("Saved to this wallpaper's layout; it goes live when that wallpaper plays.")
+                        .into_any_element(),
+                );
             }
         }
 
         left_kids.push(
-            Self::wgt_button(
+            Self::card(
                 &p,
-                "wgt-master",
-                if cfg.enabled { "Widgets: On".into() } else { "Widgets: Off".into() },
-                cfg.enabled,
-                cx,
-                |this, cx| {
+                Some('\u{E74C}'),
+                "Desktop widgets",
+                "Widgets on the desktop, on or off.",
+                self.switch_control(&p, "wgt-master", cfg.enabled, cx, |this, cx| {
                     if let Some(c) = this.widgets_cfg.as_mut() { c.enabled = !c.enabled; }
                     this.send_widgets_config(cx);
                     cx.notify();
-                },
+                }),
             ),
         );
         left_kids.push(
-            Self::wgt_button(
+            Self::card(
                 &p,
-                "wgt-lock",
-                if cfg.global_locked { "Lock all widgets: On".into() } else { "Lock all widgets: Off".into() },
-                cfg.global_locked,
-                cx,
-                |this, cx| {
+                Some('\u{E72E}'),
+                "Lock all widgets",
+                "Locked widgets can't be dragged on the desktop.",
+                self.switch_control(&p, "wgt-lock", cfg.global_locked, cx, |this, cx| {
                     if let Some(c) = this.widgets_cfg.as_mut() { c.global_locked = !c.global_locked; }
                     this.send_widgets_config(cx);
                     cx.notify();
-                },
+                }),
             ),
         );
         if let Some(note) = self.playing.as_ref().map(|n| n.widgets_note.clone()) {
@@ -361,9 +372,9 @@ impl Studio {
                     .gap_2()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(border)
-                    .bg(p.tile_bg)
-                    .hover(|s| s.bg(p.tile_hover))
+                    .border_color(p.border)
+                    .bg(p.hover)
+                    .hover(|s| s.bg(p.pressed))
                     .items_center()
                     .child(match preview {
                         Some(path) => div()
@@ -425,23 +436,19 @@ impl Studio {
         left_kids.push(v_flex().w_full().gap_1().children(cat_rows).into_any_element());
 
         left_kids.push(
-            Button::new("wgt-starter")
-                .label("Add starter pack")
-                .w_full()
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    let pack = litewall_core::widgets::WidgetsSettings::starter_pack(1920, 1080);
-                    if let Some(c) = this.widgets_cfg.as_mut() {
-                        c.enabled = true;
-                        for w in pack.widgets {
-                            if !c.widgets.iter().any(|x| x.uid == w.uid) {
-                                c.widgets.push(w);
-                            }
+            Self::card_button(&p, "wgt-starter", "Add starter pack".into(), cx, |this, cx| {
+                let pack = litewall_core::widgets::WidgetsSettings::starter_pack(1920, 1080);
+                if let Some(c) = this.widgets_cfg.as_mut() {
+                    c.enabled = true;
+                    for w in pack.widgets {
+                        if !c.widgets.iter().any(|x| x.uid == w.uid) {
+                            c.widgets.push(w);
                         }
                     }
-                    this.send_widgets_config(cx);
-                    cx.notify();
-                }))
-                .into_any_element(),
+                }
+                this.send_widgets_config(cx);
+                cx.notify();
+            }),
         );
 
         left_kids.push(Self::wgt_caption(&p, "ACTIVE ON DESKTOP"));
@@ -465,9 +472,9 @@ impl Studio {
                     .gap_2()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(border)
-                    .bg(if on { sel_bg } else { p.tile_bg })
-                    .hover(|s| s.bg(p.tile_hover))
+                    .border_color(p.border)
+                    .bg(if on { sel_bg } else { p.hover })
+                    .hover(|s| s.bg(p.pressed))
                     .items_center()
                     .child(
                         v_flex()
@@ -604,37 +611,26 @@ impl Studio {
             h_flex()
                 .w_full()
                 .gap_1()
-                .children([
-                    Button::new("wgt-show-all")
-                        .label("Show all")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(c) = this.widgets_cfg.as_mut() {
-                                for w in &mut c.widgets { w.enabled = true; }
-                            }
-                            this.send_widgets_config(cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                    Button::new("wgt-hide-all")
-                        .label("Hide all")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(c) = this.widgets_cfg.as_mut() {
-                                for w in &mut c.widgets { w.enabled = false; }
-                            }
-                            this.send_widgets_config(cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                    Button::new("wgt-clear")
-                        .label("Clear all")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(c) = this.widgets_cfg.as_mut() { c.widgets.clear(); }
-                            this.widget_sel = None;
-                            this.send_widgets_config(cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ])
+                .child(Self::card_button(&p, "wgt-show-all", "Show all".into(), cx, |this, cx| {
+                    if let Some(c) = this.widgets_cfg.as_mut() {
+                        for w in &mut c.widgets { w.enabled = true; }
+                    }
+                    this.send_widgets_config(cx);
+                    cx.notify();
+                }))
+                .child(Self::card_button(&p, "wgt-hide-all", "Hide all".into(), cx, |this, cx| {
+                    if let Some(c) = this.widgets_cfg.as_mut() {
+                        for w in &mut c.widgets { w.enabled = false; }
+                    }
+                    this.send_widgets_config(cx);
+                    cx.notify();
+                }))
+                .child(Self::card_button(&p, "wgt-clear", "Clear all".into(), cx, |this, cx| {
+                    if let Some(c) = this.widgets_cfg.as_mut() { c.widgets.clear(); }
+                    this.widget_sel = None;
+                    this.send_widgets_config(cx);
+                    cx.notify();
+                }))
                 .into_any_element(),
         );
 
@@ -740,20 +736,16 @@ impl Studio {
                         // to miss when the list is scrolled away.
                         let uid_del = w.uid.clone();
                         pk.push(
-                            Button::new("wgt-delete")
-                                .label("Delete this widget")
-                                .w_full()
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    if let Some(c) = this.widgets_cfg.as_mut() {
-                                        c.widgets.retain(|x| x.uid != uid_del);
-                                    }
-                                    if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
-                                        this.widget_sel = None;
-                                    }
-                                    this.send_widgets_config(cx);
-                                    cx.notify();
-                                }))
-                                .into_any_element(),
+                            Self::card_button(&p, "wgt-delete", "Delete this widget".into(), cx, move |this, cx| {
+                                if let Some(c) = this.widgets_cfg.as_mut() {
+                                    c.widgets.retain(|x| x.uid != uid_del);
+                                }
+                                if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
+                                    this.widget_sel = None;
+                                }
+                                this.send_widgets_config(cx);
+                                cx.notify();
+                            }),
                         );
                     }
                 }
@@ -870,14 +862,24 @@ impl Studio {
                     );
                 }
                 // Position: numeric X/Y (Enter to save) + snap presets below.
-                rk.push(Self::wgt_caption(&p, "POSITION (ENTER TO SAVE)"));
-                rk.push(
+                // One card: title/desc left, the two fields right; the
+                // drag hint stays as the card description's second line
+                // by appending it under the hint div below the card.
+                let drag_hint: &'static str = if w.locked || cfg.global_locked {
+                    "Locked — unlock (padlock in the list, or Lock all above) then drag the widget on the desktop itself, or type coordinates here."
+                } else {
+                    "Unlocked — drag the widget right on the desktop to place it; the position saves itself."
+                };
+                rk.push(Self::card(
+                    &p,
+                    None,
+                    "Position",
+                    "Enter to save. Drag it on the desktop when unlocked.",
                     h_flex()
-                        .w_full()
                         .gap_1()
                         .child(
                             div()
-                                .flex_1()
+                                .w(px(72.))
                                 .h(px(28.))
                                 .px_2()
                                 .rounded(px(6.))
@@ -890,7 +892,7 @@ impl Studio {
                         )
                         .child(
                             div()
-                                .flex_1()
+                                .w(px(72.))
                                 .h(px(28.))
                                 .px_2()
                                 .rounded(px(6.))
@@ -901,6 +903,13 @@ impl Studio {
                                 .items_center()
                                 .child(Input::new(&self.widget_y_state).appearance(false).px_0()),
                         )
+                        .into_any_element(),
+                ));
+                rk.push(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(drag_hint)
                         .into_any_element(),
                 );
                 // Monitor assignment: the engine places widgets by virtual-
@@ -931,8 +940,12 @@ impl Studio {
                         .map(|(i, m)| mon_label(m, i))
                         .unwrap_or_else(|| w.monitor.clone())
                 };
-                rk.push(Self::wgt_caption(&p, "MONITOR"));
-                rk.push(Self::wgt_button(
+                rk.push(Self::card(
+                    &p,
+                    None,
+                    "Monitor",
+                    "Which display this widget lives on. Cycles Auto → each monitor.",
+                    Self::wgt_button(
                     &p,
                     "wgt-monitor",
                     format!("Monitor: {cur_mon_label}"),
@@ -985,20 +998,7 @@ impl Studio {
                         this.send_widgets_config(cx);
                         cx.notify();
                     },
-                ));
-                // Drag hint: the desktop widget itself drags when unlocked.
-                rk.push(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(if w.locked || cfg.global_locked {
-                            "Locked — unlock (padlock in the list, or Lock all above) then drag the widget on the desktop itself, or type coordinates here."
-                        } else {
-                            "Unlocked — drag the widget right on the desktop to place it; the position saves itself."
-                        })
-                        .into_any_element(),
-                );
-                rk.push(Self::wgt_caption(&p, "SURFACE"));
+                )));
                 let mut surf_row: Vec<AnyElement> = Vec::new();
                 for (id, label) in litewall_core::widgets::WIDGET_SURFACES {
                     let id_s = id.to_string();
@@ -1033,9 +1033,14 @@ impl Studio {
                             .into_any_element(),
                     );
                 }
-                rk.push(h_flex().w_full().gap_1().children(surf_row).into_any_element());
+                rk.push(Self::card(
+                    &p,
+                    None,
+                    "Surface",
+                    "Glass, solid or plain.",
+                    h_flex().w(px(240.)).gap_1().children(surf_row).into_any_element(),
+                ));
 
-                rk.push(Self::wgt_caption(&p, "ACCENT"));
                 let mut acc_row: Vec<AnyElement> = Vec::new();
                 for (label, rgb) in litewall_core::widgets::WIDGET_ACCENT_PRESETS {
                     let rgb = *rgb;
@@ -1070,9 +1075,14 @@ impl Studio {
                             .into_any_element(),
                     );
                 }
-                rk.push(h_flex().w_full().gap_1().children(acc_row).into_any_element());
+                rk.push(Self::card(
+                    &p,
+                    None,
+                    "Accent",
+                    "Preset colour for this widget.",
+                    h_flex().w(px(300.)).gap_1().children(acc_row).into_any_element(),
+                ));
 
-                rk.push(Self::wgt_caption(&p, "TEXT INK"));
                 let mut ink_row: Vec<AnyElement> = Vec::new();
                 for (id, label) in [("auto", "Auto"), ("light", "Light"), ("dark", "Dark")] {
                     let on = w.text_mode == id;
@@ -1106,9 +1116,14 @@ impl Studio {
                             .into_any_element(),
                     );
                 }
-                rk.push(h_flex().w_full().gap_1().children(ink_row).into_any_element());
+                rk.push(Self::card(
+                    &p,
+                    None,
+                    "Text ink",
+                    "Auto follows the surface.",
+                    h_flex().w(px(240.)).gap_1().children(ink_row).into_any_element(),
+                ));
 
-                rk.push(Self::wgt_caption(&p, "SNAP POSITION"));
                 let mut snap_row: Vec<AnyElement> = Vec::new();
                 for (id, label) in litewall_core::widgets::WIDGET_SNAP_PRESETS {
                     let id_s = id.to_string();
@@ -1166,13 +1181,22 @@ impl Studio {
                             .into_any_element(),
                     );
                 }
-                rk.push(h_flex().w_full().flex_wrap().gap_1().children(snap_row).into_any_element());
+                rk.push(Self::card(
+                    &p,
+                    None,
+                    "Snap position",
+                    "Place it in a corner or edge of its monitor.",
+                    h_flex().flex_wrap().gap_1().children(snap_row).into_any_element(),
+                ));
 
                 let param_label = litewall_core::widgets::find_catalog(&w.kind)
                     .map(|e| e.param_label)
                     .unwrap_or("Option");
-                rk.push(Self::wgt_caption(&p, &format!("{} (ENTER TO SAVE)", param_label.to_uppercase())));
-                rk.push(
+                rk.push(Self::card(
+                    &p,
+                    None,
+                    param_label,
+                    "Enter to save.",
                     div()
                         .w_full()
                         .h(px(28.))
@@ -1185,50 +1209,38 @@ impl Studio {
                         .items_center()
                         .child(Input::new(&self.widget_param_state).appearance(false).px_0())
                         .into_any_element(),
-                );
-
-                let slider_row = |p: &Palette, caption: &str, value: String, slider: AnyElement| {
-                    v_flex()
-                        .w_full()
-                        .gap_1()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.text_secondary)
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child(caption.to_string()),
-                                )
-                                .child(div().text_xs().text_color(p.text_secondary).child(value)),
-                        )
-                        .child(slider)
-                        .into_any_element()
-                };
-                rk.push(slider_row(
-                    &p,
-                    "SCALE",
-                    format!("{}%", w.scale_pct),
-                    self.slider_for(14, self.widget_scale_slider.clone(), &p, cx),
                 ));
-                rk.push(slider_row(
+
+                rk.push(Self::card(
                     &p,
-                    "OPACITY",
-                    format!("{}%", w.opacity_pct),
-                    self.slider_for(15, self.widget_opacity_slider.clone(), &p, cx),
+                    None,
+                    "Scale",
+                    &format!("{}% of native size.", w.scale_pct),
+                    div()
+                        .w(px(200.))
+                        .flex_1()
+                        .min_w(px(140.))
+                        .child(self.slider_for(14, self.widget_scale_slider.clone(), &p, cx))
+                        .into_any_element(),
+                ));
+                rk.push(Self::card(
+                    &p,
+                    None,
+                    "Opacity",
+                    &format!("{}% opaque.", w.opacity_pct),
+                    div()
+                        .w(px(200.))
+                        .flex_1()
+                        .min_w(px(140.))
+                        .child(self.slider_for(15, self.widget_opacity_slider.clone(), &p, cx))
+                        .into_any_element(),
                 ));
             }
         }
         rk.push(
-            Button::new("wgt-restore")
-                .label("Restore (widgets off)")
-                .w_full()
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.send_widgets_restore(cx);
-                }))
-                .into_any_element(),
+            Self::card_button(&p, "wgt-restore", "Restore (widgets off)".into(), cx, |this, cx| {
+                this.send_widgets_restore(cx);
+            }),
         );
 
         let right_pane = div()

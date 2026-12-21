@@ -325,6 +325,10 @@ pub(crate) struct Studio {
     pub(crate) preferences_tab: i32,
     /// Startup-task state as last answered by the engine (`None` = unknown).
     pub(crate) startup_known: Option<bool>,
+    /// Day/night edits set this; `render_preferences` drains it into
+    /// an immediate engine settings send (the slot logic is
+    /// engine-side, so Apply-only would leave the buttons inert).
+    pub(crate) send_engine_settings_pending: bool,
     /// Page transition: the page shown before the last switch and when it
     /// switched; the entering page animates in over this window.
     pub(crate) page_anim_from: i32,
@@ -608,6 +612,8 @@ impl Studio {
                             this.settings.night_path = typed;
                         }
                         save_settings(&this.settings);
+                        // Engine-side slot logic: send now, not on Apply.
+                        this.send_engine_settings_pending = true;
                         cx.notify();
                     }
                 }),
@@ -907,6 +913,7 @@ impl Studio {
             settings0.hotkey_selector.clone()
         };
         hotkey::start(&start_binding);
+        let mut hk_fail_key: Option<String> = None;
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(50)).await;
             if hotkey::take()
@@ -930,6 +937,30 @@ impl Studio {
             }
             if gone {
                 break;
+            }
+            // Surface a failed hotkey registration once per distinct
+            // failure set: a taken Win+W must not fail silently.
+            let failed: Vec<String> = hotkey::registration_status()
+                .into_iter()
+                .filter(|(_, ok)| !*ok)
+                .map(|(label, _)| label)
+                .collect();
+            if !failed.is_empty() {
+                let key = failed.join(",");
+                if hk_fail_key != Some(key.clone()) {
+                    hk_fail_key = Some(key);
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.toast(
+                            format!(
+                                "Shortcut not registered (taken by another app?): {}",
+                                failed.join(", ")
+                            ),
+                            cx,
+                        );
+                    });
+                }
+            } else {
+                hk_fail_key = None;
             }
         })
         .detach();
@@ -1261,6 +1292,7 @@ impl Studio {
             widgets_tab: 0,
             preferences_tab: 0,
             startup_known: None,
+            send_engine_settings_pending: false,
             page_anim_from: layout::PAGE_WALLPAPER,
             page_anim_at: std::time::Instant::now() - Duration::from_secs(10),
             toasts: Vec::new(),
@@ -2327,6 +2359,31 @@ impl Studio {
         cx.notify();
     }
 
+    /// Sends the current settings document to the engine now (the
+    /// Apply-on-Preferences path, extracted so day/night edits —
+    /// whose whole effect lives engine-side in the auto-switch slot
+    /// logic — take effect without hunting for Apply).
+    pub(crate) fn send_engine_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = crate::state::engine_settings(&self.settings);
+        cx.spawn(async move |this, cx| {
+            let (result, now) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = engine::set_settings(&settings).map(|_| ());
+                    (result, engine::status())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = result {
+                    this.note = Some(e);
+                }
+                this.playing = now;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn apply(&mut self, cx: &mut Context<Self>) {
         // On the Preferences page Apply sends the settings document itself (no video
         // change); on the Wallpaper page it plays the selected video with them.
@@ -2680,15 +2737,21 @@ impl Studio {
         self.settings.monitor_mode = mode.to_string();
         save_settings(&self.settings);
         let mode = mode.to_string();
+        // A mode change can make the engine restart its media domain;
+        // show busy until the reply lands instead of looking frozen.
+        self.busy = Some("mode");
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let _ = cx
                 .background_executor()
                 .spawn(async move { engine::set_monitor_mode(&mode) })
                 .await;
-            let _ = this.update(cx, |this, cx| cx.notify());
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                cx.notify();
+            });
         })
         .detach();
-        cx.notify();
     }
 
     pub(crate) fn apply_quality_preset(&mut self, name: &str, cx: &mut Context<Self>) {

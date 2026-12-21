@@ -1,16 +1,18 @@
-//! Performance page: flow layout, two columns (live stats | engine actions),
-//! no `ctl()` rects. `sc` is only consulted for the right pane's width.
+//! Performance page: RF card language — heading, then one bordered
+//! card per stat group (rows inside), the autostart switch card, and
+//! the Apply footer. `perf_stats_body` is shared with the Desktop
+//! page's Live Stats tab, so it stays a pure body (no page heading).
+//! The autostart card mirrors Preferences: state from
+//! `query_startup()` (cached in `startup_known`), toggled via
+//! register/unregister on the background executor.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::engine;
-use crate::layout;
 use crate::palette::Palette;
-use crate::{glyph, Studio};
+use crate::Studio;
 
 /// Numeric top-level status field, formatted or `–`.
 fn top_num(raw: &serde_json::Value, key: &str) -> String {
@@ -31,13 +33,14 @@ impl Studio {
         Self::pref_caption(p, text)
     }
 
+    /// One stat row inside a group card: label left (secondary),
+    /// value right (text), 26px, full width, no own tile fill — the
+    /// card shell carries the fill now.
     pub(crate) fn perf_row(p: &Palette, label: &str, value: String) -> AnyElement {
         h_flex()
             .w_full()
             .h(px(26.))
             .px_3()
-            .rounded(px(6.))
-            .bg(p.tile_bg)
             .items_center()
             .justify_between()
             .child(div().text_sm().text_color(p.text_secondary).child(label.to_string()))
@@ -45,15 +48,45 @@ impl Studio {
             .into_any_element()
     }
 
-    /// Live-stats column (engine state, counters, memory, adaptive, tool
-    /// notes) as a flow body — used by the Desktop page's Live Stats tab.
+    /// The `shell` every stat group sits in (same radius/border/fill
+    /// as `cards::card`), with the rows stacked inside.
+    fn perf_group(p: &Palette, rows: Vec<AnyElement>) -> AnyElement {
+        v_flex()
+            .w_full()
+            .rounded(px(8.))
+            .bg(p.hover)
+            .border_1()
+            .border_color(p.border)
+            .p(px(4.))
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// Live-stats body (engine state, counters, memory, adaptive,
+    /// tool notes, displays) as grouped cards — used by the
+    /// Performance page and the Desktop page's Live Stats tab.
     pub(crate) fn perf_stats_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
-        let fg = p.text;
+        // Resolve the startup state once (same story as Preferences):
+        // the card toggles the engine's startup task, so an unknown
+        // state would flip the wrong way.
+        if self.startup_known.is_none() {
+            cx.spawn(async move |this, cx| {
+                let got = cx
+                    .background_executor()
+                    .spawn(async { engine::query_startup().ok() })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(v) = got {
+                        this.startup_known =
+                            Some(v.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false));
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let muted = p.text_secondary;
-        let border = p.divider;
-        let hover = p.hover;
-        let sel = p.selection;
 
         let (state_txt, dec_txt, fps_txt, mem_txt, up_txt, out_txt, err_txt) =
             match &self.playing {
@@ -85,7 +118,7 @@ impl Studio {
                 ),
             };
 
-        let mut stat_rows: Vec<AnyElement> = vec![
+        let mut live_rows: Vec<AnyElement> = vec![
             Self::perf_row(&p, "Engine state", state_txt),
             Self::perf_row(&p, "Decoders", dec_txt),
             Self::perf_row(&p, "Presents", fps_txt),
@@ -93,6 +126,28 @@ impl Studio {
             Self::perf_row(&p, "Outputs", out_txt),
             Self::perf_row(&p, "Engine uptime", up_txt),
         ];
+        if !err_txt.is_empty() {
+            live_rows.push(
+                div()
+                    .w_full()
+                    .h(px(26.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .bg(p.selection)
+                    .text_xs()
+                    .text_color(p.danger)
+                    .child(err_txt)
+                    .into_any_element(),
+            );
+        }
+
+        let mut body = v_flex().w_full().gap_1();
+        body = body
+            .child(Self::perf_heading(&p, "Live stats"))
+            .child(Self::perf_group(&p, live_rows));
+
         if let Some(n) = &self.playing {
             let raw = &n.raw;
             let num = |block: &str, key: &str| -> String {
@@ -110,7 +165,7 @@ impl Studio {
                     .to_string()
             };
             let lc = "lifetime_counters";
-            stat_rows.push(Self::perf_heading(&p, "Lifetime counters"));
+            let mut counter_rows: Vec<AnyElement> = Vec::new();
             for (label, key) in [
                 ("Decoded samples", "decoded_samples"),
                 ("Dropped stale", "dropped_stale"),
@@ -118,10 +173,14 @@ impl Studio {
                 ("Decode requests", "decode_requests"),
                 ("Loops", "loops"),
             ] {
-                stat_rows.push(Self::perf_row(&p, label, num(lc, key)));
+                counter_rows.push(Self::perf_row(&p, label, num(lc, key)));
             }
-            stat_rows.push(Self::perf_heading(&p, "Memory & handles"));
-            stat_rows.push(Self::perf_row(&p, "GPU memory", {
+            body = body
+                .child(Self::perf_heading(&p, "Lifetime counters"))
+                .child(Self::perf_group(&p, counter_rows));
+
+            let mut mem_rows: Vec<AnyElement> = Vec::new();
+            mem_rows.push(Self::perf_row(&p, "GPU memory", {
                 let gb = raw
                     .get("memory_attribution")
                     .and_then(|b| b.get("gpu_memory"))
@@ -129,10 +188,10 @@ impl Studio {
                     .unwrap_or(0.0);
                 if gb > 0.0 { format!("{:.1} GB", gb / 1_073_741_824.0) } else { "–".into() }
             }));
-            stat_rows.push(Self::perf_row(&p, "Retained frames", num("memory_attribution", "retained_distinct_frames")));
-            stat_rows.push(Self::perf_row(&p, "Producers", num("memory_attribution", "producer_count")));
-            stat_rows.push(Self::perf_row(&p, "Adapter domains", num("memory_attribution", "adapter_domain_count")));
-            stat_rows.push(Self::perf_row(&p, "Swapchain est.", {
+            mem_rows.push(Self::perf_row(&p, "Retained frames", num("memory_attribution", "retained_distinct_frames")));
+            mem_rows.push(Self::perf_row(&p, "Producers", num("memory_attribution", "producer_count")));
+            mem_rows.push(Self::perf_row(&p, "Adapter domains", num("memory_attribution", "adapter_domain_count")));
+            mem_rows.push(Self::perf_row(&p, "Swapchain est.", {
                 let mb = raw
                     .get("memory_attribution")
                     .and_then(|b| b.get("swapchain_estimate_bytes"))
@@ -140,59 +199,59 @@ impl Studio {
                     .unwrap_or(0.0);
                 if mb > 0.0 { format!("{:.1} MB", mb / 1_048_576.0) } else { "–".into() }
             }));
-            stat_rows.push(Self::perf_row(&p, "Handles", top_num(raw, "handle_count")));
-            stat_rows.push(Self::perf_row(&p, "GDI objects", top_num(raw, "gdi_objects")));
-            stat_rows.push(Self::perf_row(&p, "USER objects", top_num(raw, "user_objects")));
-            stat_rows.push(Self::perf_row(&p, "QoS transitions", top_num(raw, "qos_transitions")));
-            stat_rows.push(Self::perf_row(&p, "Hibernated", {
+            mem_rows.push(Self::perf_row(&p, "Handles", top_num(raw, "handle_count")));
+            mem_rows.push(Self::perf_row(&p, "GDI objects", top_num(raw, "gdi_objects")));
+            mem_rows.push(Self::perf_row(&p, "USER objects", top_num(raw, "user_objects")));
+            mem_rows.push(Self::perf_row(&p, "QoS transitions", top_num(raw, "qos_transitions")));
+            mem_rows.push(Self::perf_row(&p, "Hibernated", {
                 let h = raw.get("hibernated").and_then(|v| v.as_bool()).unwrap_or(false);
                 let c = raw.get("hibernated_count").and_then(|v| v.as_u64()).unwrap_or(0);
                 if h { format!("yes ({c})") } else { format!("no ({c})") }
             }));
-            stat_rows.push(Self::perf_row(&p, "Notifications sent", top_num(raw, "notifications_sent")));
-            stat_rows.push(Self::perf_heading(&p, "Adaptive governor"));
+            mem_rows.push(Self::perf_row(&p, "Notifications sent", top_num(raw, "notifications_sent")));
+            body = body
+                .child(Self::perf_heading(&p, "Memory & handles"))
+                .child(Self::perf_group(&p, mem_rows));
+
+            let mut gov_rows: Vec<AnyElement> = Vec::new();
             let tier = txt("adaptive", "tier");
             if !tier.is_empty() {
-                stat_rows.push(Self::perf_row(&p, "Tier", tier));
+                gov_rows.push(Self::perf_row(&p, "Tier", tier));
             }
-            stat_rows.push(Self::perf_row(&p, "Governor level", num("adaptive", "governor_level")));
-            stat_rows.push(Self::perf_row(&p, "CPU (adaptive)", format!("{}%", num("adaptive", "last_cpu_pct"))));
-            stat_rows.push(Self::perf_row(&p, "Render scale", format!("{}%", num("adaptive", "render_scale_pct"))));
-            stat_rows.push(Self::perf_row(&p, "Adaptive FPS cap", num("adaptive", "adaptive_fps_cap")));
-            stat_rows.push(Self::perf_heading(&p, "Desktop tools"));
+            gov_rows.push(Self::perf_row(&p, "Governor level", num("adaptive", "governor_level")));
+            gov_rows.push(Self::perf_row(&p, "CPU (adaptive)", format!("{}%", num("adaptive", "last_cpu_pct"))));
+            gov_rows.push(Self::perf_row(&p, "Render scale", format!("{}%", num("adaptive", "render_scale_pct"))));
+            gov_rows.push(Self::perf_row(&p, "Adaptive FPS cap", num("adaptive", "adaptive_fps_cap")));
+            body = body
+                .child(Self::perf_heading(&p, "Adaptive governor"))
+                .child(Self::perf_group(&p, gov_rows));
+
+            let mut tool_rows: Vec<AnyElement> = Vec::new();
             if !n.taskbar_note.is_empty() {
-                stat_rows.push(Self::perf_row(&p, "Taskbar", n.taskbar_note.clone()));
+                tool_rows.push(Self::perf_row(&p, "Taskbar", n.taskbar_note.clone()));
             }
             if !n.hud_note.is_empty() {
-                stat_rows.push(Self::perf_row(&p, "HUD", n.hud_note.clone()));
+                tool_rows.push(Self::perf_row(&p, "HUD", n.hud_note.clone()));
             }
             if !n.start_menu_note.is_empty() {
-                stat_rows.push(Self::perf_row(&p, "Start menu", n.start_menu_note.clone()));
+                tool_rows.push(Self::perf_row(&p, "Start menu", n.start_menu_note.clone()));
             }
             if !n.widgets_note.is_empty() {
-                stat_rows.push(Self::perf_row(&p, "Widgets", n.widgets_note.clone()));
+                tool_rows.push(Self::perf_row(&p, "Widgets", n.widgets_note.clone()));
             }
             if !n.radial_note.is_empty() {
-                stat_rows.push(Self::perf_row(&p, "Radial", n.radial_note.clone()));
+                tool_rows.push(Self::perf_row(&p, "Radial", n.radial_note.clone()));
+            }
+            if !tool_rows.is_empty() {
+                body = body
+                    .child(Self::perf_heading(&p, "Desktop tools"))
+                    .child(Self::perf_group(&p, tool_rows));
             }
         }
-        if !err_txt.is_empty() {
-            stat_rows.push(
-                div()
-                    .w_full()
-                    .h(px(26.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .bg(sel)
-                    .text_xs()
-                    .text_color(p.danger)
-                    .child(err_txt)
-                    .into_any_element(),
-            );
-        }
 
+        // Displays summary: one row per engine output. A held output
+        // names its pause reason here instead of reading as a global
+        // freeze; empty = presenting.
         let mut display_rows: Vec<AnyElement> = Vec::new();
         match &self.playing {
             Some(n) if !n.monitors.is_empty() => {
@@ -203,8 +262,6 @@ impl Studio {
                             .w_full()
                             .h(px(26.))
                             .px_3()
-                            .rounded(px(6.))
-                            .bg(hover)
                             .items_center()
                             .justify_between()
                             .child(
@@ -220,9 +277,6 @@ impl Studio {
                                     .child(if *primary { "Primary" } else { "" }),
                             )
                             .child(
-                                // Per-output pause scope: a held display
-                                // names its gate here instead of reading
-                                // as a global freeze. Empty = presenting.
                                 div()
                                     .text_xs()
                                     .text_color(p.danger)
@@ -241,92 +295,67 @@ impl Studio {
                     .px_3()
                     .flex()
                     .items_center()
-                    .rounded(px(6.))
-                    .bg(hover)
                     .text_sm()
                     .text_color(muted)
                     .child("Engine not running — displays appear here once it starts")
                     .into_any_element(),
             ),
         }
-
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(Self::perf_heading(&p, "Live stats"))
-            .children(stat_rows)
+        body = body
             .child(Self::perf_heading(&p, "Displays"))
-            .children(display_rows)
+            .child(Self::perf_group(&p, display_rows));
+
+        // Start-with-Windows: engine startup task, toggled off the
+        // background executor (Preferences' pattern). State word from
+        // `startup_known` once the query lands; before that the
+        // switch shows the settings fallback.
+        let startup_on = self.startup_known.unwrap_or(self.settings.start_with_windows);
+        let startup_note = match self.startup_known {
+            Some(true) => "Registered — the engine starts with Windows.",
+            Some(false) => "Not registered.",
+            None => "Asking the engine…",
+        };
+        body = body
             .child(Self::perf_heading(&p, "Engine"))
-            .child(Self::perf_caption(&p, "START WITH WINDOWS"))
+            .child(Self::card(
+                &p,
+                Some('\u{E895}'),
+                "Start RustyWallpaper at logon",
+                startup_note,
+                self.switch_control(&p, "perf-autostart", startup_on, cx, |this, cx| {
+                    let next = !this
+                        .startup_known
+                        .unwrap_or(this.settings.start_with_windows);
+                    this.settings.start_with_windows = next;
+                    this.startup_known = Some(next);
+                    crate::state::save_settings(&this.settings);
+                    cx.spawn(async move |this, cx| {
+                        let _ = cx
+                            .background_executor()
+                            .spawn(async move { engine::set_startup(next) })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.playing = engine::status();
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                    cx.notify();
+                }),
+            ))
+            .child(Self::card(
+                &p,
+                Some('\u{E946}'),
+                &format!("RustyWallpaper {} · engine {}", env!("CARGO_PKG_VERSION"), "3.0.1"),
+                "Open-source live wallpapers: video, GIF and (soon) web, with live transitions and one shared decoder across monitors.",
+                div().into_any_element(),
+            ))
             .child(
-                h_flex()
-                    .id("perf-autostart")
-                    .w_full()
-                    .h(px(28.))
-                    .px_3()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(hover)
-                    .hover(|s| s.bg(sel))
-                    .text_sm()
-                    .items_center()
-                    .justify_between()
-                    .child("Start RustyWallpaper at logon")
-                    .child(glyph('\u{E720}', 11., muted))
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                        cx.spawn(async move |this, cx| {
-                            let (result, now) = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    let q = engine::call(&["--query-startup"]);
-                                    let on = q
-                                        .as_ref()
-                                        .map(|v| {
-                                            v.get("enabled")
-                                                .and_then(|e| e.as_bool())
-                                                .unwrap_or(false)
-                                        })
-                                        .unwrap_or(false);
-                                    let verb = if on {
-                                        "--unregister-startup"
-                                    } else {
-                                        "--register-startup"
-                                    };
-                                    let r = engine::call(&[verb]);
-                                    (r.map(|_| ()), engine::status())
-                                })
-                                .await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.note = result.err();
-                                this.playing = now;
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                    })),
-            )
-            .child(Self::perf_caption(&p, "ABOUT"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!(
-                        "RustyWallpaper {} · engine {}\nOpen-source live wallpapers: video, GIF and (soon) web, with live transitions and one shared decoder across monitors.",
-                        env!("CARGO_PKG_VERSION"),
-                        "3.0.1"
-                    )),
-            )
-            .child(
-                Button::new("perf-apply")
-                    .label("Apply")
-                    .primary()
-                    .w_full()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.apply(cx);
-                    })),
-            )
-            .into_any_element()
+                Self::card_button(&p, "perf-apply", "Apply".into(), cx, |this, cx| {
+                    this.apply(cx);
+                }),
+            );
+
+        body.into_any_element()
     }
 }

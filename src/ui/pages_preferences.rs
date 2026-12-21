@@ -220,6 +220,12 @@ impl Studio {
     }
 
     pub(crate) fn render_preferences(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // Drain a queued day/night send (set by closures that have
+        // no Context — segment picks, field Enters, hour steppers).
+        if self.send_engine_settings_pending {
+            self.send_engine_settings_pending = false;
+            self.send_engine_settings(cx);
+        }
         let p = self.p;
         let fg = p.text;
         let muted = p.text_secondary;
@@ -751,7 +757,14 @@ impl Studio {
                 &[("off", "Off"), ("theme", "Theme"), ("schedule", "Schedule")],
                 &self.settings.auto_switch_mode,
                 cx,
-                |this, v| this.settings.auto_switch_mode = v.to_string(),
+                |this, v| {
+                    this.settings.auto_switch_mode = v.to_string();
+                    crate::state::save_settings(&this.settings);
+                    // The slot logic lives engine-side; send now so
+                    // picking Theme/Schedule switches immediately,
+                    // not on the next Apply.
+                    this.send_engine_settings_pending = true;
+                },
             ),
         );
         let day_card = Self::card(
@@ -783,6 +796,7 @@ impl Studio {
                     |this, cx| {
                         this.settings.day_hour = (this.settings.day_hour + 1) % 24;
                         save_settings(&this.settings);
+                        this.send_engine_settings_pending = true;
                         cx.notify();
                     },
                 ),
@@ -795,6 +809,7 @@ impl Studio {
                     |this, cx| {
                         this.settings.night_hour = (this.settings.night_hour + 1) % 24;
                         save_settings(&this.settings);
+                        this.send_engine_settings_pending = true;
                         cx.notify();
                     },
                 ),

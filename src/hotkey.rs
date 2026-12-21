@@ -18,6 +18,10 @@ pub const DEFAULT_LABEL: &str = "Win+W";
 
 static HITS: OnceLock<Mutex<Receiver<()>>> = OnceLock::new();
 static WANTED: OnceLock<Mutex<String>> = OnceLock::new();
+/// (binding label, registered?) for every effective binding, so the
+/// studio can say "Win+W is taken by another app" instead of the
+/// hotkey silently doing nothing.
+static STATUS: OnceLock<Mutex<Vec<(String, bool)>>> = OnceLock::new();
 
 const ID_BASE: i32 = 0x5257; // "RW"
 
@@ -71,6 +75,23 @@ pub fn parse(text: &str) -> Option<(u32, u32)> {
     }
 }
 
+/// Per-binding registration outcomes (label, ok) from the last
+/// (re-)registration pass. Empty before the thread first runs.
+pub fn registration_status() -> Vec<(String, bool)> {
+    STATUS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|v| (*v).clone())
+        .unwrap_or_default()
+}
+
+fn set_status(v: Vec<(String, bool)>) {
+    let cell = STATUS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut s) = cell.lock() {
+        *s = v;
+    }
+}
+
 /// Effective bindings: the user combo (if it parses) plus ALWAYS.
 pub fn bindings(user: &str) -> Vec<(u32, u32)> {
     let mut out: Vec<(u32, u32)> = Vec::new();
@@ -121,17 +142,51 @@ pub fn start(user: &str) {
             };
 
             let mut registered: Vec<(u32, u32)> = Vec::new();
+            let mut labels: Vec<String> = Vec::new();
             let mut msg = MSG::default();
             loop {
-                let cur = bindings(&wanted());
+                let user = wanted();
+                let cur = bindings(&user);
+                // Labels for status: the user binding first, then the
+                // baked-in ones in ALWAYS order.
+                let mut cur_labels: Vec<String> = Vec::new();
+                let mut seen: Vec<(u32, u32)> = Vec::new();
+                if let Some(b) = parse(&user) {
+                    cur_labels.push(if user.trim().is_empty() { LABEL.to_string() } else { user.trim().to_string() });
+                    seen.push(b);
+                }
+                for a in ALWAYS {
+                    if let Some(b) = parse(a) {
+                        if !seen.contains(&b) {
+                            cur_labels.push(a.to_string());
+                            seen.push(b);
+                        }
+                    }
+                }
                 if cur != registered {
                     for (i, _) in registered.iter().enumerate() {
                         let _ = UnregisterHotKey(None, ID_BASE + i as i32);
                     }
-                    registered = cur;
-                    for (i, (m, v)) in registered.iter().enumerate() {
-                        let _ = RegisterHotKey(None, ID_BASE + i as i32, HOT_KEY_MODIFIERS(*m), *v);
+                    // Only successes are recorded as registered — a
+                    // failed bind (Win+W owned by another app) must
+                    // retry next pass instead of looking done.
+                    let mut next_registered: Vec<(u32, u32)> = Vec::new();
+                    let mut next_labels: Vec<String> = Vec::new();
+                    let mut status_out: Vec<(String, bool)> = Vec::new();
+                    for (i, (m, v)) in cur.iter().enumerate() {
+                        let ok = RegisterHotKey(None, ID_BASE + i as i32, HOT_KEY_MODIFIERS(*m), *v).is_ok();
+                        status_out.push((
+                            cur_labels.get(i).cloned().unwrap_or_else(|| "?".into()),
+                            ok,
+                        ));
+                        if ok {
+                            next_registered.push((*m, *v));
+                            next_labels.push(cur_labels.get(i).cloned().unwrap_or_default());
+                        }
                     }
+                    registered = next_registered;
+                    labels = next_labels;
+                    set_status(status_out);
                 }
                 // Drain the thread queue, then poll for a preference change.
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {

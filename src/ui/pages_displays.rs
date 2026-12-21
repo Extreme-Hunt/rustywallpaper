@@ -167,7 +167,6 @@ impl Studio {
                         .border_color(if *primary { p.accent } else { p.divider })
                         .overflow_hidden()
                         .bg(p.tile_bg)
-                        .cursor_pointer()
                         .child(
                             v_flex()
                                 .size_full()
@@ -231,29 +230,6 @@ impl Studio {
                                         ),
                                 ),
                         )
-                        .on_click(cx.listener({
-                            let name = name.clone();
-                            move |this, _: &ClickEvent, _, cx| {
-                                // Assign the library's selected wallpaper.
-                                if let Some(sel) = this
-                                    .selected
-                                    .and_then(|i| this.videos.get(i))
-                                    .cloned()
-                                {
-                                    let _ = poster_for(&sel);
-                                    this.settings
-                                        .monitor_assignments
-                                        .insert(name.clone(), sel.to_string_lossy().into_owned());
-                                    save_settings(&this.settings);
-                                    this.sync_monitor_assignments(cx);
-                                    this.toast(
-                                        format!("{} assigned to selected wallpaper", name),
-                                        cx,
-                                    );
-                                }
-                                cx.notify();
-                            }
-                        }))
                         .into_any_element(),
                 );
             }
@@ -357,97 +333,69 @@ impl Studio {
                 cx.notify();
             };
             cards.push(
-                v_flex()
-                    .w_full()
-                    .gap_1()
-                    .p(px(13.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(p.divider)
-                    .bg(p.tile_bg)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(p.text)
-                                    .truncate()
-                                    .child(format!(
-                                        "{}{}",
-                                        name,
-                                        if *primary { " · primary" } else { "" }
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .px(px(7.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(p.divider)
-                                    .text_size(px(11.5))
-                                    .text_color(p.text_secondary)
-                                    .child(kind),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_1()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(p.text_secondary)
-                                    .truncate()
-                                    .child(format!("{}×{} · {}", w, h, short)),
-                            )
-                            .child(Self::pref_button(
-                                &p,
-                                format!("disp-prev-{idx}"),
-                                "‹".into(),
-                                false,
-                                cx,
-                                {
-                                    let n = name.clone();
-                                    move |this, cx| step(this, &n, -1, cx)
-                                },
-                            ))
-                            .child(Self::pref_button(
-                                &p,
-                                format!("disp-next-{idx}"),
-                                "›".into(),
-                                false,
-                                cx,
-                                {
-                                    let n = name.clone();
-                                    move |this, cx| step(this, &n, 1, cx)
-                                },
-                            ))
-                            .child(Self::pref_button(
-                                &p,
-                                format!("disp-clear-{idx}"),
-                                if assigned { "Shared".into() } else { "—".into() },
-                                assigned,
-                                cx,
-                                {
-                                    let n = name.clone();
-                                    move |this, cx| {
-                                        this.settings.monitor_assignments.remove(&n);
-                                        save_settings(&this.settings);
-                                        this.sync_monitor_assignments(cx);
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                    )
-                    .into_any_element(),
+                Self::card(
+                    &p,
+                    Some('\u{E7F4}'),
+                    &format!(
+                        "{}{}",
+                        name,
+                        if *primary { " · primary" } else { "" }
+                    ),
+                    &format!("{}×{} · {}", w, h, short),
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            div()
+                                .px(px(7.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(p.divider)
+                                .text_size(px(11.5))
+                                .text_color(p.text_secondary)
+                                .child(kind),
+                        )
+                        .child(Self::pref_button(
+                            &p,
+                            format!("disp-prev-{idx}"),
+                            "‹".into(),
+                            false,
+                            cx,
+                            {
+                                let n = name.clone();
+                                move |this, cx| step(this, &n, -1, cx)
+                            },
+                        ))
+                        .child(Self::pref_button(
+                            &p,
+                            format!("disp-next-{idx}"),
+                            "›".into(),
+                            false,
+                            cx,
+                            {
+                                let n = name.clone();
+                                move |this, cx| step(this, &n, 1, cx)
+                            },
+                        ))
+                        .child(Self::pref_button(
+                            &p,
+                            format!("disp-clear-{idx}"),
+                            if assigned { "Shared".into() } else { "—".into() },
+                            assigned,
+                            cx,
+                            {
+                                let n = name.clone();
+                                move |this, cx| {
+                                    this.settings.monitor_assignments.remove(&n);
+                                    save_settings(&this.settings);
+                                    this.sync_monitor_assignments(cx);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .into_any_element(),
+                ),
             );
         }
 
@@ -470,43 +418,53 @@ impl Studio {
                             .py_4()
                             .gap_3()
                             .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_start()
-                                    .gap_2()
+                                v_flex()
+                                    .gap_0()
                                     .child(
-                                        v_flex()
-                                            .gap_0()
-                                            .child(
-                                                div()
-                                                    .text_lg()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(p.text)
-                                                    .child("Displays"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .text_color(p.text_secondary)
-                                                    .child("Choose a layout mode, or click a monitor to give it the selected wallpaper"),
-                                            ),
+                                        div()
+                                            .text_lg()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child("Displays"),
                                     )
-                                    .child(div().flex_1())
-                                    .child(mode_row),
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(p.text_secondary)
+                                            .child("Pick the layout, then assign each display its wallpaper below."),
+                                    ),
+                            )
+                            .child(
+                                Self::card(
+                                    &p,
+                                    Some('\u{E7F4}'),
+                                    "Layout mode",
+                                    "Per Display gives each monitor its own wallpaper. Clone mirrors one everywhere; Span stitches one across all displays.",
+                                    mode_row,
+                                ),
                             )
                             .child(
                                 div()
                                     .w_full()
                                     .p(px(13.))
-                                    .rounded(px(6.))
+                                    .rounded(px(8.))
                                     .border_1()
-                                    .border_color(p.divider)
-                                    .bg(p.tile_bg)
+                                    .border_color(p.border)
+                                    .bg(p.hover)
                                     .child(
                                 v_flex()
                                     .w_full()
                                     .gap_1()
                                     .child(div().w_full().flex().justify_center().child(canvas))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .justify_center()
+                                            .text_xs()
+                                            .text_color(p.text_secondary)
+                                            .child("Map only — assign below, on each display's card."),
+                                    )
                                     .when(detected_only && !monitors.is_empty(), |d| {
                                         d.child(
                                             div()
