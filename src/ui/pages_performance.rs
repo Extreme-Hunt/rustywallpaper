@@ -1,11 +1,14 @@
-//! Performance page: RF card language — heading, then one bordered
-//! card per stat group (rows inside), the autostart switch card, and
-//! the Apply footer. `perf_stats_body` is shared with the Desktop
-//! page's Live Stats tab, so it stays a pure body (no page heading).
+//! Performance page: read-only engine numbers — big tiles on top,
+//! then one bordered card per stat group (rows inside), the
+//! autostart switch card and the version card. Its own page now
+//! (header "Performance"), not the Desktop page's Live Stats tab.
+//! `perf_stats_body` stays a pure body so the hidden Desktop page
+//! can still compose it. The page-level Apply is the header's.
 //! The autostart card mirrors Preferences: state from
 //! `query_startup()` (cached in `startup_known`), toggled via
 //! register/unregister on the background executor.
 
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -349,13 +352,119 @@ impl Studio {
                 &format!("RustyWallpaper {} · engine {}", env!("CARGO_PKG_VERSION"), "3.0.1"),
                 "Open-source live wallpapers: video, GIF and (soon) web, with live transitions and one shared decoder across monitors.",
                 div().into_any_element(),
-            ))
-            .child(
-                Self::card_button(&p, "perf-apply", "Apply".into(), cx, |this, cx| {
-                    this.apply(cx);
-                }),
-            );
+            ));
 
         body.into_any_element()
     }
+    /// Standalone Performance page: scroll pane (view-owned handle +
+    /// sibling scrollbar, the scroll contract) holding the big-number
+    /// tiles over the shared stats body. Read-only apart from the
+    /// autostart card inside the body.
+    pub(crate) fn render_performance_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.p;
+        // Big four tiles: the numbers a glance wants, before groups.
+        let (state_txt, fps_txt, mem_txt, dec_txt) = match &self.playing {
+            Some(n) => {
+                let dt = self.perf_prev_at.elapsed().as_secs_f64().max(0.001);
+                let per_sec = if n.presents >= self.perf_prev_presents {
+                    (n.presents - self.perf_prev_presents) as f64 / dt
+                } else {
+                    0.0
+                };
+                (
+                    if n.state.is_empty() { "not running".to_string() } else { n.state.clone() },
+                    format!("{per_sec:.1}/s"),
+                    format!("{:.0} MB", n.private_mb),
+                    format!("{}", n.decoders),
+                )
+            }
+            None => ("polling…".into(), "–".into(), "–".into(), "–".into()),
+        };
+        let tile = |label: &str, value: String| {
+            div()
+                .flex_1()
+                .min_w(px(120.))
+                .p(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.hover)
+                .child(
+                    v_flex()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .child(label.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .child(value),
+                        )
+                        .into_any_element(),
+                )
+                .into_any_element()
+        };
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .id("performance-body")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.performance_scroll)
+                    .px_5()
+                    .py_4()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(1020.))
+                            .mx_auto()
+                            .gap_2()
+                            .child(
+                                v_flex()
+                                    .gap_0()
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child("Performance"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(p.text_secondary)
+                                            .child("What the engine is doing right now. Read-only — settings live on their own pages."),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .children([
+                                        tile("Engine state", state_txt),
+                                        tile("Presents", fps_txt),
+                                        tile("Engine memory (private)", mem_txt),
+                                        tile("Decoders", dec_txt),
+                                    ]),
+                            )
+                            .child(self.perf_stats_body(cx)),
+                    ),
+            )
+            .child(
+                Scrollbar::vertical(&self.performance_scroll)
+                    .id("performance-scrollbar")
+                    .mode(ScrollbarMode::Scrolling),
+            )
+            .into_any_element()
+    }
+
 }

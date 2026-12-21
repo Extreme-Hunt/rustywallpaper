@@ -25,7 +25,6 @@ impl Studio {
         sel_size: f64,
         sel_poster: Option<std::path::PathBuf>,
         sel_path: Option<std::path::PathBuf>,
-        drawer_open: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.p;
@@ -73,11 +72,6 @@ impl Studio {
                 })
                 .collect::<Vec<_>>(),
         );
-    let monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
-        .playing
-        .as_ref()
-        .map(|n| n.monitors.clone())
-        .unwrap_or_default();
     let body = div()
         .relative()
         .flex_1()
@@ -91,7 +85,7 @@ impl Studio {
                 .child(
                     // Right inset clears the overlay scrollbar.
                     v_flex().w_full().pl_2().pr_4().pt_1().pb_2().gap_1().children(
-                        self.inspector_cards(&p, &monitors, drawer_open, cx),
+                        self.inspector_cards(&p, cx),
                     ),
                 ),
         )

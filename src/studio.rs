@@ -248,14 +248,6 @@ pub(crate) struct Studio {
     /// Preview generation stamp for the selected instance (`uid` + the
     /// fields the preview reflects), so re-renders only happen on change.
     pub(crate) widget_preview_stamp: String,
-    /// Inspector drawer: the open Target / Monitor-mode selector popup (its window)
-    pub(crate) drawer: Option<AnyWindowHandle>,
-    pub(crate) drawer_for: Option<usize>,
-    pub(crate) drawer_cell: Arc<std::sync::Mutex<Option<String>>>,
-    /// Painted field rects for the two selector fields, index = `drawer_for` value.
-    /// One cell per field: a shared cell let the fields overwrite each other's
-    /// anchor, so the popup opened under whichever painted last.
-    pub(crate) field_bounds: [Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>; 2],
     /// Inspector sliders: speed (0.25-2.0, step 0.05) + the five Adjust values (-100..100, step 5).
     /// SliderState's `set_value` notifies, so renders here stay in sync with drags.
     speed_slider: Entity<SliderState>,
@@ -319,9 +311,7 @@ pub(crate) struct Studio {
     /// Adopted (old x, old y, new x, new y) awaiting the render-time input
     /// sync; set_value needs a Window, which the poll loop does not have.
     pub(crate) widget_field_sync: Option<(i32, i32, i32, i32)>,
-    /// Widgets page tabs: 0 catalog/active list, 1 preview (big) + editor.
-    pub(crate) widgets_tab: i32,
-    /// Preferences page tabs: 0 behavior, 1 automation, 2 links.
+    /// Preferences page tabs: 0 Behavior, 1 Automation, 2 Links.
     pub(crate) preferences_tab: i32,
     /// Startup-task state as last answered by the engine (`None` = unknown).
     pub(crate) startup_known: Option<bool>,
@@ -352,13 +342,6 @@ pub(crate) struct Studio {
     pub(crate) sel_glide: Option<motion::Glide>,
     pub(crate) sel_glide_idx: Option<usize>,
     pub(crate) sel_glide_col: Option<usize>,
-    /// Flyout reopen-guard: (key, closed-at) of the last drawer that
-    /// closed itself; a click on its button right after is that close,
-    /// not a reopen (rustyfiles flyout).
-    pub(crate) drawer_closed: Option<(usize, std::time::Instant)>,
-    /// Shared with the open DrawerView: it stamps here when it closes
-    /// itself (focus loss/Esc), the guard above reads it on next toggle.
-    pub(crate) drawer_stamp: Arc<std::sync::Mutex<Option<(usize, StdInstant)>>>,
     /// Gliding selection capsule for the library list: index it sits on,
     /// its glide state, and the scroll offset it was last drawn against
     /// (a scroll changes the list's coordinates under it).
@@ -855,13 +838,6 @@ impl Studio {
                     lib_stamp = stamp;
                 }
                 let alive = this.update(cx, |this, cx| {
-                    // a drawer pick lands here: the popup window only writes its label
-                    this.apply_drawer_pick(cx);
-                    if let Ok(mut slot) = this.drawer_stamp.lock() {
-                        if let Some(v) = slot.take() {
-                            this.drawer_closed = Some(v);
-                        }
-                    }
                     let pruned = this.prune_toasts();
                     this.apply_motion_gate(cx);
                     if pruned {
@@ -1275,13 +1251,6 @@ impl Studio {
             _widget_pos_sub: widget_pos_sub,
             widget_previews: std::collections::HashMap::new(),
             widget_preview_stamp: String::new(),
-            drawer: None,
-            drawer_for: None,
-            drawer_cell: Arc::new(std::sync::Mutex::new(None)),
-            field_bounds: [
-                Arc::new(std::sync::Mutex::new(None)),
-                Arc::new(std::sync::Mutex::new(None)),
-            ],
             speed_slider,
             visual_sliders,
             liquid_focus: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -1313,7 +1282,6 @@ impl Studio {
             last_engine_doc: None,
             widget_baseline_pending: false,
             widget_field_sync: None,
-            widgets_tab: 0,
             preferences_tab: 0,
             startup_known: None,
             send_engine_settings_pending: false,
@@ -1329,8 +1297,6 @@ impl Studio {
             sel_glide: None,
             sel_glide_idx: None,
             sel_glide_col: None,
-            drawer_closed: None,
-            drawer_stamp: Arc::new(std::sync::Mutex::new(None)),
             lib_glide: None,
             lib_glide_idx: None,
             lib_glide_scroll: 0.0,
@@ -1706,64 +1672,6 @@ impl Studio {
         if litewall_win::widget_providers::are_desktop_icons_visible() != s.show_desktop_icons {
             litewall_win::widget_providers::toggle_desktop_icons();
         }
-    }
-
-    /// Consume the drawer popup's picked value (written there while it was open).
-    fn take_drawer_value(&mut self) -> Option<String> {
-        let mut slot = self.drawer_cell.lock().ok()?;
-        slot.take()
-    }
-
-    /// Applies a drawer pick to the control it belongs to and closes the popup.
-    /// The popup only writes the label; the studio owns the state, so the poll
-    /// consumes it (the drawer's own window has no path back into the studio).
-    fn apply_drawer_pick(&mut self, cx: &mut Context<Self>) {
-        let Some(pick) = self.take_drawer_value() else { return };
-        match self.drawer_for {
-            Some(0) => {
-                self.settings.target = if pick == "All displays" {
-                    "all".to_string()
-                } else if pick == "Primary display" {
-                    "primary".to_string()
-                } else {
-                    // Label is "Monitor N (W×H)" with N 1-based, built at open time.
-                    pick.strip_prefix("Monitor ")
-                        .and_then(|rest| rest.split(' ').next())
-                        .and_then(|n| n.parse::<usize>().ok())
-                        .map(|n| format!("m{}", n.saturating_sub(1)))
-                        .unwrap_or_else(|| "all".to_string())
-                };
-                save_settings(&self.settings);
-            }
-            Some(1) => {
-                self.settings.monitor_mode = if pick == "Span (one picture)" {
-                    "span".to_string()
-                } else {
-                    "per-monitor".to_string()
-                };
-                save_settings(&self.settings);
-                let mode = self.settings.monitor_mode.clone();
-                cx.spawn(async move |this, cx| {
-                    let _ = cx
-                        .background_executor()
-                        .spawn(async move { engine::set_monitor_mode(&mode) })
-                        .await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.playing = engine::status();
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-            _ => {}
-        }
-        if let Some(old) = self.drawer.take() {
-            cx.defer(move |cx| {
-                let _ = old.update(cx, |_, window, _| window.remove_window());
-            });
-        }
-        self.drawer_for = None;
-        cx.notify();
     }
 
     fn start_glass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4141,13 +4049,16 @@ impl Render for Studio {
             .into_any_element();
 
         // ---------- main column / inspector ----------
-        let drawer_open = self.drawer_for;
         let main: AnyElement = if self.page == layout::PAGE_PREFERENCES {
             let body = self.render_preferences(cx);
             self.page_transition(body)
         } else if self.page == layout::PAGE_PLAYLISTS {
             self.page_transition(self.render_playlists(&sc, cx))
+        } else if self.page == layout::PAGE_PERFORMANCE {
+            self.page_transition(self.render_performance_page(cx))
         } else if self.page == layout::PAGE_DESKTOP {
+            // Hidden from the header for now (needs extensive testing);
+            // reached only if something sets the page id directly.
             self.page_transition(self.render_desktop(&sc, cx))
         } else if self.page == layout::PAGE_WIDGETS {
             let body = self.render_widgets(&sc, cx);
@@ -4171,7 +4082,6 @@ impl Render for Studio {
                 sel_size,
                 sel_poster.clone(),
                 sel_video.clone(),
-                drawer_open,
                 cx,
             )
         };
@@ -4366,9 +4276,15 @@ impl Render for Studio {
                                     layout::PAGE_PREFERENCES,
                                     None,
                                 ),
-                                ("Performance", layout::PAGE_DESKTOP, None),
+                                ("Performance", layout::PAGE_PERFORMANCE, None),
                                 ("Widgets", layout::PAGE_WIDGETS, None),
                                 ("Displays", layout::PAGE_DISPLAYS, None),
+                                // "Desktop" (Taskbar/Start Menu/Radial) is
+                                // hidden for now: it needs more extensive
+                                // testing before users reach it. The page
+                                // and its state stay in the binary; putting
+                                // the tab back is one line here (and routing
+                                // in render() already handles PAGE_DESKTOP).
                             ]
                             .into_iter()
                             .map(|(label, page_id, count)| {

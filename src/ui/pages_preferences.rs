@@ -1,25 +1,27 @@
 //! Preferences page, in RustyFiles' card language (`ui/cards.rs`):
 //! one card per setting — 18px icon + title + muted description left,
 //! control right — grouped by section, and filtered by the three
-//! tabs (`preferences_tab`): Behavior & Startup | Smart Automation |
-//! Links. A tab switch changes which sections render; no section
+//! tabs (`preferences_tab`): Behavior | Automation | Links. A tab
+//! name says what is inside: Behavior holds appearance + playback +
+//! show-on-desktop + startup; Automation holds rules that react
+//! (hotkeys, day/night, pause-apps) and nothing else; Links holds
+//! outbound links only. A tab switch changes which sections render;
+//! no section
 //! repeats its tab name, and there is no summary dump (status lives
 //! as one muted line inside its card). Every click writes
 //! `settings.json` at once; the footer Apply sends them to the
 //! engine. The body scrolls as one pane (scroll contract: view-owned
 //! handle + sibling overlay scrollbar, see `Studio::preferences_scroll`).
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderValue};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::engine;
 use crate::palette::Palette;
-use crate::state::{automation_summary, load_playlists, load_settings, save_settings, Settings};
+use crate::state::{automation_summary, save_settings, Settings};
 use crate::{glyph, Studio};
 
 /// Fluent icon codepoints for the card rows (Segoe Fluent Icons —
@@ -179,7 +181,19 @@ impl Studio {
             h_flex()
                 .gap_4()
                 .items_center()
-                .child(glyph(icon, 18., p.text))
+                .child(
+                    div()
+                        .size(px(34.))
+                        .flex_none()
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.tile_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(glyph(icon, 17., p.text)),
+                )
                 .child(
                     v_flex()
                         .flex_1()
@@ -459,8 +473,12 @@ impl Studio {
             ],
         );
 
-        // Desktop visibility: each switch hides one whole surface via
-        // apply_desktop_visibility (engine documents, sent live).
+        // Show-on-desktop visibility: each switch hides one whole
+        // surface via apply_desktop_visibility (engine documents,
+        // sent live). Lives on Behavior because these are appearance
+        // switches, not automation — Automation is for rules that
+        // react to events, and burying appearance there is how the
+        // icons switch ended up invisible on the wrong tab.
         let mut vis_cards: Vec<AnyElement> = Vec::new();
         let vis_defs: [(&str, &str, &str, fn(&Settings) -> bool, fn(&mut Settings)); 6] = [
             (
@@ -501,7 +519,7 @@ impl Studio {
             (
                 "pref-vis-icons",
                 "Desktop icons & files",
-                "Explorer's icons and files on the desktop itself.",
+                "Off hides every icon and file on the desktop.",
                 |s| s.show_desktop_icons,
                 |s| s.show_desktop_icons = !s.show_desktop_icons,
             ),
@@ -521,186 +539,6 @@ impl Studio {
                 }),
             ));
         }
-
-        // Per-monitor assignment rows: one per known display. Each row
-        // shows the monitor's live wallpaper (engine status wins, then
-        // the saved assignment, then the shared selection), a wallpaper
-        // picker (next/prev through the library), Clear (follow shared)
-        // and the shared name. Applying sends `assign` at once.
-        let mut monitor_rows: Vec<AnyElement> = Vec::new();
-        {
-            let monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
-                .playing
-                .as_ref()
-                .map(|n| n.monitors.clone())
-                .unwrap_or_default();
-            let live: std::collections::BTreeMap<String, String> = self
-                .playing
-                .as_ref()
-                .map(|n| n.assignments.clone())
-                .unwrap_or_default();
-            let shared_path = self
-                .selected
-                .and_then(|i| self.videos.get(i))
-                .map(|v| v.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            for (idx, (name, w, h, primary, _, _)) in monitors.iter().enumerate() {
-                let name = name.clone();
-                let shown = live
-                    .get(&name)
-                    .cloned()
-                    .filter(|x| !x.is_empty())
-                    .or_else(|| self.settings.monitor_assignments.get(&name).cloned())
-                    .unwrap_or_else(|| shared_path.clone());
-                // A "playlist:<id>" assignment shows the playlist's name
-                // (slideshow), not the literal value.
-                let pl_name = |raw: &str| -> Option<String> {
-                    let pid = raw.strip_prefix("playlist:")?;
-                    load_playlists().iter().find(|l| l.id == pid).map(|l| format!("⟳ {}", l.name))
-                };
-                let short = pl_name(&shown).unwrap_or_else(|| crate::file_name(&shown));
-                let assigned = self.settings.monitor_assignments.contains_key(&name);
-                let step = |this: &mut Self, name: &str, dir: i32, cx: &mut Context<Self>| {
-                    // The cycle: every library video, then every playlist
-                    // (slideshow), wrapping. Playlists sit after videos.
-                    let lists = load_playlists();
-                    let total = this.videos.len() + lists.len();
-                    if total == 0 {
-                        return;
-                    }
-                    let cur_raw = this.settings.monitor_assignments.get(name).cloned();
-                    let cur = match cur_raw.as_deref() {
-                        Some(raw) if raw.starts_with("playlist:") => {
-                            let pid = raw.strip_prefix("playlist:").unwrap_or("");
-                            this.videos.len()
-                                + lists.iter().position(|l| l.id == pid).unwrap_or(0)
-                        }
-                        Some(raw) => this
-                            .videos
-                            .iter()
-                            .position(|v| v.to_string_lossy() == raw)
-                            .unwrap_or_else(|| {
-                                this.selected
-                                    .unwrap_or_else(|| {
-                                        this.playing.as_ref().and_then(|n| {
-                                            this.videos
-                                                .iter()
-                                                .position(|v| v.to_string_lossy() == n.path)
-                                        }).unwrap_or(0)
-                                    })
-                            }),
-                        None => this
-                            .selected
-                            .unwrap_or_else(|| {
-                                this.playing.as_ref().and_then(|n| {
-                                    this.videos
-                                        .iter()
-                                        .position(|v| v.to_string_lossy() == n.path)
-                                }).unwrap_or(0)
-                            }),
-                    };
-                    let next = ((cur as i32 + dir).rem_euclid(total as i32).max(0) as usize) % total;
-                    let value = if next < this.videos.len() {
-                        let _ = crate::state::poster_for(&this.videos[next]);
-                        this.videos[next].to_string_lossy().into_owned()
-                    } else {
-                        format!("playlist:{}", lists[next - this.videos.len()].id)
-                    };
-                    this.settings.monitor_assignments.insert(name.to_string(), value);
-                    save_settings(&this.settings);
-                    this.sync_monitor_assignments(cx);
-                    cx.notify();
-                };
-                let name_step = name.clone();
-                monitor_rows.push(
-                    h_flex()
-                        .w_full()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(fg)
-                                        .truncate()
-                                        .child(format!(
-                                            "{}{}",
-                                            name,
-                                            if *primary { " · primary" } else { "" }
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .truncate()
-                                        .child(format!(
-                                            "{}×{} · {}",
-                                            w, h, short
-                                        )),
-                                ),
-                        )
-                        .child(Self::pref_button(
-                            &p,
-                            format!("pref-mon-prev-{}", idx),
-                            "‹".into(),
-                            false,
-                            cx,
-                            {
-                                let n = name_step.clone();
-                                move |this, cx| step(this, &n, -1, cx)
-                            },
-                        ))
-                        .child(Self::pref_button(
-                            &p,
-                            format!("pref-mon-next-{}", idx),
-                            "›".into(),
-                            false,
-                            cx,
-                            {
-                                let n = name_step.clone();
-                                move |this, cx| step(this, &n, 1, cx)
-                            },
-                        ))
-                        .child(Self::pref_button(
-                            &p,
-                            format!("pref-mon-clear-{}", idx),
-                            if assigned { "Shared".into() } else { "—".into() },
-                            assigned,
-                            cx,
-                            {
-                                let n = name_step.clone();
-                                move |this, cx| {
-                                    this.settings.monitor_assignments.remove(&n);
-                                    save_settings(&this.settings);
-                                    this.sync_monitor_assignments(cx);
-                                    cx.notify();
-                                }
-                            },
-                        ))
-                        .into_any_element(),
-                );
-            }
-            if monitors.is_empty() {
-                monitor_rows.push(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("No monitors reported yet — start a wallpaper, then reopen Preferences.")
-                        .into_any_element(),
-                );
-            }
-        }
-        let monitors_card = Self::pref_wide_card(
-            &p,
-            IC[16],
-            "Per-monitor wallpapers",
-            "A different wallpaper per display. Monitors without one follow the shared wallpaper; steppers cycle videos, then playlists.",
-            monitor_rows,
-        );
 
         if self.startup_known.is_none() {
             cx.spawn(async move |this, cx| {
@@ -753,76 +591,6 @@ impl Studio {
             }),
         );
 
-        let auto_card = Self::card(
-            &p,
-            Some(IC[15]),
-            "Day / night auto-switch",
-            "Swap the wallpaper at your day and night hours, or follow the Windows theme.",
-            Self::pref_segment(
-                &p,
-                "pref-auto-switch",
-                &[("off", "Off"), ("theme", "Theme"), ("schedule", "Schedule")],
-                &self.settings.auto_switch_mode,
-                cx,
-                |this, v| {
-                    this.settings.auto_switch_mode = v.to_string();
-                    crate::state::save_settings(&this.settings);
-                    // The slot logic lives engine-side; send now so
-                    // picking Theme/Schedule switches immediately,
-                    // not on the next Apply.
-                    this.send_engine_settings_pending = true;
-                },
-            ),
-        );
-        let day_card = Self::card(
-            &p,
-            Some(IC[15]),
-            "Day wallpaper",
-            "Enter to save. Empty follows the shared wallpaper.",
-            self.pref_field(&p, "pref-day-path", self.day_path_state.clone()),
-        );
-        let night_card = Self::card(
-            &p,
-            Some(IC[15]),
-            "Night wallpaper",
-            "Enter to save. Empty follows the shared wallpaper.",
-            self.pref_field(&p, "pref-night-path", self.night_path_state.clone()),
-        );
-        let hours_card = Self::card(
-            &p,
-            Some(IC[27]),
-            "Day / night hours",
-            "Tap to step the hour each switch happens at.",
-            h_flex().gap_1().children([
-                Self::pref_button(
-                    &p,
-                    "pref-day-hour",
-                    format!("Day {}", self.settings.day_hour),
-                    false,
-                    cx,
-                    |this, cx| {
-                        this.settings.day_hour = (this.settings.day_hour + 1) % 24;
-                        save_settings(&this.settings);
-                        this.send_engine_settings_pending = true;
-                        cx.notify();
-                    },
-                ),
-                Self::pref_button(
-                    &p,
-                    "pref-night-hour",
-                    format!("Night {}", self.settings.night_hour),
-                    false,
-                    cx,
-                    |this, cx| {
-                        this.settings.night_hour = (this.settings.night_hour + 1) % 24;
-                        save_settings(&this.settings);
-                        this.send_engine_settings_pending = true;
-                        cx.notify();
-                    },
-                ),
-            ]).into_any_element(),
-        );
-
         let hk_field_row = |label: &str, field: &str, state: Entity<InputState>| {
             h_flex()
                 .w_full()
@@ -841,6 +609,102 @@ impl Studio {
                 )))
                 .into_any_element()
         };
+        // Day/night is ONE rule card (mode + both paths + hours):
+        // three loose cards made it look like three unrelated
+        // settings and the picks read as inert text fields.
+        let daynight_card = Self::pref_wide_card(
+            &p,
+            IC[15],
+            "Day / night auto-switch",
+            "Swap the wallpaper at your day and night hours, or follow the Windows theme. Empty path follows the shared wallpaper; Enter saves.",
+            vec![
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Mode"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Self::pref_segment(
+                                &p,
+                                "pref-auto-switch",
+                                &[("off", "Off"), ("theme", "Theme"), ("schedule", "Schedule")],
+                                &self.settings.auto_switch_mode,
+                                cx,
+                                |this, v| {
+                                    this.settings.auto_switch_mode = v.to_string();
+                                    crate::state::save_settings(&this.settings);
+                                    // The slot logic lives engine-side; send now so
+                                    // picking Theme/Schedule switches immediately,
+                                    // not on the next Apply.
+                                    this.send_engine_settings_pending = true;
+                                },
+                            ))
+                            .into_any_element(),
+                    )
+                    .into_any_element(),
+                hk_field_row("Day wallpaper", "pref-day-path", self.day_path_state.clone()),
+                hk_field_row("Night wallpaper", "pref-night-path", self.night_path_state.clone()),
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Switch hours (tap to step)"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .children([
+                                Self::pref_button(
+                                    &p,
+                                    "pref-day-hour",
+                                    format!("Day {}", self.settings.day_hour),
+                                    false,
+                                    cx,
+                                    |this, cx| {
+                                        this.settings.day_hour = (this.settings.day_hour + 1) % 24;
+                                        save_settings(&this.settings);
+                                        this.send_engine_settings_pending = true;
+                                        cx.notify();
+                                    },
+                                )
+                                .into_any_element(),
+                                Self::pref_button(
+                                    &p,
+                                    "pref-night-hour",
+                                    format!("Night {}", self.settings.night_hour),
+                                    false,
+                                    cx,
+                                    |this, cx| {
+                                        this.settings.night_hour = (this.settings.night_hour + 1) % 24;
+                                        save_settings(&this.settings);
+                                        this.send_engine_settings_pending = true;
+                                        cx.notify();
+                                    },
+                                )
+                                .into_any_element(),
+                            ])
+                            .into_any_element(),
+                    )
+                    .into_any_element(),
+            ],
+        );
+
         let hk_automation_card = Self::pref_wide_card(
             &p,
             IC[14],
@@ -1049,19 +913,22 @@ impl Studio {
             ]).into_any_element()
         };
 
-        let reset_row = h_flex()
-            .w_full()
-            .gap_1()
-            .child(Self::kit_button("pref-reset", "Reset defaults", cx, |this, cx| {
+        let reset_card = Self::card(
+            &p,
+            Some(IC[22]),
+            "Reset defaults",
+            "Every preference back to factory.",
+            Self::card_button(&p, "pref-reset", "Reset…".into(), cx, |this, cx| {
                 this.settings = Settings::default();
                 crate::ui_font::prepare(&this.settings.font_family, cx);
-                this.look.font_family = crate::ui_font::font(cx, &this.settings.font_family).to_string();
+                this.look.font_family =
+                    crate::ui_font::font(cx, &this.settings.font_family).to_string();
                 this.look.text_px = crate::state::rem_for_percent(this.settings.text_percent);
                 crate::ui_font::apply_to_theme(cx, &this.look.font_family.clone(), this.look.text_px);
                 save_settings(&this.settings);
                 cx.notify();
-            }))
-            .into_any_element();
+            }),
+        );
 
         // ---- Creator Links + sources (Links tab) ---------------------
         let mut link_rows: Vec<AnyElement> = Vec::new();
@@ -1098,16 +965,9 @@ impl Studio {
             1 => {
                 body.push(Self::section(&p, "Automation"));
                 body.push(hk_automation_card);
-                body.push(auto_card);
-                body.push(day_card);
-                body.push(night_card);
-                body.push(hours_card);
+                body.push(daynight_card);
                 body.push(Self::section(&p, "Pause"));
                 body.push(pause_apps_card);
-                body.push(Self::section(&p, "Displays"));
-                body.push(monitors_card);
-                body.push(Self::section(&p, "Desktop"));
-                body.extend(vis_cards);
             }
             2 => {
                 body.push(Self::section(&p, "Profiles & sources"));
@@ -1143,7 +1003,6 @@ impl Studio {
                     "System follows Windows' Animation effects.",
                     anim_body,
                 ));
-                body.push(Self::section(&p, "Quality"));
                 body.push(Self::card(
                     &p,
                     Some(IC[0]),
@@ -1151,7 +1010,7 @@ impl Studio {
                     "FPS cap and picture sliders in one pick. Apply sends them to the engine.",
                     quality_body,
                 ));
-                body.push(Self::section(&p, "Playback"));
+                body.push(Self::section(&p, "Playback & quality"));
                 body.push(Self::card(
                     &p,
                     Some(IC[5]),
@@ -1192,9 +1051,11 @@ impl Studio {
                     adaptive_row,
                 ));
                 body.push(audio_card);
+                body.push(Self::section(&p, "Show on desktop"));
+                body.extend(vis_cards);
                 body.push(Self::section(&p, "Startup"));
                 body.push(startup_card);
-                body.push(reset_row);
+                body.push(reset_card);
             }
         }
 
@@ -1214,26 +1075,16 @@ impl Studio {
                             .px_4()
                             .py_3()
                             .gap_3()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_1()
-                                    .children([
-                                        Self::pref_button(&p, "pref-tab-behavior", "Behavior & Startup".into(), self.preferences_tab == 0, cx, |this, cx| {
-                                            this.preferences_tab = 0;
-                                            cx.notify();
-                                        }).into_any_element(),
-                                        Self::pref_button(&p, "pref-tab-automation", "Smart Automation".into(), self.preferences_tab == 1, cx, |this, cx| {
-                                            this.preferences_tab = 1;
-                                            cx.notify();
-                                        }).into_any_element(),
-                                        Self::pref_button(&p, "pref-tab-links", "Links".into(), self.preferences_tab == 2, cx, |this, cx| {
-                                            this.preferences_tab = 2;
-                                            cx.notify();
-                                        }).into_any_element(),
-                                    ])
-                                    .into_any_element(),
-                            )
+                            .child(Self::tab_track(
+                                &p,
+                                &|i: usize| ElementId::from(format!("pref-tab-{i}")),
+                                &["Behavior", "Automation", "Links"],
+                                self.preferences_tab.max(0) as usize,
+                                cx,
+                                |this, i| {
+                                    this.preferences_tab = i as i32;
+                                },
+                            ))
                             .children(body),
                     )
                     .child(

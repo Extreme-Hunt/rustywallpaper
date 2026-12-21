@@ -337,11 +337,13 @@ impl Studio {
                     &p,
                     Some('\u{E7F4}'),
                     &format!(
-                        "{}{}",
+                        "{}{} · {}×{}",
                         name,
-                        if *primary { " · primary" } else { "" }
+                        if *primary { " · primary" } else { "" },
+                        w,
+                        h
                     ),
-                    &format!("{}×{} · {}", w, h, short),
+                    &short,
                     h_flex()
                         .gap_1()
                         .items_center()

@@ -1,166 +1,21 @@
-//! Inspector pane: the Fluent SettingsCard stack (Playback/Adjust) and the
-//! selector drawer popups it opens. Extracted verbatim from studio.rs during
-//! the foundation split — methods stay on `Studio`; only the file moved.
-
-use std::rc::Rc;
-use std::sync::Arc;
-
-use std::process::Command;
+//! Inspector pane: the Fluent SettingsCard stack (Playback/Adjust).
+//! Per-wallpaper look only (fit, speed, colour); display targeting
+//! and layout live on the Displays page, links on Preferences.
+//! Extracted from studio.rs during the foundation split — methods
+//! stay on `Studio`; only the file moved.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::slider::{Slider, SliderValue};
-use gpui_kit::component::{h_flex, v_flex, Theme, ThemeMode};
+use gpui_kit::component::slider::SliderValue;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::time::{Duration, Instant as StdInstant};
+use std::time::Duration;
 
 use crate::fit::Fit;
 use crate::layout;
 use crate::motion;
 use crate::palette::Palette;
-use crate::social_links;
-use crate::state::{save_settings, Settings};
 use crate::Studio;
-use crate::glyph;
-
-struct DrawerView {
-    options: Rc<Vec<String>>,
-    value: String,
-    /// flyout reopen-guard stamp, shared with the studio it closes from
-    stamp: Arc<std::sync::Mutex<Option<(usize, StdInstant)>>>,
-    which: usize,
-    cell: Arc<std::sync::Mutex<Option<String>>>,
-    focus: FocusHandle,
-    main: AnyWindowHandle,
-    done: bool,
-    _lost: Subscription,
-    _keys: Subscription,
-}
-
-impl DrawerView {
-    fn new(options: Vec<String>, value: String, cell: Arc<std::sync::Mutex<Option<String>>>, stamp: Arc<std::sync::Mutex<Option<(usize, StdInstant)>>>, which: usize, main: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        let lost_view = cx.weak_entity();
-        let lost: Subscription = cx.observe_window_activation(window, move |_, window, cx| {
-            if !window.is_window_active() {
-                let _ = lost_view.update(cx, |this, cx| this.dismiss(cx));
-            }
-        });
-        Self {
-            options: Rc::new(options),
-            value,
-            stamp,
-            which,
-            cell,
-            focus,
-            main,
-            done: false,
-            _lost: lost,
-            _keys: Subscription::new(|| {}),
-        }
-    }
-
-    fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if self.done {
-            return;
-        }
-        self.done = true;
-        // focus-loss/Esc close: stamp the guard so the click that caused
-        // it does not immediately reopen the drawer
-        if let Ok(mut slot) = self.stamp.lock() {
-            *slot = Some((self.which, StdInstant::now()));
-        }
-        let main = self.main;
-        cx.defer(move |cx| {
-            let _ = main.update(cx, |_, window, _| window.remove_window());
-        });
-    }
-}
-
-impl Render for DrawerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = current_palette(cx);
-        let cell = self.cell.clone();
-        // Glass-aware fill (rustyfiles flyout): over the studio window's
-        // HyperGlass the panel washes translucent; over plain Mica it
-        // stays the opaque card. A popup window has no HyperGlass of its
-        // own, so the studio's `glass_shown` is the signal — passed via
-        // the stamp cell's sibling below is overkill; the popup paints
-        // over the studio's glass backdrop, so translucency follows it.
-        let fill = p.card_bg;
-        let body = v_flex()
-            .size_full()
-            .p(px(6.))
-            .gap_0p5()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(p.border)
-            .bg(fill)
-            .shadow_lg()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
-                    this.dismiss(cx);
-                }
-            }))
-            .children(self.options.iter().enumerate().map(|(ix, opt)| {
-                let on = *opt == self.value;
-                let picked = (cell.clone(), opt.clone());
-                div()
-                    .id(ix)
-                    .h(px(30.))
-                    .px_3()
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_sm()
-                    .bg(if on { p.selection } else { p.tile_bg })
-                    .hover(|s| s.bg(p.tile_hover))
-                    .text_color(p.text)
-                    .child(opt.clone())
-                    .when(on, |d| d.child(glyph('\u{E73E}', 14., p.accent)))
-                    .block()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if let Ok(mut slot) = picked.0.lock() {
-                            *slot = Some(picked.1.clone());
-                        }
-                        this.done = true;
-                        let main = this.main;
-                        cx.defer(move |cx| {
-                            let _ = main.update(cx, |_, window, _| window.remove_window());
-                        });
-                    }))
-            }));
-        // Gate on GPUI's resolved reduce-motion flag (set from the
-        // studio's AnimPref): with animations off the entrance renders
-        // its end state; the flag is the single source of truth.
-        if !cx.reduce_motion() {
-            body.with_animation(
-                "drawer-in",
-                Animation::new(Duration::from_millis(motion::ENTRANCE_MS))
-                    .with_easing(motion::ease_out_quint()),
-                |el, t| el.opacity(t).mt(px(6.0 * (1.0 - t))),
-            )
-            .into_any_element()
-        } else {
-            body.into_any_element()
-        }
-    }
-}
-
-pub(crate) fn current_palette(cx: &mut App) -> Palette {
-    // The drawer's host window never changes theme mid-session, so the
-    // kit mode is the truth here; the studio's accent rides its own
-    // palette (accent changes restart through `Palette::of_accent`).
-    match cx.global::<Theme>().mode {
-        ThemeMode::Dark => Palette::dark(),
-        ThemeMode::Light => Palette::light(),
-    }
-}
-
-
 
 impl Studio {
 fn settings_card(p: &Palette, title: &str, desc: &str, control: AnyElement) -> AnyElement {
@@ -352,93 +207,15 @@ fn fit_segment(p: &Palette, kind: Fit, on: bool, label: &str, cx: &mut Context<S
         .into_any_element()
 }
 
-/// The selector field (Target / Monitor mode): a bordered box with the
-/// current value and a chevron-down; opens the drawer popup on click.
-/// A canvas records the field's painted rect so the popup can anchor
-/// to it on the next frame.
-fn selector_field(&self, p: &Palette, id: &'static str, which: usize, label: String, open: bool, cx: &mut Context<Self>) -> AnyElement {
-    let cell = self.field_bounds[which].clone();
-    // Over glass the field is the liquid dropdown: a flat wash, no border,
-    // brightening on hover (rustyfiles' closed dropdown button).
-    let liquid = p.liquid;
-    h_flex()
-        .id(id)
-        .relative()
-        .w_full()
-        .h(px(28.))
-        .px_2()
-        .gap_2()
-        .items_center()
-        .rounded(px(6.))
-        .when(!liquid, |d| d.border_1().border_color(if open { p.selection_border } else { p.border }))
-        .when(!liquid, |d| d.bg(if open { p.selection } else { p.tile_bg }))
-        .when(liquid, |d| {
-            d.bg(crate::ui::liquid::dropdown_fill(p.dark, false))
-                .hover(|s| s.bg(crate::ui::liquid::dropdown_fill(p.dark, true)))
-        })
-        .when(!liquid, |d| d.hover(|s| s.bg(p.tile_hover)))
-        .text_sm()
-        .text_color(p.text)
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
-        .child(glyph('\u{E70D}', 12., p.text_secondary))
-        .child(
-            canvas(
-                move |b, _, _| {
-                    if let Ok(mut slot) = cell.lock() {
-                        *slot = Some(b);
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.open_drawer(which, window, cx);
-        }))
-        .into_any_element()
-}
-
 /// The inspector's Playback / Adjust tabs as Fluent SettingsCards.
-pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32, bool, i32, i32)], drawer_open: Option<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = Vec::new();
     if self.inspector_tab == layout::INSPECTOR_TAB_PLAYBACK {
         // ---- Display ----
-        out.push(Self::settings_section(p, "Display"));
-        let target_label = if self.settings.target == "primary" {
-            "Primary display".to_string()
-        } else if let Some(idx) = self
-            .settings
-            .target
-            .strip_prefix('m')
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            monitors
-                .get(idx)
-                .map(|(_, w, h, _, _, _)| format!("Monitor {} ({}×{})", idx + 1, w, h))
-                .unwrap_or_else(|| "All displays".into())
-        } else {
-            "All displays".to_string()
-        };
-        out.push(Self::settings_card(
-            p,
-            "Target",
-            "Displays the wallpaper shows on.",
-            self.selector_field(p, "target-field", 0, target_label, drawer_open == Some(0), cx),
-        ));
-        let mode_label = if self.settings.monitor_mode == "span" {
-            "Span (one picture)".to_string()
-        } else {
-            "Per-Monitor (Independent)".to_string()
-        };
-        out.push(Self::settings_card(
-            p,
-            "Monitor mode",
-            "One picture per display, or one spanned across all.",
-            self.selector_field(p, "monitor-field", 1, mode_label, drawer_open == Some(1), cx),
-        ));
+        // Target / Monitor mode used to live here as drawer popups.
+        // They duplicated the Displays page (two homes for one
+        // decision); the inspector now keeps only what describes
+        // this wallpaper: fit, speed, colour.
         out.push(Self::settings_card(
             p,
             "Fit",
@@ -553,38 +330,6 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
                 }),
             ]).into_any_element(),
         ));
-        // ---- More ----
-        out.push(Self::settings_section(p, "Get more"));
-        out.push(Self::settings_card(
-            p,
-            "Wallpaper sources",
-            "Free wallpaper sites, opened in your browser.",
-            h_flex()
-                .gap_1()
-                .children(social_links::WallpaperSources::all.iter().enumerate().map(|(k, src)| {
-                    div()
-                        .id(("src", k))
-                        .h(px(28.))
-                        .px_2()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(p.border)
-                        .bg(p.tile_bg)
-                        .flex()
-                        .items_center()
-                        .text_sm()
-                        .text_color(p.text_secondary)
-                        .hover(|s| s.bg(p.tile_hover))
-                        .child(src.name)
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
-                            let _ = Command::new("cmd")
-                                .args(["/C", "start", "", src.url])
-                                .spawn();
-                        }))
-                        .into_any_element()
-                }))
-                .into_any_element(),
-        ));
     } else {
         // ---- Adjust ----
         out.push(Self::settings_section(p, "Color"));
@@ -640,136 +385,4 @@ pub(crate) fn inspector_cards(&self, p: &Palette, monitors: &[(String, u32, u32,
     }
     out
 }
-
-/// Opens the selector popup for one control (`0` Target, `1` Monitor mode):
-/// a borderless window on this monitor anchored under the control (whose
-/// field rect a canvas recorded at paint), sized to the option count.
-/// Clicking the control again, or focus loss, closes it.
-fn open_drawer(&mut self, which: usize, window: &mut Window, cx: &mut Context<Self>) {
-    // Reopen-guard: the drawer closed itself on focus loss; the click
-    // that stole focus lands here right after — swallow it instead of
-    // reopening (rustyfiles flyout).
-    if let Some((closed_which, at)) = self.drawer_closed {
-        if closed_which == which && at.elapsed() < Duration::from_millis(350) {
-            self.drawer_closed = None;
-            cx.notify();
-            return;
-        }
-        self.drawer_closed = None;
-    }
-    if self.drawer_for == Some(which) {
-        if let Some(old) = self.drawer.take() {
-            cx.defer(move |cx| {
-                let _ = old.update(cx, |_, window, _| window.remove_window());
-            });
-        }
-        self.drawer_for = None;
-        cx.notify();
-        return;
-    }
-    if let Some(old) = self.drawer.take() {
-        cx.defer(move |cx| {
-            let _ = old.update(cx, |_, window, _| window.remove_window());
-        });
-    }
-    self.drawer_for = Some(which);
-    let monitors: Vec<(String, u32, u32, bool, i32, i32)> = self
-        .playing
-        .as_ref()
-        .map(|n| n.monitors.clone())
-        .unwrap_or_default();
-    let (options, value) = if which == 0 {
-        let mut opts = vec!["All displays".to_string(), "Primary display".to_string()];
-        for (i, (_, w, h, _, _, _)) in monitors.iter().enumerate() {
-            opts.push(format!("Monitor {} ({}×{})", i + 1, w, h));
-        }
-        let cur = if self.settings.target == "primary" {
-            "Primary display".to_string()
-        } else if let Some(idx) = self
-            .settings
-            .target
-            .strip_prefix('m')
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            monitors
-                .get(idx)
-                .map(|(_, w, h, _, _, _)| format!("Monitor {} ({}×{})", idx + 1, w, h))
-                .unwrap_or_else(|| "All displays".to_string())
-        } else {
-            "All displays".to_string()
-        };
-        (opts, cur)
-    } else {
-        (
-            vec![
-                "Per-Monitor (Independent)".to_string(),
-                "Span (one picture)".to_string(),
-            ],
-            if self.settings.monitor_mode == "span" {
-                "Span (one picture)".to_string()
-            } else {
-                "Per-Monitor (Independent)".to_string()
-            },
-        )
-    };
-    let main = window.window_handle();
-    let cell = self.drawer_cell.clone();
-    let stamp = self.drawer_stamp.clone();
-    if let Ok(mut slot) = cell.lock() {
-        *slot = None;
-    }
-    // Field rect in window coords, as last painted by its canvas. The popup
-    // lands under it (or above it near the display's bottom edge).
-    let field = self.field_bounds[which]
-        .lock()
-        .ok()
-        .and_then(|g| *g)
-        .unwrap_or_default();
-    const EDGE: f32 = 8.0;
-    let w = ((f32::from(field.size.width)).max(280.0)).min(520.0);
-    let h = 14.0 + (options.len() as f32) * 34.0 + 8.0;
-    let win = window.bounds();
-    let area = window
-        .display(cx)
-        .map(|d| d.bounds())
-        .unwrap_or(win);
-    let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y));
-    let (right, bottom) = (
-        ax + f32::from(area.size.width),
-        ay + f32::from(area.size.height),
-    );
-    let fx = f32::from(win.origin.x + field.origin.x);
-    let ftop = f32::from(win.origin.y + field.origin.y);
-    let fbottom = ftop + f32::from(field.size.height);
-    let x = fx.clamp(ax + EDGE, (right - EDGE - w).max(ax + EDGE));
-    let y = if fbottom + 4.0 + h <= bottom - EDGE {
-        fbottom + 4.0
-    } else {
-        (ftop - 4.0 - h).max(ay + EDGE)
-    };
-    let opts = options.clone();
-    let val = value.clone();
-    if let Ok(handle) = cx.open_window_sync(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(x), px(y)),
-                size(px(w), px(h)),
-            ))),
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            focus: true,
-            show: true,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        },
-        move |window, cx| cx.new(|cx| DrawerView::new(opts, val, cell, stamp, which, main, window, cx)),
-    ) {
-        self.drawer = Some(handle.into());
-    }
-    cx.notify();
-}
-
 }

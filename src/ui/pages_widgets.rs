@@ -125,17 +125,6 @@ impl Studio {
         // ---- left column: master, catalog, active ----
         let mut left_kids: Vec<AnyElement> = Vec::new();
         left_kids.push(Self::wgt_heading(&p, "Desktop widgets"));
-        {
-            let mut tab_row: Vec<AnyElement> = Vec::new();
-            for (id, label) in [(0, "Widgets"), (1, "Preview")] {
-                let on = self.widgets_tab == id;
-                tab_row.push(Self::wgt_button(&p, format!("wgt-tab-{id}"), label.into(), on, cx, move |this, cx| {
-                    this.widgets_tab = id;
-                    cx.notify();
-                }));
-            }
-            left_kids.push(h_flex().w_full().gap_1().children(tab_row).into_any_element());
-        }
         // Layout picker: General (every wallpaper) or a per-wallpaper
         // layout. Picking a by-hand layout stops auto-following the
         // playing wallpaper until "Follow playing" is clicked.
@@ -754,8 +743,6 @@ impl Studio {
                 v_flex()
                     .id("widget-preview-body")
                     .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.widgets_scroll)
                     .px_4()
                     .py_3()
                     .gap_2()
@@ -1323,9 +1310,9 @@ impl Studio {
             )
             .into_any_element();
 
-        // The editor list stays visible on both tabs; Preview is a
-        // pane beside it, not a replacement (spec §4).
-        let _ = self.widgets_tab;
+        // Three panes, three jobs: list/add (left), see it (middle
+        // preview), edit it (right editor). No tab switch — the old
+        // Widgets/Preview buttons switched nothing.
         h_flex()
             .w_full()
             .h_full()

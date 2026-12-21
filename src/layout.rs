@@ -78,6 +78,10 @@ pub const PAGE_PREFERENCES: i32 = 2;
 pub const PAGE_DESKTOP: i32 = 3;
 pub const PAGE_WIDGETS: i32 = 4;
 pub const PAGE_DISPLAYS: i32 = 5;
+/// Performance used to be the Desktop page's Live Stats tab; it is
+/// its own page now (read-only engine numbers). Distinct id so
+/// `page` state can never alias it with Desktop.
+pub const PAGE_PERFORMANCE: i32 = 6;
 pub const INSPECTOR_TAB_PLAYBACK: i32 = 0;
 pub const INSPECTOR_TAB_ADJUST: i32 = 1;
 pub const DESKTOP_TAB_TASKBAR: i32 = 0;

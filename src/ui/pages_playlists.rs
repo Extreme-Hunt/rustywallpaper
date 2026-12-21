@@ -343,17 +343,6 @@ impl Studio {
 
         // ---- right column: rotation controls + summary ----
         let can_play = sel_pl.as_ref().is_some_and(|pl| !pl.items.is_empty());
-        let sum = match &sel_pl {
-            Some(pl) => format!(
-                "{} · {} items · every {}{}",
-                pl.name,
-                pl.items.len(),
-                this_secs(self.playlist_secs),
-                if self.playlist_shuffle { " · shuffle" } else { "" }
-            ),
-            None => "No playlist selected".to_string(),
-        };
-
         let right_pane = div()
             .relative()
             .w(px(sc.right.w))
@@ -456,18 +445,7 @@ impl Studio {
                             }))
                             .into_any_element(),
                     ])
-                    .child(
-                        div()
-                            .w_full()
-                            .p_3()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(hover)
-                            .text_sm()
-                            .text_color(muted)
-                            .child(sum),
-                    ),
+
             )
             .child(
                 Scrollbar::vertical(&self.rotation_scroll)

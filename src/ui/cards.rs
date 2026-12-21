@@ -62,7 +62,22 @@ impl Studio {
             .gap_4()
             .items_center();
         if let Some(code) = icon {
-            words = words.child(glyph(code, 18., p.text));
+            // Glyph in a quiet tile (like the preview tiles elsewhere):
+            // the icon reads as the card's subject, not as loose text
+            // floating on the card fill.
+            words = words.child(
+                div()
+                    .size(px(34.))
+                    .flex_none()
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.tile_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph(code, 17., p.text)),
+            );
         }
         let mut text = v_flex().flex_1().min_w_0().gap_0p5();
         text = text.child(
@@ -223,11 +238,19 @@ impl Studio {
                 .when(on, |d| d.bg(p.accent).text_color(p.accent_text))
                 .when(!on, |d| d.text_color(p.text))
         } else {
+            // One selected surface everywhere: accent fill + white text.
+            // The old Mica branch used a faint `selection` wash with
+            // dark text, so an active segment and an active tab read
+            // as two different control families.
             btn.border_1()
                 .border_color(p.divider)
-                .bg(if on { p.selection } else { p.tile_bg })
-                .text_color(if on { p.text } else { p.text_secondary })
-                .hover(|s| s.bg(p.tile_hover))
+                .bg(if on { p.accent } else { p.tile_bg })
+                .text_color(if on { p.accent_text } else { p.text_secondary })
+                .when(on, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                // Selected segment gets no hover wash: it is already
+                // the loudest surface on the row, and a wash would
+                // only read as flicker. Idle segments hover normally.
+                .when(!on, |d| d.hover(|s| s.bg(p.tile_hover)))
         };
         btn.into_any_element()
     }
@@ -259,6 +282,68 @@ impl Studio {
         Button::new(id)
             .label(label)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
+            .into_any_element()
+    }
+
+    /// One segmented track for tab rows (Preferences sub-tabs): a
+    /// `content_bg` rail with equal segments inside; the chosen one
+    /// is raised (card fill + shadow + medium), the rest quiet. The
+    /// same selected surface `pref_segment` draws for settings
+    /// segments, so a tab and a setting never disagree about what
+    /// "chosen" looks like.
+    pub(crate) fn tab_track(
+        p: &Palette,
+        id_of: &(dyn Fn(usize) -> ElementId + 'static),
+        labels: &[&str],
+        current: usize,
+        cx: &mut Context<Self>,
+        pick: impl Fn(&mut Self, usize) + 'static,
+    ) -> AnyElement {
+        let pick = std::rc::Rc::new(pick);
+        let mut row: Vec<AnyElement> = Vec::new();
+        for (i, label) in labels.iter().enumerate() {
+            let on = current == i;
+            let pk = pick.clone();
+            let mut seg = div()
+                .id(id_of(i))
+                .flex_1()
+                .min_w_0()
+                .h(px(30.))
+                .px_2()
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .cursor_pointer()
+                .focus_visible(|s| s.border_color(Hsla { a: 0.85, ..p.accent }));
+            seg = if on {
+                seg.bg(p.card_bg)
+                    .shadow_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+            } else {
+                seg.text_color(p.text_secondary)
+                    .hover(|s| s.text_color(p.text))
+            };
+            row.push(
+                seg.child(label.to_string())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        pk(this, i);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        h_flex()
+            .w_full()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(px(9.))
+            .bg(p.content_bg)
+            .border_1()
+            .border_color(p.border)
+            .children(row)
             .into_any_element()
     }
 }
