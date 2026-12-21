@@ -99,6 +99,12 @@ pub struct ProducerFanout<P> {
     last: HashMap<u64, PresenterIdentity>,
     arena: Vec<Weak<Frame<P>>>,
     latest: Option<FrameRef<P>>,
+    /// User-facing decoded-frame budget (settings `buffered_frames`).
+    /// Clamped to 1..=SURFACE_LIMIT: the limit is a hard safety cap,
+    /// the budget is the user's RAM-vs-smoothness dial. Values above
+    /// the limit never live because admission beyond it is
+    /// unqualified; values below just stop the reader earlier.
+    surface_budget: usize,
     request: Option<ProducerToken>,
     receipt: Option<ProducerToken>,
     sequence: u64,
@@ -135,6 +141,7 @@ impl<P> ProducerFanout<P> {
             compatibility,
             token,
             consumers: Vec::new(),
+            surface_budget: Self::SURFACE_LIMIT,
             last: HashMap::new(),
             arena: Vec::new(),
             latest: None,
@@ -180,6 +187,18 @@ impl<P> ProducerFanout<P> {
 
     pub fn high_water(&self) -> usize {
         self.high_water
+    }
+
+    /// Live-change the decoded-frame budget. Lowering below the
+    /// current live count simply pauses reads until frames drain;
+    /// raising resumes them on the next request. Never beyond the
+    /// hard SURFACE_LIMIT cap.
+    pub fn set_surface_budget(&mut self, budget: u32) {
+        self.surface_budget = (budget as usize).clamp(1, Self::SURFACE_LIMIT);
+    }
+
+    pub fn surface_budget(&self) -> usize {
+        self.surface_budget
     }
 
     pub fn surfaces(&mut self) -> usize {
@@ -343,7 +362,7 @@ impl<P> ProducerFanout<P> {
 
     pub fn request(&mut self) -> Option<ProducerToken> {
         let active_surfaces = self.surfaces();
-        if !self.wants_read() || active_surfaces >= Self::SURFACE_LIMIT {
+        if !self.wants_read() || active_surfaces >= self.surface_budget {
             return None;
         }
         self.receipt = None;
@@ -380,7 +399,7 @@ impl<P> ProducerFanout<P> {
         if self.receipt != Some(token)
             || duration <= 0
             || due < 0
-            || active_surfaces >= Self::SURFACE_LIMIT
+            || active_surfaces >= self.surface_budget
         {
             return None;
         }

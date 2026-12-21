@@ -118,6 +118,16 @@ pub fn compute_adaptive_profile(
     governor_level: u8,
     conserving: bool,
 ) -> AdaptiveProfile {
+    compute_adaptive_profile_scoped(tier, mode, governor_level, conserving, 100)
+}
+
+pub fn compute_adaptive_profile_scoped(
+    tier: HardwareTier,
+    mode: AdaptiveMode,
+    governor_level: u8,
+    conserving: bool,
+    user_render_scale_pct: u32,
+) -> AdaptiveProfile {
     let lvl = if mode == AdaptiveMode::Quality {
         0
     } else {
@@ -204,6 +214,8 @@ pub fn compute_adaptive_profile(
     let media_eco_qos =
         mode == AdaptiveMode::Eco || tier != HardwareTier::Modern || lvl >= 1 || conserving;
 
+    let render_scale_pct = render_scale_pct.min(user_render_scale_pct);
+
     AdaptiveProfile {
         tier,
         mode,
@@ -224,6 +236,14 @@ pub fn effective_fps_cap(user_cap: u32, adaptive_cap: u32) -> u32 {
         (a, 0) => a,
         (a, b) => a.min(b),
     }
+}
+
+/// Lowest non-zero wins across every layer. The battery cap is a
+/// layer of its own: even in Quality mode (adaptive fps disabled)
+/// an explicit battery cap still applies, because the user set it
+/// knowingly. 0 at any layer means "no opinion".
+pub fn effective_fps_cap_full(user_cap: u32, adaptive_cap: u32, battery_cap: u32) -> u32 {
+    effective_fps_cap(effective_fps_cap(user_cap, adaptive_cap), battery_cap)
 }
 
 pub fn is_effectively_covered(result: CoverageResult, threshold_pct: u32) -> bool {

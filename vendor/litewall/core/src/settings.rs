@@ -41,6 +41,21 @@ pub struct BehaviorSettings {
     /// "fade" (built-in crossfade) or "circle" (hyprpaper's circle reveal)
     pub transition: String,
     pub adaptive_mode: String,
+    /// User-requested render scale ceiling (percent). The adaptive
+    /// governor may go lower under pressure but never above this.
+    /// 100 = unrestricted (today's behaviour).
+    pub render_scale_pct: u32,
+    /// FPS cap applied only while conserving (battery saver / reduce
+    /// power). 0 = use the normal fps_cap.
+    pub battery_fps_cap: u32,
+    /// Preload the next playlist/library neighbour while idle.
+    pub preload_neighbors: bool,
+    /// Return pages to the OS (HeapCompact + EmptyWorkingSet) when
+    /// the domain stops (pause/stop). On = paused holds ~nothing.
+    pub trim_on_pause: bool,
+    /// Decoded frames kept ready per output (the surface budget).
+    /// 1 = lowest RAM, may stutter on hiccups; 2 = balanced; 4 = smooth.
+    pub buffered_frames: u32,
 }
 
 impl Default for BehaviorSettings {
@@ -70,6 +85,11 @@ impl Default for BehaviorSettings {
             transition_ms: DEFAULT_TRANSITION_MS,
             transition: "fade".into(),
             adaptive_mode: "auto".into(),
+            render_scale_pct: 100,
+            battery_fps_cap: 0,
+            preload_neighbors: true,
+            trim_on_pause: true,
+            buffered_frames: 4,
         }
     }
 }
@@ -211,6 +231,11 @@ pub fn sync_global_behavior(dst: &mut BehaviorSettings, src: &BehaviorSettings) 
     dst.transition_ms = src.transition_ms;
     dst.transition = src.transition.clone();
     dst.adaptive_mode = src.adaptive_mode.clone();
+    dst.render_scale_pct = src.render_scale_pct;
+    dst.battery_fps_cap = src.battery_fps_cap;
+    dst.preload_neighbors = src.preload_neighbors;
+    dst.trim_on_pause = src.trim_on_pause;
+    dst.buffered_frames = src.buffered_frames;
 }
 
 pub fn auto_switch_signature(
@@ -426,6 +451,21 @@ impl PlaybackSettings {
         if self.behavior.adaptive_mode != "auto" {
             behavior.set("adaptive_mode", self.behavior.adaptive_mode.clone());
         }
+        if self.behavior.render_scale_pct != 100 {
+            behavior.set("render_scale_pct", f64::from(self.behavior.render_scale_pct));
+        }
+        if self.behavior.battery_fps_cap != 0 {
+            behavior.set("battery_fps_cap", f64::from(self.behavior.battery_fps_cap));
+        }
+        if !self.behavior.preload_neighbors {
+            behavior.set("preload_neighbors", false);
+        }
+        if !self.behavior.trim_on_pause {
+            behavior.set("trim_on_pause", false);
+        }
+        if self.behavior.buffered_frames != 4 {
+            behavior.set("buffered_frames", f64::from(self.behavior.buffered_frames));
+        }
         if !self.behavior.hotkey_pause.is_empty() {
             behavior.set("hotkey_pause", self.behavior.hotkey_pause.clone());
         }
@@ -497,8 +537,8 @@ impl PlaybackSettings {
                 return Err(crate::Error::new("invalid fps_cap"));
             }
             let cap = x as u32;
-            if !matches!(cap, 0 | 30 | 60 | 120) {
-                return Err(crate::Error::new("fps_cap must be 0, 30, 60 or 120"));
+            if !matches!(cap, 0 | 15 | 24 | 30 | 60 | 120) {
+                return Err(crate::Error::new("fps_cap must be 0, 15, 24, 30, 60 or 120"));
             }
             settings.fps_cap = cap;
         }
@@ -549,6 +589,11 @@ impl PlaybackSettings {
                     "transition_ms",
                     "transition",
                     "adaptive_mode",
+                    "render_scale_pct",
+                    "battery_fps_cap",
+                    "preload_neighbors",
+                    "trim_on_pause",
+                    "buffered_frames",
                 ],
             )?;
             settings.behavior.fullscreen = field(behavior, "fullscreen", "pause")?;
@@ -634,6 +679,33 @@ impl PlaybackSettings {
                 ));
             }
             settings.behavior.transition = transition;
+            if let Some(x) = behavior.get("render_scale_pct") {
+                let v = x.as_f64().ok_or_else(|| crate::Error::new("invalid render_scale_pct"))?;
+                if !v.is_finite() || v != v.round() || !matches!(v as u32, 50 | 60 | 70 | 75 | 85 | 100) {
+                    return Err(crate::Error::new("render_scale_pct must be 50, 60, 70, 75, 85 or 100"));
+                }
+                settings.behavior.render_scale_pct = v as u32;
+            }
+            if let Some(x) = behavior.get("battery_fps_cap") {
+                let v = x.as_f64().ok_or_else(|| crate::Error::new("invalid battery_fps_cap"))?;
+                if !v.is_finite() || v != v.round() || !matches!(v as u32, 0 | 15 | 24 | 30) {
+                    return Err(crate::Error::new("battery_fps_cap must be 0, 15, 24 or 30"));
+                }
+                settings.behavior.battery_fps_cap = v as u32;
+            }
+            if let Some(b) = behavior.get("preload_neighbors") {
+                settings.behavior.preload_neighbors = b.as_bool().ok_or_else(|| crate::Error::new("invalid preload_neighbors"))?;
+            }
+            if let Some(b) = behavior.get("trim_on_pause") {
+                settings.behavior.trim_on_pause = b.as_bool().ok_or_else(|| crate::Error::new("invalid trim_on_pause"))?;
+            }
+            if let Some(x) = behavior.get("buffered_frames") {
+                let v = x.as_f64().ok_or_else(|| crate::Error::new("invalid buffered_frames"))?;
+                if !v.is_finite() || v != v.round() || !matches!(v as u32, 1 | 2 | 3 | 4) {
+                    return Err(crate::Error::new("buffered_frames must be 1, 2, 3 or 4"));
+                }
+                settings.behavior.buffered_frames = v as u32;
+            }
             if !matches!(
                 settings.behavior.fullscreen.as_str(),
                 "pause" | "keep" | "release"
@@ -701,13 +773,22 @@ pub fn performance_preset(name: &str) -> Result<PlaybackSettings> {
             settings.behavior.fullscreen = "release".into();
             settings.behavior.power = "pause".into();
             settings.behavior.adaptive_mode = "eco".into();
+            settings.behavior.render_scale_pct = 75;
+            settings.behavior.battery_fps_cap = 15;
+            settings.behavior.preload_neighbors = false;
+            settings.behavior.buffered_frames = 1;
         }
         "balanced" => {
             settings.behavior.power = "reduce".into();
             settings.behavior.adaptive_mode = "auto".into();
+            settings.behavior.render_scale_pct = 100;
+            settings.behavior.battery_fps_cap = 24;
+            settings.behavior.buffered_frames = 2;
         }
         "quality" => {
             settings.behavior.adaptive_mode = "quality".into();
+            settings.behavior.render_scale_pct = 100;
+            settings.behavior.buffered_frames = 4;
         }
         "always" => {
             settings.behavior = BehaviorSettings {

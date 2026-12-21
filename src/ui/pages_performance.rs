@@ -307,6 +307,270 @@ impl Studio {
         }
 
         let mut body = v_flex().w_full().gap_3();
+
+        // ---- Playback quality (the dials behind the numbers) -------
+        // One-tap preset + the groups behind it. Every pick saves and
+        // defers the engine send to the next poll (`widget_send_pending`,
+        // the widgets' pattern): segment picks are cx-less closures.
+        // The engine re-anchors the frame cadence keeping phase
+        // (service_adaptive/service_settings), so switching fps or
+        // waiting frames lands evenly instead of bunching frames.
+        {
+            let cur = self.settings.quality_preset.clone();
+            let mut preset_cards: Vec<AnyElement> = Vec::new();
+            for preset in crate::state::QUALITY_PRESETS {
+                let on = cur == preset.name;
+                let name = preset.name.to_string();
+                preset_cards.push(
+                    div()
+                        .id(format!("perf-preset-{name}"))
+                        .flex_1()
+                        .min_w_0()
+                        .p(px(10.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.tile_bg })
+                        .cursor_pointer()
+                        .hover(|st| st.bg(p.tile_hover))
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(p.text)
+                                        .child(preset.label.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_secondary)
+                                        .child(preset.blurb.to_string()),
+                                ),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.apply_quality_preset(&name, cx);
+                            this.widget_send_pending = true;
+                        }))
+                        .into_any_element(),
+                );
+            }
+            body = body
+                .child(Self::section(&p, "Playback"))
+                .child(Self::card(
+                    &p,
+                    Some('\u{E945}'),
+                    "Quality preset",
+                    "One tap sets frame rate, render size, waiting frames and picture.",
+                    h_flex().w_full().gap_1().children(preset_cards).into_any_element(),
+                ));
+        }
+        let fps_cur = self
+            .settings
+            .max_fps
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "0".into());
+        body = body.child(Self::card(
+            &p,
+            Some('\u{E7F4}'),
+            "Frame rate",
+            "Cap how often the wallpaper moves. Uncapped follows the video.",
+            Self::pref_segment(
+                &p,
+                "perf-fps",
+                &[("0", "Uncapped"), ("15", "15"), ("24", "24"), ("30", "30"), ("60", "60"), ("120", "120")],
+                &fps_cur,
+                cx,
+                |this, v| {
+                    this.settings.max_fps = if v == "0" { None } else { v.parse().ok() };
+                    this.widget_send_pending = true;
+                },
+            ),
+        ));
+        let scale_cur = self.settings.render_scale_pct.to_string();
+        body = body.child(Self::card(
+            &p,
+            Some('\u{E781}'),
+            "Render size",
+            "Draw smaller than the screen to save GPU and RAM. 100% is full size.",
+            Self::pref_segment(
+                &p,
+                "perf-scale",
+                &[("50", "50%"), ("75", "75%"), ("85", "85%"), ("100", "100%")],
+                &scale_cur,
+                cx,
+                |this, v| {
+                    this.settings.render_scale_pct = v.parse().unwrap_or(100);
+                    this.widget_send_pending = true;
+                },
+            ),
+        ));
+        let batt_cur = self.settings.battery_fps_cap.to_string();
+        body = body.child(Self::card(
+            &p,
+            Some('\u{E83D}'),
+            "Frame rate on battery",
+            "A quieter speed while the laptop is unplugged or saving power.",
+            Self::pref_segment(
+                &p,
+                "perf-battery-fps",
+                &[("0", "Same"), ("15", "15"), ("24", "24"), ("30", "30")],
+                &batt_cur,
+                cx,
+                |this, v| {
+                    this.settings.battery_fps_cap = v.parse().unwrap_or(0);
+                    this.widget_send_pending = true;
+                },
+            ),
+        ));
+        let buf_cur = self.settings.buffered_frames.to_string();
+        body = body.child(Self::card(
+            &p,
+            Some('\u{E8F1}'),
+            "Waiting frames (RAM)",
+            "Finished pictures kept ready. More = smoother, more RAM. 1 may judder.",
+            Self::pref_segment(
+                &p,
+                "perf-buffered",
+                &[("1", "1 · Low"), ("2", "2"), ("3", "3"), ("4", "4 · Smooth")],
+                &buf_cur,
+                cx,
+                |this, v| {
+                    this.settings.buffered_frames = v.parse().unwrap_or(4);
+                    this.widget_send_pending = true;
+                },
+            ),
+        ));
+        body = body
+            .child(Self::card(
+                &p,
+                Some('\u{E895}'),
+                "Preload the next wallpaper",
+                "Prepare the next picture while idle so switching is instant. Off saves RAM.",
+                self.switch_control(&p, "perf-preload", self.settings.preload_neighbors, cx, |this, cx| {
+                    this.settings.preload_neighbors = !this.settings.preload_neighbors;
+                    crate::state::save_settings(&this.settings);
+                    this.send_engine_settings(cx);
+                    cx.notify();
+                }),
+            ))
+            .child(Self::card(
+                &p,
+                Some('\u{E946}'),
+                "Return memory when paused",
+                "Give memory back as soon as the wallpaper pauses. Off resumes faster.",
+                self.switch_control(&p, "perf-trim", self.settings.trim_on_pause, cx, |this, cx| {
+                    this.settings.trim_on_pause = !this.settings.trim_on_pause;
+                    crate::state::save_settings(&this.settings);
+                    this.send_engine_settings(cx);
+                    cx.notify();
+                }),
+            ));
+
+        // ---- When to stop working (heat & battery) ----------------
+        // The same pause modes Preferences owns, surfaced where the
+        // numbers are: pause when covered/fullscreen, power policy.
+        let fs_on = self.settings.pause_fullscreen;
+        let cov_cur = self.settings.covered_mode.clone();
+        let foc_cur = self.settings.focus_mode.clone();
+        let pow_cur = self.settings.power_mode.clone();
+        body = body
+            .child(Self::section(&p, "When to stop"))
+            .child(Self::card(
+                &p,
+                Some('\u{E8F8}'),
+                "Pause when a fullscreen app is open",
+                "Games and video players get the whole screen; the wallpaper sleeps.",
+                self.switch_control(&p, "perf-pause-fs", fs_on, cx, |this, cx| {
+                    this.settings.pause_fullscreen = !this.settings.pause_fullscreen;
+                    crate::state::save_settings(&this.settings);
+                    this.send_engine_settings(cx);
+                    cx.notify();
+                }),
+            ))
+            .child(Self::card(
+                &p,
+                Some('\u{E91C}'),
+                "Pause when covered by windows",
+                "A window hides the wallpaper anyway — stop decoding it.",
+                Self::pref_segment(
+                    &p,
+                    "perf-covered",
+                    &[("keep", "Keep playing"), ("pause", "Pause")],
+                    &cov_cur,
+                    cx,
+                    |this, v| {
+                        this.settings.covered_mode = v.to_string();
+                        this.widget_send_pending = true;
+                    },
+                ),
+            ))
+            .child(Self::card(
+                &p,
+                Some('\u{E8E7}'),
+                "Pause when this monitor loses focus",
+                "Stop the wallpaper on monitors you are not using.",
+                Self::pref_segment(
+                    &p,
+                    "perf-focus",
+                    &[("keep", "Keep"), ("pause", "Pause")],
+                    &foc_cur,
+                    cx,
+                    |this, v| {
+                        this.settings.focus_mode = v.to_string();
+                        this.widget_send_pending = true;
+                    },
+                ),
+            ))
+            .child(Self::card(
+                &p,
+                Some('\u{E83D}'),
+                "On battery / power saving",
+                "What the engine does when the laptop is unplugged or conserving.",
+                Self::pref_segment(
+                    &p,
+                    "perf-power",
+                    &[("normal", "Keep"), ("reduce", "Reduce"), ("pause", "Pause")],
+                    &pow_cur,
+                    cx,
+                    |this, v| {
+                        this.settings.power_mode = v.to_string();
+                        this.widget_send_pending = true;
+                    },
+                ),
+            ));
+
+        // ---- Monitors & widgets (honest pointers) -----------------
+        // Decoder sharing is a fixed engine property (one decoder
+        // feeds every output of the same wallpaper), and widget
+        // refresh is already adaptive in the win layer (idle widgets
+        // cost ~0). These cards say so and link to their pages
+        // instead of drawing dead dials.
+        body = body
+            .child(Self::section(&p, "Monitors & widgets"))
+            .child(Self::card(
+                &p,
+                Some('\u{E8E8}'),
+                "One decoder across your monitors",
+                "The same wallpaper on every screen shares one decoder — the cheap shape. Different wallpapers per screen are set on Displays.",
+                Self::card_button(&p, "perf-go-displays", "Open Displays".into(), cx, |this, cx| {
+                    this.page = crate::layout::PAGE_DISPLAYS;
+                    cx.notify();
+                }),
+            ))
+            .child(Self::card(
+                &p,
+                Some('\u{E1D3}'),
+                "Widget refresh",
+                "Widgets already slow down when idle or hidden. Timing per widget lives on the Widgets page.",
+                Self::card_button(&p, "perf-go-widgets", "Open Widgets".into(), cx, |this, cx| {
+                    this.page = crate::layout::PAGE_WIDGETS;
+                    cx.notify();
+                }),
+            ));
+
         body = body
             .child(Self::perf_group(&p, "Live stats", "Engine state, decoders and presents right now.", live_rows));
 
@@ -526,8 +790,8 @@ impl Studio {
     }
     /// Standalone Performance page: scroll pane (view-owned handle +
     /// sibling scrollbar, the scroll contract) holding the big-number
-    /// tiles over the shared stats body. Read-only apart from the
-    /// autostart card inside the body.
+    /// tiles over the shared stats body. The Playback group and the
+    /// autostart card inside the body write settings live.
     pub(crate) fn render_performance_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         // Hero strip: the four glance numbers, big and quiet. State gets
@@ -650,7 +914,7 @@ impl Studio {
                                                 div()
                                                     .text_sm()
                                                     .text_color(p.text_secondary)
-                                                    .child("What the engine is doing right now. Read-only — settings live on their own pages."),
+                                                    .child("What the engine is doing right now, and the dials behind it."),
                                             ),
                                     )
                                     .child(hero_strip)

@@ -1733,6 +1733,11 @@ impl Studio {
         if self.widget_send_pending {
             self.widget_send_pending = false;
             self.send_widgets_config(cx);
+            // Playback picks (Performance segments) ride the same
+            // deferred flag: segment closures have no cx, so the
+            // send waits for this poll tick. Settings always ride
+            // along with the widget config send, which is harmless.
+            self.send_engine_settings(cx);
         }
         let path = self
             .playing
@@ -2908,6 +2913,10 @@ impl Studio {
         self.settings.quality_preset = preset.name.to_string();
         self.settings.max_fps = preset.fps;
         self.settings.visual = preset.visual;
+        self.settings.render_scale_pct = preset.render_scale_pct;
+        self.settings.battery_fps_cap = preset.battery_fps_cap;
+        self.settings.buffered_frames = preset.buffered_frames;
+        self.settings.preload_neighbors = preset.preload_neighbors;
         save_settings(&self.settings);
         self.toast(format!("Quality preset: {}", preset.label), cx);
         cx.notify();

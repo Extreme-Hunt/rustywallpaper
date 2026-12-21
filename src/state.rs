@@ -262,47 +262,68 @@ pub fn library_kind(path: &Path) -> &'static str {
     }
 }
 
-/// One quality preset (frame-rust's Low→Ultra): the fps cap it sets and
-/// the visual-slider vector it applies. The engine knows no preset
-/// names — applying one writes these into `Settings` and the normal
-/// Apply sends them. Render scale / particles / bloom / SSAO have no
-/// engine equivalent and are deliberately absent.
+/// One quality preset: the fps cap, visual vector and quality dials
+/// (render scale, battery cap, buffered frames, preload) it applies.
+/// The engine knows no preset names — applying one writes these into
+/// `Settings` and the normal Apply sends them. Internal names stay
+/// `low/medium/high/ultra` so existing `settings.json` keeps working;
+/// the labels read Battery Saver / Balanced / Smooth / Max Quality.
 pub struct QualityPreset {
     pub name: &'static str,
     pub label: &'static str,
     pub fps: Option<u32>,
     pub visual: [f64; 5],
+    pub render_scale_pct: u32,
+    pub battery_fps_cap: u32,
+    pub buffered_frames: u32,
+    pub preload_neighbors: bool,
     pub blurb: &'static str,
 }
 
 pub const QUALITY_PRESETS: &[QualityPreset] = &[
     QualityPreset {
         name: "low",
-        label: "Low",
+        label: "Battery Saver",
         fps: Some(15),
         visual: [-10.0, -5.0, 0.0, 0.0, 0.0],
-        blurb: "15 FPS · softer picture, gentler on the GPU",
+        render_scale_pct: 75,
+        battery_fps_cap: 15,
+        buffered_frames: 1,
+        preload_neighbors: false,
+        blurb: "15 FPS · 75% render · least RAM",
     },
     QualityPreset {
         name: "medium",
-        label: "Medium",
-        fps: Some(24),
+        label: "Balanced",
+        fps: Some(30),
         visual: [-5.0, 0.0, 5.0, 0.0, 0.0],
-        blurb: "24 FPS · balanced picture and cost",
+        render_scale_pct: 100,
+        battery_fps_cap: 24,
+        buffered_frames: 2,
+        preload_neighbors: true,
+        blurb: "30 FPS · full render · 2 waiting frames",
     },
     QualityPreset {
         name: "high",
-        label: "High (Default)",
+        label: "Smooth",
         fps: Some(30),
         visual: [0.0, 0.0, 0.0, 0.0, 0.0],
-        blurb: "30 FPS · native picture, no filters",
+        render_scale_pct: 100,
+        battery_fps_cap: 0,
+        buffered_frames: 4,
+        preload_neighbors: true,
+        blurb: "30 FPS · native picture · 4 waiting frames",
     },
     QualityPreset {
         name: "ultra",
-        label: "Ultra",
-        fps: Some(60),
+        label: "Max Quality",
+        fps: None,
         visual: [5.0, 5.0, 10.0, 0.0, 5.0],
-        blurb: "60 FPS · richest picture the engine can show",
+        render_scale_pct: 100,
+        battery_fps_cap: 0,
+        buffered_frames: 4,
+        preload_neighbors: true,
+        blurb: "Uncapped · richest picture the engine can show",
     },
 ];
 
@@ -401,6 +422,21 @@ pub struct Settings {
     /// Behavior: adaptive governor (`auto` | `quality` | `eco`)
     #[serde(default = "auto_str")]
     pub adaptive_mode: String,
+    /// Playback quality: render-scale ceiling percent (50/60/70/75/85/100)
+    #[serde(default = "hundred_u32")]
+    pub render_scale_pct: u32,
+    /// Playback quality: fps cap used while conserving power (0 = none)
+    #[serde(default)]
+    pub battery_fps_cap: u32,
+    /// Playback quality: decoded frames kept ready per output (1|2|3|4)
+    #[serde(default = "four_u32")]
+    pub buffered_frames: u32,
+    /// Playback quality: preload playlist/library neighbours
+    #[serde(default = "yes")]
+    pub preload_neighbors: bool,
+    /// Playback quality: return memory when paused/stopped
+    #[serde(default = "yes")]
+    pub trim_on_pause: bool,
     /// Behavior: global hotkeys master switch (the four bindings below)
     #[serde(default)]
     pub hotkeys: bool,
@@ -503,6 +539,12 @@ pub struct Settings {
 pub fn hundred_u16() -> u16 {
     100
 }
+pub fn hundred_u32() -> u32 {
+    100
+}
+pub fn four_u32() -> u32 {
+    4
+}
 
 pub fn anim_system() -> String {
     "system".into()
@@ -575,6 +617,11 @@ impl Default for Settings {
             fullscreen_mode: "pause".into(),
             power_mode: "reduce".into(),
             adaptive_mode: "auto".into(),
+            render_scale_pct: 100,
+            battery_fps_cap: 0,
+            buffered_frames: 4,
+            preload_neighbors: true,
+            trim_on_pause: true,
             hotkeys: false,
             hotkey_selector: String::new(),
             hotkey_pause: String::new(),
@@ -710,6 +757,24 @@ pub fn engine_settings(s: &Settings) -> serde_json::Value {
     }
     if !s.hotkey_prev.is_empty() {
         obj.insert("hotkey_prev".into(), serde_json::json!(s.hotkey_prev));
+    }
+    // Quality dials: sent only when non-default so untouched
+    // settings stay out of the engine doc (its parser is strict but
+    // the new keys are allowlisted; defaults elide for cleanliness).
+    if s.render_scale_pct != 100 {
+        obj.insert("render_scale_pct".into(), serde_json::json!(s.render_scale_pct));
+    }
+    if s.battery_fps_cap != 0 {
+        obj.insert("battery_fps_cap".into(), serde_json::json!(s.battery_fps_cap));
+    }
+    if s.buffered_frames != 4 {
+        obj.insert("buffered_frames".into(), serde_json::json!(s.buffered_frames));
+    }
+    if !s.preload_neighbors {
+        obj.insert("preload_neighbors".into(), serde_json::json!(false));
+    }
+    if !s.trim_on_pause {
+        obj.insert("trim_on_pause".into(), serde_json::json!(false));
     }
     if s.auto_switch_mode != "off"
         || !s.day_path.is_empty()

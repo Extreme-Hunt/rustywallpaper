@@ -530,6 +530,11 @@ pub struct AdaptiveDirective {
     pub allow_crossfade: bool,
     pub media_eco_qos: bool,
     pub boot_boost: bool,
+    /// Battery/conserving fps cap (0 = ambient). Interactive with
+    /// adaptive: lowest non-zero wins in the present layer.
+    pub battery_fps_cap: u32,
+    /// Decoded frames kept ready per output (producer surface budget).
+    pub buffered_frames: u32,
 }
 
 impl Default for AdaptiveDirective {
@@ -541,6 +546,8 @@ impl Default for AdaptiveDirective {
             allow_crossfade: true,
             media_eco_qos: false,
             boot_boost: false,
+            battery_fps_cap: 0,
+            buffered_frames: 4,
         }
     }
 }
@@ -2371,13 +2378,14 @@ impl MediaOwner {
             producer.epoch,
             rate,
         );
-        let fanout = ProducerFanout::new(
+        let mut fanout = ProducerFanout::new(
             compatibility,
             ResourceIdentity {
                 id: producer_id,
                 generation: media_generation,
             },
         );
+        fanout.set_surface_budget(self.adaptive.buffered_frames);
         let sw_attempted = asset.kind == "gif" || asset.kind == "image" || force_sw;
         Ok((producer, fanout, sw_attempted))
     }
@@ -2576,6 +2584,7 @@ impl MediaOwner {
                 generation: media_gen,
             },
         );
+        fanout.set_surface_budget(self.adaptive.buffered_frames);
         let token = fanout.token();
         for presenter in &mut self.presenters {
             if presenter.retired || presenter.domain != domain_index {
@@ -2735,10 +2744,24 @@ impl MediaOwner {
             self.reblit_image_presenter(p_idx);
         }
         if self.fps_cap != common.fps_cap {
+            // Phase-preserving re-anchor (same reasoning as in
+            // service_adaptive): keep the submit phase, change only
+            // the interval, so a cap switch lands evenly instead of
+            // bunching the next two frames together.
+            let eff = litewall_core::adaptive::effective_fps_cap_full(
+                common.fps_cap,
+                self.adaptive.adaptive_fps_cap,
+                self.adaptive.battery_fps_cap,
+            );
             for presenter in &mut self.presenters {
-                if !presenter.retired {
-                    presenter.next_cap_due_ticks = 0;
+                if presenter.retired {
+                    continue;
                 }
+                presenter.next_cap_due_ticks = if eff > 0 && presenter.last_submit_ticks != 0 {
+                    presenter.last_submit_ticks + 10_000_000i64 / i64::from(eff)
+                } else {
+                    0
+                };
             }
         }
         self.fps_cap = common.fps_cap;
@@ -2913,11 +2936,36 @@ impl MediaOwner {
             return;
         }
         let next = *self.shared.adaptive.lock().unwrap();
-        if next.adaptive_fps_cap != self.adaptive.adaptive_fps_cap {
-            for presenter in &mut self.presenters {
-                if !presenter.retired {
-                    presenter.next_cap_due_ticks = 0;
+        if next.buffered_frames != self.adaptive.buffered_frames {
+            let budget = next.buffered_frames;
+            for domain in &mut self.domains {
+                if let Some(fanout) = domain.fanout.as_mut() {
+                    fanout.set_surface_budget(budget);
                 }
+            }
+        }
+        if next.adaptive_fps_cap != self.adaptive.adaptive_fps_cap
+            || next.battery_fps_cap != self.adaptive.battery_fps_cap
+        {
+            // Phase-preserving re-anchor: hold the existing cadence
+            // phase (last submit) and only change the interval. Zeroing
+            // the deadline would present the next frame immediately and
+            // then wait a full new period -- a visible double-gap hitch
+            // on every fps switch.
+            let eff = litewall_core::adaptive::effective_fps_cap_full(
+                self.fps_cap,
+                next.adaptive_fps_cap,
+                next.battery_fps_cap,
+            );
+            for presenter in &mut self.presenters {
+                if presenter.retired {
+                    continue;
+                }
+                presenter.next_cap_due_ticks = if eff > 0 && presenter.last_submit_ticks != 0 {
+                    presenter.last_submit_ticks + 10_000_000i64 / i64::from(eff)
+                } else {
+                    0
+                };
             }
         }
         let scale_changed = next.render_scale_pct != self.adaptive.render_scale_pct

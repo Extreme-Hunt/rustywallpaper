@@ -127,9 +127,10 @@ impl MediaOwner {
             self.presenters[index].rendered = false;
             return Ok(());
         }
-        let eff_fps_cap = litewall_core::adaptive::effective_fps_cap(
+        let eff_fps_cap = litewall_core::adaptive::effective_fps_cap_full(
             self.fps_cap,
             self.adaptive.adaptive_fps_cap,
+            self.adaptive.battery_fps_cap,
         );
         let mut next_cap_due_after_present = None;
         if eff_fps_cap > 0

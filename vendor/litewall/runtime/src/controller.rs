@@ -3,7 +3,8 @@
 
 use crate::playlists;
 use litewall_core::adaptive::{
-    compute_adaptive_profile, is_effectively_covered, AdaptiveGovernor, AdaptiveMode,
+    compute_adaptive_profile, compute_adaptive_profile_scoped, is_effectively_covered,
+    AdaptiveGovernor, AdaptiveMode,
     AdaptiveProfile, HardwareTier,
 };
 use litewall_core::blocker::{playback_blocker, BlockerInput};
@@ -689,6 +690,24 @@ impl Controller {
         }
     }
 
+    pub(crate) fn build_adaptive_directive_for(
+        &self,
+        profile: &AdaptiveProfile,
+        boot_boost: bool,
+    ) -> litewall_media::session::AdaptiveDirective {
+        let mut d = Self::build_adaptive_directive(profile, boot_boost);
+        // Battery layer: only while actually conserving. In Quality
+        // mode the adaptive cap is off, but an explicit battery cap
+        // still applies (the user asked for it knowingly).
+        d.battery_fps_cap = if self.conserving() {
+            self.config.settings.behavior.battery_fps_cap
+        } else {
+            0
+        };
+        d.buffered_frames = self.config.settings.behavior.buffered_frames;
+        d
+    }
+
     pub(crate) fn build_adaptive_directive(
         profile: &AdaptiveProfile,
         boot_boost: bool,
@@ -700,6 +719,8 @@ impl Controller {
             allow_crossfade: profile.allow_crossfade,
             media_eco_qos: profile.media_eco_qos,
             boot_boost,
+            battery_fps_cap: 0,
+            buffered_frames: 4,
         }
     }
 
@@ -732,11 +753,12 @@ impl Controller {
         if mode == AdaptiveMode::Quality {
             self.adaptive_governor.reset();
         }
-        let next = compute_adaptive_profile(
+        let next = compute_adaptive_profile_scoped(
             self.adaptive_tier,
             mode,
             self.adaptive_governor.level(),
             self.conserving(),
+            self.config.settings.behavior.render_scale_pct,
         );
         let threshold_changed =
             next.partial_occlusion_pct != self.adaptive_profile.partial_occlusion_pct;
@@ -746,7 +768,7 @@ impl Controller {
         }
         if push_to_media {
             if let Some(media) = &self.media {
-                media.set_adaptive_directive(Self::build_adaptive_directive(
+                media.set_adaptive_directive(self.build_adaptive_directive_for(
                     &self.adaptive_profile,
                     self.boot_boost_until.is_some(),
                 ));
@@ -1952,6 +1974,10 @@ impl Controller {
     }
 
     pub(crate) fn schedule_neighbor_preload(&mut self) {
+        if !self.config.settings.behavior.preload_neighbors {
+            self.preloader.clear();
+            return;
+        }
         if !self.config.active
             || self.hibernated
             || self.conserving()
@@ -2552,7 +2578,11 @@ impl Controller {
         self.targets.clear();
         self.shell_process = None;
         self.rotations.clear();
-        litewall_win::process::trim_working_set();
+        // Trim-on-pause toggle: off keeps the working set warm for a
+        // fast resume; on (default) returns pages immediately.
+        if self.config.settings.behavior.trim_on_pause {
+            litewall_win::process::trim_working_set();
+        }
     }
 
     pub(crate) fn fallback_internal(&mut self, reason: &str) {
