@@ -463,7 +463,20 @@ impl Studio {
             if !has {
                 format!("No lighter copy for {selected_name} yet. Make one below, or right-click any wallpaper.")
             } else if self.settings.use_light_copies {
-                format!("{selected_name} plays its lighter copy (screen-sized, lighter encode).")
+                let codec = match self.settings.lighten_codec.as_str() {
+                    "hevc" => "HEVC",
+                    "av1" => "AV1",
+                    _ => "H.264",
+                };
+                let width = match self.settings.lighten_width.as_str() {
+                    "source" => "original size",
+                    "1280" => "720p",
+                    "1920" => "1080p",
+                    "2560" => "1440p",
+                    "3840" => "4K",
+                    _ => "screen width",
+                };
+                format!("{selected_name} plays its lighter copy ({codec}, {width}).")
             } else {
                 format!("{selected_name} has a lighter copy. Turn on to play it instead; the original file is never changed.")
             }
@@ -476,12 +489,235 @@ impl Studio {
             .as_ref()
             .map(|v| crate::state::light_copy_exists(v))
             .unwrap_or(false);
-        let lighten_card = Self::card(
+        let codec_cur = self.settings.lighten_codec.clone();
+        let (crf_idx, crf_cur) = match codec_cur.as_str() {
+            "hevc" => (1usize, self.settings.lighten_crf_hevc),
+            "av1" => (2usize, self.settings.lighten_crf_av1),
+            _ => (0usize, self.settings.lighten_crf_h264),
+        };
+        let codec_desc = match codec_cur.as_str() {
+            "hevc" => "Roughly half the size of H.264. Needs a GPU that decodes HEVC (GTX 10-series and newer, recent Intel and AMD).",
+            "av1" => "Smallest of the three. Needs a GPU that decodes AV1 (RTX 30-series, Arc, RX 7000 and newer); software decode drops frames.",
+            _ => "Plays on any PC. The safe default.",
+        };
+        let speed_cur = self.settings.lighten_speed.clone();
+        let fps_cur = self.settings.lighten_fps.clone();
+        let audio_cur = self.settings.lighten_audio.clone();
+        let width_cur = self.settings.lighten_width.clone();
+        let opt_label = |text: String| {
+            div()
+                .text_xs()
+                .text_color(p.text_secondary)
+                .child(text)
+        };
+        let mut lighten_opts: Vec<AnyElement> = Vec::new();
+        lighten_opts.push(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(opt_label(format!("Codec · {codec_desc}")))
+                .child(Self::pref_segment(
+                    &p,
+                    "pref-light-codec",
+                    &[("h264", "H.264"), ("hevc", "HEVC"), ("av1", "AV1")],
+                    &codec_cur,
+                    cx,
+                    |this, v| {
+                        this.settings.lighten_codec = v.to_string();
+                    },
+                ))
+                .into_any_element(),
+        );
+        lighten_opts.push(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(opt_label(format!(
+                    "Quality · CRF {crf_cur} (lower looks better, makes a bigger file)"
+                )))
+                .child(self.slider_for(
+                    16 + crf_idx,
+                    self.lighten_crf_sliders[crf_idx].clone(),
+                    &p,
+                    cx,
+                ))
+                .into_any_element(),
+        );
+        lighten_opts.push(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(opt_label(
+                    "Encode effort · Faster is quicker, Smaller spends more time for a smaller file".into(),
+                ))
+                .child(Self::pref_segment(
+                    &p,
+                    "pref-light-speed",
+                    &[("fast", "Faster"), ("balanced", "Balanced"), ("smaller", "Smaller")],
+                    &speed_cur,
+                    cx,
+                    |this, v| {
+                        this.settings.lighten_speed = v.to_string();
+                    },
+                ))
+                .into_any_element(),
+        );
+        if codec_cur == "h264" {
+            lighten_opts.push(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        self.switch_control(
+                            &p,
+                            "pref-light-anim",
+                            self.settings.lighten_tune_animation,
+                            cx,
+                            |this, cx| {
+                                this.settings.lighten_tune_animation =
+                                    !this.settings.lighten_tune_animation;
+                                save_settings(&this.settings);
+                                cx.notify();
+                            },
+                        )
+                        .into_any_element(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child("Animation tuning: cleaner lines and gradients on cartoons and flat colour scenes."),
+                    )
+                    .into_any_element(),
+            );
+        }
+        lighten_opts.push(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(opt_label("Frame rate · Source keeps the file's rate".into()))
+                .child(Self::pref_segment(
+                    &p,
+                    "pref-light-fps",
+                    &[("source", "Source"), ("60", "60"), ("30", "30"), ("24", "24")],
+                    &fps_cur,
+                    cx,
+                    |this, v| {
+                        this.settings.lighten_fps = v.to_string();
+                    },
+                ))
+                .into_any_element(),
+        );
+        lighten_opts.push(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(opt_label("Audio · Remove drops the sound track from the copy".into()))
+                .child(Self::pref_segment(
+                    &p,
+                    "pref-light-audio",
+                    &[("keep", "Keep"), ("drop", "Remove")],
+                    &audio_cur,
+                    cx,
+                    |this, v| {
+                        this.settings.lighten_audio = v.to_string();
+                    },
+                ))
+                .into_any_element(),
+        );
+        lighten_opts.push(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(
+                    self.switch_control(
+                        &p,
+                        "pref-light-denoise",
+                        self.settings.lighten_denoise,
+                        cx,
+                        |this, cx| {
+                            this.settings.lighten_denoise = !this.settings.lighten_denoise;
+                            save_settings(&this.settings);
+                            cx.notify();
+                        },
+                    )
+                    .into_any_element(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .child("Denoise: softens grain before encoding. Smaller files on noisy live action, but can smooth fine detail."),
+                )
+                .into_any_element(),
+        );
+        if codec_cur != "h264" {
+            lighten_opts.push(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        self.switch_control(
+                            &p,
+                            "pref-light-10bit",
+                            self.settings.lighten_ten_bit,
+                            cx,
+                            |this, cx| {
+                                this.settings.lighten_ten_bit = !this.settings.lighten_ten_bit;
+                                save_settings(&this.settings);
+                                cx.notify();
+                            },
+                        )
+                        .into_any_element(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child("10-bit colour: smoother gradients, less banding. Needs 10-bit decode in hardware."),
+                    )
+                    .into_any_element(),
+            );
+        }
+        lighten_opts.push(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(opt_label(
+                    "Width · Screen matches the widest display; Source keeps the original size".into(),
+                ))
+                .child(Self::pref_segment(
+                    &p,
+                    "pref-light-width",
+                    &[
+                        ("screen", "Screen"),
+                        ("1280", "720p"),
+                        ("1920", "1080p"),
+                        ("2560", "1440p"),
+                        ("source", "Source"),
+                    ],
+                    &width_cur,
+                    cx,
+                    |this, v| {
+                        this.settings.lighten_width = v.to_string();
+                    },
+                ))
+                .into_any_element(),
+        );
+        let lighten_card = Self::card_block(
             &p,
-            Some('\u{E8E8}'),
             "Lighter copies",
             &light_desc,
-            v_flex().w_full().gap_2().children([
+            v_flex().w_full().gap_3().children([
                 h_flex().w_full().gap_2().items_center().children([
                     self.switch_control(
                         &p,
@@ -520,7 +756,9 @@ impl Studio {
                         },
                     ).into_any_element(),
                 ]).into_any_element(),
-            ]).into_any_element(),
+            ])
+            .children(lighten_opts)
+            .into_any_element(),
         );
 
         let audio_card = Self::card(

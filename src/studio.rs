@@ -287,6 +287,9 @@ pub(crate) struct Studio {
     liquid_focus: std::cell::RefCell<std::collections::HashMap<usize, FocusHandle>>,
     /// Preferences: audio volume slider (0..100, persisted to Settings::audio_volume).
     pub(crate) volume_slider: Entity<SliderState>,
+    /// Preferences > Lighter copies: CRF sliders for H.264, HEVC and AV1
+    /// (each keeps its own value; the active codec's one is shown).
+    pub(crate) lighten_crf_sliders: Vec<Entity<SliderState>>,
     /// Preferences: the four hotkey binding fields (Enter commits, empty clears),
     /// indexed pause/mute/next/prev.
     pub(crate) hotkey_states: Vec<Entity<InputState>>,
@@ -374,6 +377,10 @@ pub(crate) struct Studio {
     pub(crate) widget_send_pending: bool,
     /// Apply shimmer/pending feedback: the id of the command in flight.
     pub(crate) busy: Option<&'static str>,
+    /// Lighten progress: percent while a lighter copy is encoding, `None` idle.
+    pub(crate) light_pct: Option<u32>,
+    /// The encode's progress counter; the ticker copies it into light_pct.
+    pub(crate) light_atom: Arc<std::sync::atomic::AtomicU32>,
     /// Preferences > Updates: a check is running off the UI thread.
     /// Displays page: a per-monitor fit changed since the last assign
     /// send; sync_monitor_assignments must send even when the monitor ->
@@ -675,6 +682,24 @@ impl Studio {
                 .step(1.0)
                 .default_value(SliderValue::Single(settings0.audio_volume as f32))
         });
+        // Preferences > Lighter copies: one CRF slider per codec (H.264,
+        // HEVC, AV1), so switching codec keeps the tuned value behind it.
+        let lighten_crf_sliders: Vec<Entity<SliderState>> = [
+            (14.0_f32, 32.0_f32, settings0.lighten_crf_h264),
+            (16.0, 36.0, settings0.lighten_crf_hevc),
+            (20.0, 50.0, settings0.lighten_crf_av1),
+        ]
+        .iter()
+        .map(|&(lo, hi, crf)| {
+            cx.new(|_| {
+                SliderState::new()
+                    .min(lo)
+                    .max(hi)
+                    .step(1.0)
+                    .default_value(SliderValue::Single(crf as f32))
+            })
+        })
+        .collect();
         // Preferences: hotkey binding fields (pause/mute/next/prev).
         let hotkey_values = [
             settings0.hotkey_pause.clone(),
@@ -1135,6 +1160,23 @@ impl Studio {
             _ => {}
         })
         .detach();
+        // Preferences > Lighter copies: CRF drag writes the active codec's
+        // value; release persists it.
+        for (i, st) in lighten_crf_sliders.iter().enumerate() {
+            cx.subscribe(st, move |this, _, ev: &SliderEvent, cx| match ev {
+                &SliderEvent::Change(SliderValue::Single(v)) => {
+                    this.set_lighten_crf(i, v.round() as u32);
+                    cx.notify();
+                }
+                &SliderEvent::Release(SliderValue::Single(v)) => {
+                    this.set_lighten_crf(i, v.round() as u32);
+                    save_settings(&this.settings);
+                    cx.notify();
+                }
+                _ => {}
+            })
+            .detach();
+        }
         // Desktop tools sliders: live-update the in-memory cfg while dragging;
         // the Release sends the whole document to the engine.
         macro_rules! tool_slider {
@@ -1298,6 +1340,7 @@ impl Studio {
             visual_sliders,
             liquid_focus: std::cell::RefCell::new(std::collections::HashMap::new()),
             volume_slider,
+            lighten_crf_sliders,
             hotkey_states,
             _hotkey_subs: hotkey_subs,
             day_path_state,
@@ -1339,6 +1382,8 @@ impl Studio {
             _query_subs: query_subs,
             widget_send_pending: false,
             busy: None,
+            light_pct: None,
+            light_atom: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             monitor_fits_dirty: false,
             wallpaper_props: crate::state::load_wallpaper_props(),
             wp_props_seen: None,
@@ -2981,20 +3026,29 @@ impl Studio {
             .as_ref()
             .map(|n| n.monitors.iter().map(|m| m.1).max().unwrap_or(2560))
             .unwrap_or(2560);
+        let opts = self.settings.lighten_opts(max_w);
         self.busy = Some("lighten");
+        self.light_pct = Some(0);
+        self.light_atom.store(0, std::sync::atomic::Ordering::Relaxed);
+        let atom = self.light_atom.clone();
+        self.light_ticker(cx, atom.clone());
         self.toast("Making a lighter copy. This can take a minute…", cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let tmp = crate::state::encode_light_tmp(&src, max_w)?;
-                    let dst = crate::state::light_path_for(&src);
-                    crate::state::publish_light_tmp(&tmp, &dst)
+                    let made = (|| -> Result<PathBuf, String> {
+                        let tmp = crate::state::encode_light_tmp(&src, opts, &atom)?;
+                        let dst = crate::state::light_path_for(&src);
+                        crate::state::publish_light_tmp(&tmp, &dst)
+                    })();
+                    made
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
+                this.light_pct = None;
                 match result {
                     Ok(_) => {
                         this.toast("Lighter copy ready", cx);
@@ -3509,6 +3563,98 @@ impl Studio {
         cx.notify();
     }
 
+    /// Stores a CRF slider value into the codec it belongs to (0 H.264,
+    /// 1 HEVC, 2 AV1).
+    pub(crate) fn set_lighten_crf(&mut self, codec_index: usize, crf: u32) {
+        match codec_index {
+            1 => self.settings.lighten_crf_hevc = crf,
+            2 => self.settings.lighten_crf_av1 = crf,
+            _ => self.settings.lighten_crf_h264 = crf,
+        }
+    }
+
+    /// Keeps the Lighten progress bar live: ffmpeg runs on a background
+    /// thread and this copies its percent into the window every 150 ms
+    /// while the job is running (busy == "lighten").
+    pub(crate) fn light_ticker(
+        &mut self,
+        cx: &mut Context<Self>,
+        atom: Arc<std::sync::atomic::AtomicU32>,
+    ) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let alive = this.update(cx, |this, cx| {
+                if this.busy != Some("lighten") {
+                    return false;
+                }
+                let pct = atom.load(std::sync::atomic::Ordering::Relaxed);
+                if this.light_pct != Some(pct) {
+                    this.light_pct = Some(pct);
+                    cx.notify();
+                }
+                true
+            });
+            if !matches!(alive, Ok(true)) {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// The Lighten progress card (bottom-right): stays up for the whole
+    /// encode so the work has a visible home after the toast expires.
+    pub(crate) fn light_progress_layer(&self) -> AnyElement {
+        let Some(pct) = self.light_pct else {
+            return div().into_any_element();
+        };
+        let p = self.p;
+        let pct = pct.min(100);
+        let track = 280.0_f32;
+        let fill = px(track * pct as f32 / 100.0);
+        div()
+            .absolute()
+            .right(px(16.))
+            .bottom(px(16.))
+            .w(px(320.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.card_bg)
+            .shadow_lg()
+            .px_3()
+            .py_2()
+            .child(
+                v_flex().w_full().gap_2().child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .text_color(p.text)
+                                .child("Making a lighter copy"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(p.text_secondary)
+                                .child(format!("{pct}%")),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(track))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(p.tile_bg)
+                        .child(div().h_full().w(fill).rounded_full().bg(p.accent)),
+                ),
+            )
+            .into_any_element()
+    }
+
     /// Encode a lighter copy of `video` (screen-sized, 1 reference
     /// frame) beside the library in `library/light/`. The original
     /// file is never touched. Runs on the background executor; the
@@ -3538,7 +3684,12 @@ impl Studio {
                         == crate::state::light_path_for(&src).as_path()
                 })
                 .unwrap_or(false);
+        let opts = self.settings.lighten_opts(max_w);
         self.busy = Some("lighten");
+        self.light_pct = Some(0);
+        self.light_atom.store(0, std::sync::atomic::Ordering::Relaxed);
+        let atom = self.light_atom.clone();
+        self.light_ticker(cx, atom.clone());
         self.toast("Making a lighter copy. This can take a minute…", cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -3547,7 +3698,7 @@ impl Studio {
                 .spawn(async move {
                     let before = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
                     let made = (|| -> Result<PathBuf, String> {
-                        let tmp = crate::state::encode_light_tmp(&src, max_w)?;
+                        let tmp = crate::state::encode_light_tmp(&src, opts, &atom)?;
                         let dst = crate::state::light_path_for(&src);
                         if was_playing_light {
                             // Stop releases the file lock (measured);
@@ -3582,6 +3733,7 @@ impl Studio {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
+                this.light_pct = None;
                 match result {
                     (Ok(_), before, after) if after > 0 => {
                         let pct = if before > 0 { after * 100 / before.max(1) } else { 0 };
@@ -5527,6 +5679,7 @@ impl Render for Studio {
                                     ),
                             ),
                     )
+                    .child(self.light_progress_layer())
                     .child(self.toast_layer())
                     .when(self.palette_open, |d| {
                         d.child(crate::ui::palette::render_palette(self, cx))

@@ -160,24 +160,84 @@ pub fn light_source(video: &Path) -> PathBuf {
     video.to_path_buf()
 }
 
-/// Encode `src` to its light copy with ffmpeg: scale to at most the
-/// largest screen width (2560 cap here; the caller passes the real
-/// max), ONE reference frame, CRF 18, audio copied. The decoder's
-/// picture buffers are refs × frame size — both belong to the file,
-/// so shrinking the file shrinks the floor no engine knob reaches.
-/// Blocking: call on the background executor only.
-/// Rename a freshly encoded light temp over the destination.
-/// Windows cannot replace a file the engine holds open, and the
-/// engine does NOT release the old source on a wallpaper switch
-/// (measured: locked 8 s+ after switch-away, free the instant the
-/// engine stops). So the caller stops the engine, publishes here,
-/// then restarts on the new copy — one brief blink at publish,
-/// never a failed encode. Poll briefly for the close to land.
-/// Encode `src` to the light temp beside its destination and
-/// return the temp path. Publishing is the caller's job: when the
-/// destination is the file currently playing, the engine must stop
-/// first (see `publish_light_tmp`).
-pub fn encode_light_tmp(src: &Path, max_width: u32) -> Result<PathBuf, String> {
+/// Encoder for a Lighten copy.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LightenCodec {
+    H264,
+    Hevc,
+    Av1,
+}
+
+impl LightenCodec {
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "hevc" => Self::Hevc,
+            "av1" => Self::Av1,
+            _ => Self::H264,
+        }
+    }
+}
+
+/// Encoder effort: how much time the encode may spend to save bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LightenSpeed {
+    Fast,
+    Balanced,
+    Smaller,
+}
+
+/// What a Lighten encode should look like: every knob is the user's call
+/// (Preferences > Lighter copies), none of them is fixed in the encoder.
+#[derive(Clone, Copy, Debug)]
+pub struct LightenOpts {
+    /// Scale so the width is at most this; 0 keeps the source size.
+    pub max_width: u32,
+    pub codec: LightenCodec,
+    /// Quality (CRF, clamped per codec in `encode_light_tmp`).
+    pub crf: u32,
+    pub speed: LightenSpeed,
+    /// x264 `-tune animation` (H.264 only): cleaner lines and gradients.
+    pub tune_animation: bool,
+    /// Drop frames above this rate (None = keep the source rate).
+    pub fps_cap: Option<u32>,
+    /// Drop the audio track instead of copying it.
+    pub drop_audio: bool,
+    /// Light temporal denoise before scaling: smaller files on grainy clips.
+    pub denoise: bool,
+    /// 10-bit encode (HEVC/AV1 only): smoother gradients, less banding.
+    pub ten_bit: bool,
+}
+
+impl Default for LightenOpts {
+    fn default() -> Self {
+        Self {
+            max_width: 1920,
+            codec: LightenCodec::H264,
+            crf: 20,
+            speed: LightenSpeed::Balanced,
+            tune_animation: true,
+            fps_cap: None,
+            drop_audio: false,
+            denoise: false,
+            ten_bit: false,
+        }
+    }
+}
+
+/// Encode `src` to the light temp beside its destination and return the
+/// temp path. One reference frame keeps the decoder's picture-buffer floor
+/// at one frame, which is where most of Lighten's memory saving comes from.
+/// Codec, CRF, effort, filters and audio all come from `opts` (the user's
+/// choices in Preferences); CRF is clamped to each codec's sane range.
+/// `progress` receives 0..=100 while ffmpeg runs. Publishing is the caller's
+/// job: when the destination is the file currently playing, the engine must
+/// stop first (see `publish_light_tmp`).
+pub fn encode_light_tmp(
+    src: &Path,
+    opts: LightenOpts,
+    progress: &std::sync::atomic::AtomicU32,
+) -> Result<PathBuf, String> {
+    use std::sync::atomic::Ordering;
     let dst = light_path_for(src);
     std::fs::create_dir_all(dst.parent().expect("light dir")).map_err(|e| e.to_string())?;
     let tmp = {
@@ -188,33 +248,219 @@ pub fn encode_light_tmp(src: &Path, max_width: u32) -> Result<PathBuf, String> {
         dst.with_file_name(format!("{stem}.light-tmp.mp4"))
     };
     let _ = std::fs::remove_file(&tmp);
-    let w = max_width.clamp(640, 3840);
-    let vf = format!("scale='min({w},iw)':-2");
-    let status = std::process::Command::new("ffmpeg")
-        .args(["-y", "-i"])
-        .arg(src)
-        .args([
-            "-vf", &vf,
-            "-c:v", "libx264",
-            "-preset", "medium",
-            "-crf", "18",
-            "-refs", "1",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "copy",
-            "-movflags", "+faststart",
-        ])
+    progress.store(0, Ordering::Relaxed);
+    let (total_secs, source_fps) = probe_media(src);
+    let mut filters: Vec<String> = Vec::new();
+    if opts.denoise {
+        filters.push("hqdn3d=2:1.5:4:3".into());
+    }
+    if opts.max_width > 0 {
+        let w = opts.max_width.clamp(640, 7680);
+        filters.push(format!("scale='min({w},iw)':-2"));
+    }
+    if let (Some(cap), Some(fps)) = (opts.fps_cap, source_fps) {
+        // Only when the source really runs faster: fps=N would duplicate
+        // frames of a slower clip and make the file bigger.
+        if cap > 0 && fps > f64::from(cap) + 0.5 {
+            filters.push(format!("fps={cap}"));
+        }
+    }
+    let vf = filters.join(",");
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args([
+        "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-i",
+    ])
+    .arg(src);
+    if !vf.is_empty() {
+        cmd.args(["-vf", &vf]);
+    }
+    let (crf_min, crf_max) = match opts.codec {
+        LightenCodec::H264 => (14, 32),
+        LightenCodec::Hevc => (16, 36),
+        LightenCodec::Av1 => (20, 50),
+    };
+    let crf = opts.crf.clamp(crf_min, crf_max).to_string();
+    match opts.codec {
+        LightenCodec::H264 => {
+            let preset = match opts.speed {
+                LightenSpeed::Fast => "medium",
+                LightenSpeed::Balanced => "slow",
+                LightenSpeed::Smaller => "slower",
+            };
+            cmd.args([
+                "-c:v", "libx264", "-preset", preset, "-crf", &crf, "-refs", "1", "-pix_fmt",
+                "yuv420p",
+            ]);
+            if opts.tune_animation {
+                cmd.args(["-tune", "animation"]);
+            }
+        }
+        LightenCodec::Hevc => {
+            let preset = match opts.speed {
+                LightenSpeed::Fast => "fast",
+                LightenSpeed::Balanced => "medium",
+                LightenSpeed::Smaller => "slow",
+            };
+            let pix = if opts.ten_bit { "yuv420p10le" } else { "yuv420p" };
+            // rc-lookahead=20: smaller files than x265's slow-preset default
+            // lookahead on this footage and ~130 MB less working memory
+            // (measured: 5.50 vs 5.60 MB, 1637 vs 1767 MB peak on a 2560-wide
+            // 10-bit clip); fast preset stays light and is left as is.
+            let params = match opts.speed {
+                LightenSpeed::Fast => "log-level=error:ref=1".to_string(),
+                _ => "log-level=error:ref=1:rc-lookahead=20".to_string(),
+            };
+            cmd.args([
+                "-c:v", "libx265", "-preset", preset, "-crf", &crf, "-x265-params",
+                &params, "-pix_fmt", pix,
+            ]);
+        }
+        LightenCodec::Av1 => {
+            let preset = match opts.speed {
+                LightenSpeed::Fast => "8",
+                LightenSpeed::Balanced => "6",
+                LightenSpeed::Smaller => "4",
+            };
+            let pix = if opts.ten_bit { "yuv420p10le" } else { "yuv420p" };
+            cmd.args([
+                "-c:v", "libsvtav1", "-preset", preset, "-crf", &crf, "-pix_fmt", pix,
+            ]);
+        }
+    }
+    if opts.drop_audio {
+        cmd.arg("-an");
+    } else {
+        cmd.args(["-c:a", "copy"]);
+    }
+    cmd.args(["-movflags", "+faststart"])
         .arg(&tmp)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    hide_console(&mut cmd);
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("ffmpeg not found ({e}). Install it, or add it to PATH."))?;
-    if status.success() && tmp.is_file() {
+    // Drain stderr on its own thread so a chatty ffmpeg can never block on a full pipe.
+    let stderr_pipe = child.stderr.take();
+    let stderr_thread = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut text = String::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_string(&mut text);
+        }
+        text
+    });
+    if let Some(stdout) = child.stdout.take() {
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let trimmed = line.trim();
+                    if trimmed == "progress=end" {
+                        progress.store(100, Ordering::Relaxed);
+                    } else if let Some((key, value)) = trimmed.split_once('=') {
+                        if key == "out_time_us" || key == "out_time_ms" {
+                            if let (Ok(us), Some(total)) = (value.parse::<i64>(), total_secs) {
+                                let done = us as f64 / 1_000_000.0;
+                                let pct = ((done / total) * 100.0).clamp(0.0, 100.0) as u32;
+                                // Monotonic: a stray timestamp never pulls the bar back.
+                                let prev = progress.load(Ordering::Relaxed);
+                                progress.store(prev.max(pct), Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let status = child.wait();
+    let stderr_text = stderr_thread.join().unwrap_or_default();
+    let ok = matches!(&status, Ok(s) if s.success());
+    if ok && tmp.is_file() {
+        progress.store(100, Ordering::Relaxed);
         Ok(tmp)
     } else {
         let _ = std::fs::remove_file(&tmp);
-        Err(format!("ffmpeg failed (exit {status})"))
+        let tail = stderr_text
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim();
+        let status = status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|e| e.to_string());
+        if tail.is_empty() {
+            Err(format!("ffmpeg failed (exit {status})"))
+        } else {
+            Err(format!("ffmpeg failed (exit {status}): {tail}"))
+        }
     }
+}
+
+/// Video duration (seconds) and source frame rate via `ffprobe`, for the
+/// encode progress bar and the fps-cap check. Each half is `None` when
+/// ffprobe is missing or the file does not report it — the bar then sits
+/// at 0 until ffmpeg finishes, and no fps filter is added.
+fn probe_media(path: &Path) -> (Option<f64>, Option<f64>) {
+    let mut cmd = std::process::Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=r_frame_rate:format=duration",
+        "-of",
+        "default=noprint_wrappers=1",
+    ])
+    .arg(path)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null());
+    hide_console(&mut cmd);
+    let Ok(out) = cmd.output() else {
+        return (None, None);
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut duration = None;
+    let mut fps = None;
+    for line in text.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        if key == "duration" {
+            duration = value
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|d| d.is_finite() && *d > 0.0);
+        } else if key == "r_frame_rate" {
+            fps = value.trim().split_once('/').and_then(|(num, den)| {
+                let num = num.parse::<f64>().ok()?;
+                let den = den.parse::<f64>().ok()?;
+                (num > 0.0 && den > 0.0).then_some(num / den)
+            });
+        }
+    }
+    (duration, fps)
+}
+
+/// A console child of this GUI app would flash its own terminal window;
+/// ffmpeg/ffprobe run headless with CREATE_NO_WINDOW.
+fn hide_console(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 pub fn publish_light_tmp(tmp: &Path, dst: &Path) -> Result<PathBuf, String> {
@@ -234,9 +480,9 @@ pub fn publish_light_tmp(tmp: &Path, dst: &Path) -> Result<PathBuf, String> {
     ))
 }
 
-pub fn make_light_copy(src: &Path, max_width: u32) -> Result<PathBuf, String> {
+pub fn make_light_copy(src: &Path, opts: LightenOpts) -> Result<PathBuf, String> {
     let dst = light_path_for(src);
-    let tmp = encode_light_tmp(src, max_width)?;
+    let tmp = encode_light_tmp(src, opts, &std::sync::atomic::AtomicU32::new(0))?;
     publish_light_tmp(&tmp, &dst)
 }
 
@@ -748,6 +994,34 @@ pub struct Settings {
     /// to pre-feature behaviour. Studio-side only.
     #[serde(default)]
     pub use_light_copies: bool,
+    /// Lighter copies: every knob below is the user's (Preferences >
+    /// Lighter copies). Studio-side only.
+    #[serde(default = "h264_str")]
+    pub lighten_codec: String,
+    #[serde(default = "crf_default_20")]
+    pub lighten_crf_h264: u32,
+    #[serde(default = "crf_default_24")]
+    pub lighten_crf_hevc: u32,
+    #[serde(default = "crf_default_34")]
+    pub lighten_crf_av1: u32,
+    /// `fast` | `balanced` | `smaller`: encoder effort, mapped per codec.
+    #[serde(default = "balanced_str")]
+    pub lighten_speed: String,
+    #[serde(default = "yes")]
+    pub lighten_tune_animation: bool,
+    /// `source` | `24` | `30` | `60`: frame rate cap for the encode.
+    #[serde(default = "source_str")]
+    pub lighten_fps: String,
+    /// `keep` | `drop`.
+    #[serde(default = "keep_str")]
+    pub lighten_audio: String,
+    #[serde(default)]
+    pub lighten_denoise: bool,
+    #[serde(default)]
+    pub lighten_ten_bit: bool,
+    /// `screen` | `1280` | `1920` | `2560` | `3840` | `source`.
+    #[serde(default = "screen_str")]
+    pub lighten_width: String,
     /// Remembered studio window frame (px; `window_max` for a maximized
     /// window). Written when the studio closes; absent = the centred
     /// 1280x780 default. Studio-side only.
@@ -805,6 +1079,34 @@ pub fn per_monitor() -> String {
 }
 pub fn keep_str() -> String {
     "keep".into()
+}
+
+pub fn h264_str() -> String {
+    "h264".into()
+}
+
+pub fn balanced_str() -> String {
+    "balanced".into()
+}
+
+pub fn source_str() -> String {
+    "source".into()
+}
+
+pub fn screen_str() -> String {
+    "screen".into()
+}
+
+pub fn crf_default_20() -> u32 {
+    20
+}
+
+pub fn crf_default_24() -> u32 {
+    24
+}
+
+pub fn crf_default_34() -> u32 {
+    34
 }
 pub fn pause_str() -> String {
     "pause".into()
@@ -892,12 +1194,69 @@ impl Default for Settings {
             quality_preset: "high".into(),
             audio_volume: 50,
             use_light_copies: false,
+            lighten_codec: "h264".into(),
+            lighten_crf_h264: 20,
+            lighten_crf_hevc: 24,
+            lighten_crf_av1: 34,
+            lighten_speed: "balanced".into(),
+            lighten_tune_animation: true,
+            lighten_fps: "source".into(),
+            lighten_audio: "keep".into(),
+            lighten_denoise: false,
+            lighten_ten_bit: false,
+            lighten_width: "screen".into(),
             window_set: false,
             window_max: false,
             window_x: 0.0,
             window_y: 0.0,
             window_w: 1280.0,
             window_h: 780.0,
+        }
+    }
+}
+
+impl Settings {
+    /// The Lighten encode the stored options describe. `screen_width` is
+    /// the widest monitor, used when the width choice is "screen"; the
+    /// other widths map directly, and 0 (source) keeps the file's size.
+    pub fn lighten_opts(&self, screen_width: u32) -> LightenOpts {
+        let max_width = match self.lighten_width.as_str() {
+            "source" => 0,
+            "1280" => 1280,
+            "1920" => 1920,
+            "2560" => 2560,
+            "3840" => 3840,
+            _ => screen_width,
+        };
+        let codec = LightenCodec::parse(&self.lighten_codec);
+        let crf = match codec {
+            LightenCodec::H264 => self.lighten_crf_h264,
+            LightenCodec::Hevc => self.lighten_crf_hevc,
+            LightenCodec::Av1 => self.lighten_crf_av1,
+        };
+        let speed = match self.lighten_speed.as_str() {
+            "fast" => LightenSpeed::Fast,
+            "smaller" => LightenSpeed::Smaller,
+            _ => LightenSpeed::Balanced,
+        };
+        let fps_cap = match self.lighten_fps.as_str() {
+            "24" => Some(24),
+            "30" => Some(30),
+            "60" => Some(60),
+            _ => None,
+        };
+        LightenOpts {
+            max_width,
+            codec,
+            crf,
+            speed,
+            tune_animation: self.lighten_tune_animation,
+            fps_cap,
+            drop_audio: self.lighten_audio == "drop",
+            denoise: self.lighten_denoise,
+            // H.264 High 10 has no hardware decode path; the UI hides the
+            // toggle there, and this keeps a stale value harmless.
+            ten_bit: self.lighten_ten_bit && codec != LightenCodec::H264,
         }
     }
 }
