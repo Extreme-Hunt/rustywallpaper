@@ -379,6 +379,15 @@ pub(crate) struct Studio {
     /// send; sync_monitor_assignments must send even when the monitor ->
     /// path map already matches the live assignments.
     pub(crate) monitor_fits_dirty: bool,
+    /// Per-wallpaper look (fit/speed/visual) keyed by canonical path:
+    /// `wallpaper-props.json`. Loaded when the selected wallpaper changes,
+    /// stored on Apply, removed by Reset properties.
+    pub(crate) wallpaper_props: std::collections::BTreeMap<String, crate::state::WallpaperProps>,
+    /// Selection index the per-wallpaper props were last loaded for.
+    pub(crate) wp_props_seen: Option<usize>,
+    /// Per-wallpaper props loaded: the speed/visual sliders need a Window
+    /// to be re-pointed, so the render pass drains this flag.
+    pub(crate) props_slider_sync: bool,
     pub(crate) update_checking: bool,
     /// Last update check result (None = not checked this session).
     pub(crate) update_result: Option<crate::updater::UpdateCheck>,
@@ -1325,6 +1334,9 @@ impl Studio {
             widget_send_pending: false,
             busy: None,
             monitor_fits_dirty: false,
+            wallpaper_props: crate::state::load_wallpaper_props(),
+            wp_props_seen: None,
+            props_slider_sync: false,
             update_checking: false,
             update_result: None,
             palette_open: false,
@@ -1952,9 +1964,59 @@ impl Studio {
         }
     }
 
+    /// Canonical key of the selected wallpaper, when one is selected.
+    fn props_key_for_selection(&self) -> Option<String> {
+        let i = self.selected?;
+        let v = self.videos.get(i)?;
+        Some(canon_wallpaper_key(&v.to_string_lossy()))
+    }
+
+    /// Loads the stored look for the selected wallpaper (fit, speed,
+    /// visual). `initial` keeps the session values when there is no entry
+    /// yet, so boot still honours settings.json; later switches to a
+    /// wallpaper without an entry start from the defaults.
+    fn load_props_for_selection(&mut self, initial: bool) {
+        let Some(key) = self.props_key_for_selection() else { return };
+        if let Some(p) = self.wallpaper_props.get(&key).cloned() {
+            if let Some(f) = p.fit.as_deref().and_then(Fit::parse) {
+                self.fit = f;
+            }
+            if let Some(s) = p.speed {
+                self.settings.speed = s;
+            }
+            if let Some(v) = p.visual {
+                self.settings.visual = v;
+            }
+        } else if !initial {
+            self.fit = Fit::Fill;
+            self.settings.speed = 1.0;
+            self.settings.visual = [0.0; 5];
+        }
+        self.props_slider_sync = true;
+    }
+
+    /// Stores the current look under the selected wallpaper's key.
+    fn store_props_for_selection(&mut self) {
+        let Some(key) = self.props_key_for_selection() else { return };
+        self.wallpaper_props.insert(
+            key,
+            crate::state::WallpaperProps {
+                fit: Some(self.fit.name().to_string()),
+                speed: Some(self.settings.speed),
+                visual: Some(self.settings.visual),
+            },
+        );
+        crate::state::save_wallpaper_props(&self.wallpaper_props);
+    }
+
     /// Poll hook: a playing-path change re-resolves the live layout;
     /// otherwise engine-side drags are adopted into the active layout.
     fn widget_on_poll(&mut self, cx: &mut Context<Self>) {
+        if self.wp_props_seen != self.selected {
+            let initial = self.wp_props_seen.is_none();
+            self.wp_props_seen = self.selected;
+            self.load_props_for_selection(initial);
+        }
         let dying_before = self.widget_dying.len();
         self.prune_widget_deaths();
         if self.widget_dying.len() != dying_before {
@@ -2951,6 +3013,8 @@ impl Studio {
             return;
         };
         let video = self.videos[i].clone();
+        // Remember this wallpaper's look (fit, speed, visual) before it plays.
+        self.store_props_for_selection();
         // Lighten on: a wallpaper without a copy gets one made in the
         // background (see auto_light_copy); the play below starts on the
         // original and the copy is picked up on the next replay.
@@ -3332,13 +3396,17 @@ impl Studio {
         cx.notify();
     }
 
-    /// Frame-rust's "Reset Properties": the per-wallpaper property set
-    /// here is the shared visual vector + speed/fit (there is no
-    /// per-file property store in RW), so reset returns those to the
-    /// engine-neutral defaults and re-applies when playing.
+    /// Frame-rust's "Reset Properties": drops the selected wallpaper's
+    /// stored look (wallpaper-props.json: fit, speed, visual) and returns
+    /// those to the engine-neutral defaults.
     pub(crate) fn reset_wallpaper_props(&mut self, cx: &mut Context<Self>) {
         self.settings.visual = [0.0; 5];
         self.settings.speed = 1.0;
+        self.fit = Fit::Fill;
+        if let Some(key) = self.props_key_for_selection() {
+            self.wallpaper_props.remove(&key);
+            crate::state::save_wallpaper_props(&self.wallpaper_props);
+        }
         self.settings.quality_preset = "high".into();
         save_settings(&self.settings);
         self.toast("Properties reset", cx);
@@ -3887,6 +3955,20 @@ impl Render for Studio {
             if self.widget_y_state.read(cx).value() == oy.to_string() {
                 self.widget_y_state
                     .update(cx, |st, cx| st.set_value(&ny.to_string(), window, cx));
+            }
+        }
+        if self.props_slider_sync {
+            self.props_slider_sync = false;
+            let speed = self.settings.speed as f32;
+            self.speed_slider.update(cx, |st, cx| {
+                let _ = st.set_value(SliderValue::Single(speed), window, cx);
+            });
+            let visuals: Vec<f32> = self.settings.visual.iter().map(|&v| v as f32).collect();
+            for (i, st) in self.visual_sliders.iter().enumerate() {
+                let v = visuals.get(i).copied().unwrap_or(0.0);
+                st.update(cx, |st, cx| {
+                    let _ = st.set_value(SliderValue::Single(v), window, cx);
+                });
             }
         }
         self.apply_motion_gate(cx);

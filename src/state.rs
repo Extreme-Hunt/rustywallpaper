@@ -285,6 +285,48 @@ pub fn sync_library_json(videos: &[PathBuf]) {
     }
 }
 
+/// Per-wallpaper playback look: fit, speed and the five visual sliders,
+/// keyed by the canonical wallpaper path. Saved on Apply, loaded when that
+/// wallpaper is selected, removed by Reset properties.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct WallpaperProps {
+    #[serde(default)]
+    pub fit: Option<String>,
+    #[serde(default)]
+    pub speed: Option<f64>,
+    #[serde(default)]
+    pub visual: Option<[f64; 5]>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct WallpaperPropsFile {
+    #[serde(default)]
+    schema: u32,
+    #[serde(default)]
+    props: std::collections::BTreeMap<String, WallpaperProps>,
+}
+
+pub fn load_wallpaper_props() -> std::collections::BTreeMap<String, WallpaperProps> {
+    let path = dir().join("wallpaper-props.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Default::default();
+    };
+    serde_json::from_str::<WallpaperPropsFile>(&text)
+        .map(|f| f.props)
+        .unwrap_or_default()
+}
+
+pub fn save_wallpaper_props(props: &std::collections::BTreeMap<String, WallpaperProps>) {
+    let file = WallpaperPropsFile {
+        schema: 1,
+        props: props.clone(),
+    };
+    let _ = std::fs::create_dir_all(dir());
+    if let Ok(text) = serde_json::to_string_pretty(&file) {
+        let _ = std::fs::write(dir().join("wallpaper-props.json"), text);
+    }
+}
+
 pub fn this_secs(secs: u32) -> String {
     if secs >= 3600 {
         format!("{:.0}h", secs as f64 / 3600.0)
