@@ -1029,6 +1029,38 @@ impl Studio {
             }),
         );
 
+        // ---- Setup backup (Links tab) --------------------------------
+        let setup_card = {
+            let path = crate::setup_export_path().to_string_lossy().into_owned();
+            let desc = format!(
+                "Export writes settings, widget layouts, playlists and favorites to {path}. Import reads that same file back. Library media files stay where they are."
+            );
+            Self::card(
+                &p,
+                Some(IC[22]),
+                "Export or import a setup",
+                &desc,
+                h_flex().w_full().gap_1().children([
+                    Self::card_button(&p, "pref-setup-export", "Export setup".into(), cx, |this, cx| {
+                        match this.export_setup() {
+                            Ok(path) => this.toast(&format!("Setup exported to {path}"), cx),
+                            Err(e) => this.note = Some(e),
+                        }
+                        cx.notify();
+                    })
+                    .into_any_element(),
+                    Self::card_button(&p, "pref-setup-import", "Import setup".into(), cx, |this, cx| {
+                        match this.import_setup() {
+                            Ok(summary) => this.toast(&summary, cx),
+                            Err(e) => this.note = Some(e),
+                        }
+                        cx.notify();
+                    })
+                    .into_any_element(),
+                ]).into_any_element(),
+            )
+        };
+
         // ---- Updates (Behavior tab) ----------------------------------
         let update_card = {
             let version = crate::updater::CURRENT_VERSION;
@@ -1148,6 +1180,8 @@ impl Studio {
             2 => {
                 body.push(Self::section(&p, "Profiles & sources"));
                 body.extend(link_rows);
+                body.push(Self::section(&p, "Backup"));
+                body.push(setup_card);
             }
             _ => {
                 body.push(Self::section(&p, "Appearance"));
