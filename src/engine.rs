@@ -68,7 +68,8 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
         "--taskbar-config" | "--taskbar-restore" | "--taskbar-hud-config"
         | "--taskbar-hud-restore" | "--start-menu-config" | "--start-menu-restore"
         | "--radial-config" | "--radial-open" | "--radial-close" | "--radial-toggle"
-        | "--widgets-config" | "--widgets-restore" => {
+        | "--widgets-config" | "--widgets-restore"
+        | "--web-properties" | "--web-directories" => {
             cmd.verb = args[0].trim_start_matches('-').to_string();
             if let Some(pos) = args.iter().position(|a| *a == "--payload-file") {
                 let text = std::fs::read_to_string(args.get(pos + 1)?).ok()?;
