@@ -419,6 +419,14 @@ pub(crate) struct Studio {
     /// A delete keeps the row/card mounted ~180 ms fading+dropping
     /// while the engine window is already gone.
     pub(crate) widget_dying: std::collections::HashMap<String, (u64, usize, StdInstant)>,
+    /// Widget editor: drag of the middle preview in flight:
+    /// (start desktop x, start desktop y, start mouse x, start mouse y,
+    /// desktop px per preview px).
+    pub(crate) widget_preview_drag: Option<(i32, i32, f32, f32, f32)>,
+    /// Widget editor: last painted bounds of the preview image (for the
+    /// drag scale).
+    pub(crate) widget_preview_bounds:
+        std::rc::Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     pub(crate) widget_param_state: Entity<InputState>,
     /// Widget editor "Name" field: writes the studio-only label map.
     pub(crate) widget_label_state: Entity<InputState>,
@@ -1333,6 +1341,8 @@ impl Studio {
             widget_dying: std::collections::HashMap::new(),
             widget_param_state,
             widget_label_state,
+            widget_preview_drag: None,
+            widget_preview_bounds: Default::default(),
             widget_accent_state,
             _widget_param_sub: widget_param_sub,
             _widget_label_sub: widget_label_sub,
@@ -4979,6 +4989,36 @@ impl Render for Studio {
                     }
                 }),
             )
+            // Widget preview drag: press in the middle preview starts it,
+            // move updates the instance x/y at preview scale, release
+            // sends the document. Root-level so moves outside the preview
+            // keep tracking.
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
+                let Some((x0, y0, mx0, my0, scale)) = this.widget_preview_drag else { return };
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    this.widget_preview_drag = None;
+                    this.send_widgets_config(cx);
+                    cx.notify();
+                    return;
+                }
+                let dx = ((f32::from(ev.position.x) - mx0) * scale).round() as i32;
+                let dy = ((f32::from(ev.position.y) - my0) * scale).round() as i32;
+                if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                    if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                        if inst.x != x0 + dx || inst.y != y0 + dy {
+                            inst.x = x0 + dx;
+                            inst.y = y0 + dy;
+                            cx.notify();
+                        }
+                    }
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                if this.widget_preview_drag.take().is_some() {
+                    this.send_widgets_config(cx);
+                    cx.notify();
+                }
+            }))
             // drag-over shows the import overlay (frame-rust drop overlay);
             // cleared on drop and on mouse-up anywhere.
             .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {

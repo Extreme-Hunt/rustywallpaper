@@ -994,15 +994,54 @@ impl Studio {
                             .into_any_element(),
                     );
                     if let Some(path) = hires_path {
+                        let drag_x = w.x;
+                        let drag_y = w.y;
+                        let native_w = nw as f32;
+                        let bounds_store = self.widget_preview_bounds.clone();
                         pk.push(
                             div()
+                                .id("wgt-preview-img")
+                                .relative()
                                 .w_full()
                                 .rounded(px(8.))
                                 .overflow_hidden()
                                 .border_1()
                                 .border_color(border)
                                 .bg(p.tile_bg)
+                                .child(
+                                    canvas(
+                                        move |b, _, _| {
+                                            *bounds_store.borrow_mut() = Some(b);
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
                                 .child(img(path).w_full().h_auto())
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
+                                        let disp_w = this
+                                            .widget_preview_bounds
+                                            .borrow()
+                                            .map(|b| f32::from(b.size.width))
+                                            .unwrap_or(0.0);
+                                        if disp_w > 1.0 && native_w > 0.0 {
+                                            this.widget_preview_drag = Some((
+                                                drag_x,
+                                                drag_y,
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                                native_w / disp_w,
+                                            ));
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
                                 .into_any_element(),
                         );
                     } else {
@@ -1018,7 +1057,7 @@ impl Studio {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child("Fitted to this pane. Scroll to see the full size, or drag it on the desktop to place it.")
+                            .child("Fitted to this pane. Drag here to move it, or drag it on the desktop to place it.")
                             .into_any_element(),
                     );
                     // A delete here too, same one-click as the row X.
