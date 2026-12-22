@@ -50,6 +50,48 @@ pub fn infer_media_kind(path: &str) -> &'static str {
     }
 }
 
+/// True for the media kinds that run a live desktop session: video, GIF,
+/// still image and the WebView2 web host.
+pub fn is_media_kind(kind: &str) -> bool {
+    matches!(kind, "video" | "gif" | "image" | "web")
+}
+
+/// True when `path` is a web wallpaper: an .html/.htm file, a folder holding
+/// index.html, or a Wallpaper Engine folder whose project.json type is web.
+pub fn is_web_path(path: &str) -> bool {
+    let p = std::path::Path::new(path);
+    if p.is_dir() {
+        if p.join("index.html").is_file() {
+            return true;
+        }
+        let project = p.join("project.json");
+        if project.is_file() {
+            return std::fs::read_to_string(&project)
+                .ok()
+                .and_then(|text| crate::json::Json::parse(&text).ok())
+                .and_then(|value| {
+                    value
+                        .str_field("type")
+                        .map(|kind| kind.trim().eq_ignore_ascii_case("web"))
+                })
+                .unwrap_or(false);
+        }
+        return false;
+    }
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "html" | "htm")
+}
+
+/// The media kind for a concrete path: `is_web_path` first, then the
+/// extension-based kind.
+pub fn media_kind_for_path(path: &str) -> &'static str {
+    if is_web_path(path) {
+        "web"
+    } else {
+        infer_media_kind(path)
+    }
+}
+
 pub fn fit_valid(fit: &str) -> Result<()> {
     if !matches!(fit, "fill" | "fit" | "stretch" | "center") {
         return Err(Error::new("fit must be fill, fit, stretch or center"));
@@ -290,7 +332,7 @@ impl Config {
                 config.assignments.push(assignment);
             }
         }
-        if !matches!(config.kind.as_str(), "none" | "image" | "gif" | "video") {
+        if !matches!(config.kind.as_str(), "none" | "image" | "gif" | "video" | "web") {
             return Err(Error::new("unsupported wallpaper type"));
         }
         if config.kind != "none" && config.path.is_empty() {
@@ -470,7 +512,7 @@ impl Command {
         if command.verb == "assign" && command.assignments.is_empty() {
             return Err(Error::new("Assignments required"));
         }
-        const VERBS: [&str; 37] = [
+        const VERBS: [&str; 38] = [
             "assign",
             "autostart",
             "playlist",
@@ -480,6 +522,7 @@ impl Command {
             "set-video",
             "set-image",
             "set-gif",
+            "set-web",
             "fit",
             "monitor-mode",
             "settings",
@@ -526,7 +569,7 @@ impl Command {
         }
         if matches!(
             command.verb.as_str(),
-            "set-video" | "set-image" | "set-gif"
+            "set-video" | "set-image" | "set-gif" | "set-web"
         ) && command.path.is_empty()
         {
             return Err(Error::new("asset required"));
@@ -613,7 +656,7 @@ pub fn command_from_args(
             verb_seen = true;
             if matches!(
                 command.verb.as_str(),
-                "set-video" | "set-image" | "set-gif"
+                "set-video" | "set-image" | "set-gif" | "set-web"
             ) {
                 command.path = value(&mut index)?;
             }

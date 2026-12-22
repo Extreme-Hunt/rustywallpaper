@@ -92,7 +92,7 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                 return None;
             }
         }
-        "--settings" | "--set-video" | "--set-image" | "--set-gif" => {
+        "--settings" | "--set-video" | "--set-image" | "--set-gif" | "--set-web" => {
             cmd.verb = args[0].trim_start_matches('-').to_string();
             let mut i = 1;
             while i < args.len() {
@@ -117,7 +117,7 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                     }
                     other
                         if !other.starts_with("--")
-                            && matches!(cmd.verb.as_str(), "set-video" | "set-image" | "set-gif")
+                            && matches!(cmd.verb.as_str(), "set-video" | "set-image" | "set-gif" | "set-web")
                             && cmd.path.is_empty() =>
                     {
                         cmd.path = other.to_string();
@@ -126,7 +126,7 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                     _ => return None,
                 }
             }
-            if matches!(cmd.verb.as_str(), "set-video" | "set-image" | "set-gif")
+            if matches!(cmd.verb.as_str(), "set-video" | "set-image" | "set-gif" | "set-web")
                 && cmd.path.is_empty()
             {
                 return None;
@@ -303,6 +303,7 @@ impl Now {
             "video" if self.paused => format!("Paused · {}", self.blocker_text),
             "video" => format!("Playing {} · fit {}", crate::file_name(&self.path), self.fit),
             "static-gpu" => format!("Showing {} · image", crate::file_name(&self.path)),
+            "web" => format!("Showing {} · web", crate::file_name(&self.path)),
             "static-fallback" => {
                 if self.blocker_text.is_empty() {
                     "Static fallback".to_string()
@@ -499,6 +500,7 @@ pub fn play_to(
     let verb = match kind {
         "image" => "--set-image",
         "gif" => "--set-gif",
+        "web" => "--set-web",
         _ => "--set-video",
     };
     let mut args = vec![verb, video];

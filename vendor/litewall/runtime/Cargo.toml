@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 litewall-core = { workspace = true, features = ["windows-errors"] }
+frame-web = { workspace = true }
+raw-window-handle = "0.6"
 litewall-win = { workspace = true }
 litewall-media = { workspace = true }
 windows = { workspace = true, features = [

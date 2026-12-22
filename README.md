@@ -1,7 +1,8 @@
 # RustyWallpaper
 
 A live wallpaper engine for Windows, built in Rust as a rustyfiles add-on and usable on its own.
-It plays video, still images and GIFs behind the desktop icons: in rustyfiles' shell mode (with
+It plays video, still images, GIFs and web wallpapers (HTML, or a Wallpaper Engine web folder)
+behind the desktop icons: in rustyfiles' shell mode (with
 its "Live wallpaper apps" switch on) and beside Explorer. The studio window wears rustyfiles'
 look: its palette, its window material and, when rustyfiles' backdrop is "glass", its HyperGlass.
 
@@ -19,6 +20,7 @@ look: its palette, its window material and, when rustyfiles' backdrop is "glass"
 | `src/ui/*.rs` | page views (widgets, preferences, performance, displays, playlists, desktop tools), cards, inspector, selector, palette |
 | `src/social_links.rs` | creator and wallpaper source links |
 | `vendor/litewall/{core,win,media,runtime}` | the vendored LiteWallpaper engine: media kinds, widgets, taskbar/HUD, controller, and the `rustywallpaper-engine` binary |
+| `vendor/frame-rust/{web,scene}` | frame-rust's WebView2 host and Wallpaper Engine web shim (`frame-web`) plus the `project.json` model it reads, for web wallpapers |
 | `tools/package_addon.py` | builds `dist/rustywallpaper-<version>-x64.zip` and prints the addons.json entry (never uploads) |
 | `addons.json` | the rustyfiles add-on manifest entry |
 
@@ -38,14 +40,14 @@ setup file (`Documents\RustyWallpaper-setup.json`) and exits, and `--import-setu
 
 `rustywallpaper-engine.exe --help` prints the short list. The studio uses:
 `--set-video <path> --poster <png> [--fit fill|fit|stretch|center] [--settings-file <json>] [--output <monitor>]`,
-`--set-image <path>`, `--set-gif <path>`, `--assign-file <json> --monitor-mode per-monitor|duplicate|span`,
+`--set-image <path>`, `--set-gif <path>`, `--set-web <file.html | folder>`, `--assign-file <json> --monitor-mode per-monitor|duplicate|span`,
 `--settings --settings-file`, `--playlist`, `--next`, `--previous`, `--pause`, `--resume`, `--stop`,
 `--start`, `--restore`, `--status`, `--diagnostics`, the widget/taskbar/HUD/start-menu/radial
 config verbs, and `--fix-fit`.
 
 ## Features
 
-- Library: videos, still images and GIFs from `%LOCALAPPDATA%\RustyWallpaper\library`. Drop files
+- Library: videos, still images, GIFs and `.html` web wallpapers from `%LOCALAPPDATA%\RustyWallpaper\library`. Drop files
   or folders on the window, or press Add. Grid or list, search, filters, favourites, sort, and
   hover-moving previews for videos.
 - Play: Apply plays the selection with fit, speed, transition (fade or circle reveal), visual
@@ -74,12 +76,14 @@ config verbs, and `--fix-fit`.
 
 ## Not here yet
 
-- Web and scene wallpapers: they need a WebView host inside the engine.
+- Scene wallpapers (Wallpaper Engine `scene.json`) and app wallpapers: web wallpapers run
+  in the engine's WebView2 host, the other two kinds do not yet.
 - A Workshop or community browser: sharing a setup means exporting the setup file and sending
   the media files yourself.
 - An installer or download channel: the update check reports that no channel is configured.
 
 ## Attribution
 
-The engine is a vendored copy of LiteWallpaper (MIT). The studio uses rustyfiles' palette, glass
+The engine is a vendored copy of LiteWallpaper (MIT). Web wallpapers use frame-rust's `frame-web`
+and a trimmed `frame-scene` (MIT OR Apache-2.0). The studio uses rustyfiles' palette, glass
 and gpui-kit (MIT). See `THIRD_PARTY_NOTICES.md` and `LICENSE`.

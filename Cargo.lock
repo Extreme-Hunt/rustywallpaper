@@ -4147,9 +4147,11 @@ dependencies = [
 name = "litewall-runtime"
 version = "3.0.1"
 dependencies = [
+ "frame-web",
  "litewall-core",
  "litewall-media",
  "litewall-win",
+ "raw-window-handle",
  "windows",
 ]
 

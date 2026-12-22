@@ -305,6 +305,9 @@ fn decode_frame(
 }
 
 pub fn media_kind_for_path(path: &Path) -> &'static str {
+    if path.is_dir() {
+        return "web";
+    }
     let ext = path
         .extension()
         .and_then(|value| value.to_str())
@@ -312,6 +315,7 @@ pub fn media_kind_for_path(path: &Path) -> &'static str {
         .unwrap_or_default();
     match ext.as_str() {
         "gif" => "gif",
+        "html" | "htm" => "web",
         "png" | "jpg" | "jpeg" | "bmp" | "webp" | "tif" | "tiff" => "image",
         _ => "video",
     }

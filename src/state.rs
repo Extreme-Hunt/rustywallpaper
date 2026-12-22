@@ -22,6 +22,8 @@ pub struct State {
 
 pub(crate) const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv"];
 pub(crate) const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff", "gif"];
+/// Web wallpapers: a single .html file runs in the engine's WebView2 host.
+pub(crate) const WEB_EXTS: &[&str] = &["html", "htm"];
 
 /// What the engine calls this file: "video", "image" or "gif".
 pub fn media_kind(path: &Path) -> &'static str {
@@ -34,7 +36,9 @@ pub fn is_library_media(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| {
             let e = e.to_ascii_lowercase();
-            VIDEO_EXTS.contains(&e.as_str()) || IMAGE_EXTS.contains(&e.as_str())
+            VIDEO_EXTS.contains(&e.as_str())
+                || IMAGE_EXTS.contains(&e.as_str())
+                || WEB_EXTS.contains(&e.as_str())
         })
         .unwrap_or(false)
 }
@@ -239,6 +243,9 @@ pub fn make_light_copy(src: &Path, max_width: u32) -> Result<PathBuf, String> {
 /// The poster the engine should use for `video`: the generated PNG beside the
 /// library when present, else the video path itself (always a real file).
 pub fn poster_path_for(video: &Path) -> String {
+    if media_kind(video) == "web" {
+        return poster_for(video).unwrap_or_else(|_| video.to_string_lossy().into_owned());
+    }
     if media_kind(video) != "video" {
         return video.to_string_lossy().into_owned();
     }
@@ -448,6 +455,7 @@ pub fn library_kind(path: &Path) -> &'static str {
         Some("mp4" | "webm" | "mkv" | "mov" | "m4v" | "avi" | "wmv") => "Video",
         Some("gif") => "GIF",
         Some("png" | "jpg" | "jpeg" | "webp" | "bmp") => "Image",
+        Some("html" | "htm") => "Web",
         _ => "Video",
     }
 }
@@ -1060,6 +1068,10 @@ pub fn engine_settings(s: &Settings) -> serde_json::Value {
 /// The frame-0 poster the runtime requires for a video, made with the vendored LiteWallpaper
 /// codec path (`make_preview`: Media Foundation frame 0 → PNG, at most 1280×720).
 pub fn poster_path(video: &Path) -> PathBuf {
+    if media_kind(video) == "web" {
+        // Web wallpapers have no frame to grab; a drawn globe stands in.
+        return dir().join("posters").join(format!("web-{}.png", poster_stem(video)));
+    }
     if media_kind(video) != "video" {
         return video.to_path_buf();
     }
@@ -1133,6 +1145,22 @@ fn animated_thumb_claimed(video: &Path) -> Option<PathBuf> {
 }
 
 pub fn poster_for(video: &Path) -> Result<String, String> {
+    if media_kind(video) == "web" {
+        if !video.is_file() {
+            return Err(format!("{} is not in the library any more", video.display()));
+        }
+        let dir = dir().join("posters");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let poster = poster_path(video);
+        let stale = poster
+            .metadata()
+            .map(|m| m.len() == 0)
+            .unwrap_or(true);
+        if stale {
+            write_web_poster(&poster)?;
+        }
+        return Ok(poster.to_string_lossy().into_owned());
+    }
     if media_kind(video) != "video" {
         if !video.is_file() {
             return Err(format!("{} is not in the library any more", video.display()));
@@ -1158,6 +1186,46 @@ pub fn poster_for(video: &Path) -> Result<String, String> {
 }
 
 
+fn poster_stem(video: &Path) -> String {
+    video
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "wallpaper".into())
+}
+
+/// A 480x270 card with a teal wireframe globe: the stand-in thumbnail for
+/// a web wallpaper, which has no video frame to grab.
+fn write_web_poster(path: &Path) -> Result<(), String> {
+    let w = 480u32;
+    let h = 270u32;
+    let mut img = image::RgbaImage::new(w, h);
+    let cx = w as f32 / 2.0;
+    let cy = h as f32 / 2.0;
+    let r = 74.0f32;
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f32 - cx;
+            let fy = y as f32 - cy;
+            let d = (fx * fx + fy * fy).sqrt();
+            // Vertical shade from #10171a to #0e2b29.
+            let t = y as f32 / h as f32;
+            let mut c = [
+                16.0 - 2.0 * t,
+                23.0 + 20.0 * t,
+                26.0 + 15.0 * t,
+            ];
+            let ring = (d - r).abs() < 2.0;
+            let meridian = ((fx / (r * 0.42)).powi(2) + (fy / r).powi(2) - 1.0).abs() < 0.03
+                && fx.abs() <= r;
+            let equator = fy.abs() < 1.6 && fx.abs() <= r;
+            if d <= r && (ring || meridian || equator) {
+                c = [47.0, 214.0, 201.0];
+            }
+            img.put_pixel(x, y, image::Rgba([c[0] as u8, c[1] as u8, c[2] as u8, 255]));
+        }
+    }
+    img.save(path).map_err(|e| e.to_string())
+}
 
 #[cfg(test)]
 mod settings_tests {

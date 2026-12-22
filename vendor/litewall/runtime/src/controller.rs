@@ -9,7 +9,7 @@ use litewall_core::adaptive::{
 };
 use litewall_core::blocker::{playback_blocker, BlockerInput};
 use litewall_core::build;
-use litewall_core::config::{infer_media_kind, Command, Config, OutputAssignment};
+use litewall_core::config::{Command, Config, OutputAssignment, infer_media_kind, is_media_kind, media_kind_for_path};
 use litewall_core::coverage::{
     Certificate, Coalescer, State as CoverageState, Token, CERTIFICATE_AGE_US,
 };
@@ -234,6 +234,8 @@ pub(crate) struct Controller {
     pub(crate) directory: std::path::PathBuf,
     pub(crate) targets: Vec<Target>,
     pub(crate) media: Option<VideoSession>,
+    /// WebView2 web wallpaper session (frame-web views on the output hosts).
+    pub(crate) web: Option<crate::web::WebSession>,
     pub(crate) preloader: WallpaperPreloader,
     pub(crate) last_video: Json,
     pub(crate) completed_counters: Json,
@@ -398,6 +400,7 @@ impl Controller {
             directory,
             targets: Vec::new(),
             media: None,
+            web: None,
             preloader: WallpaperPreloader::new(),
             last_video: Json::object(),
             completed_counters: Json::object(),
@@ -1229,16 +1232,20 @@ impl Controller {
         let Ok(abs_path) = paths::absolute(std::path::Path::new(&target_path)) else {
             return;
         };
-        if abs_path.to_string_lossy().starts_with(r"\\") || !abs_path.is_file() {
+        let kind = media_kind_for_path(&target_path);
+        if abs_path.to_string_lossy().starts_with(r"\\")
+            || (kind != "web" && !abs_path.is_file())
+        {
             return;
         }
-        let kind = infer_media_kind(&target_path);
         if kind == "video"
             && (target_poster.is_empty() || !std::path::Path::new(&target_poster).is_file())
         {
             target_poster = self.resolve_library_poster(&target_path);
         }
-        let next_poster = if kind == "video" {
+        let next_poster = if kind == "web" {
+            String::new()
+        } else if kind == "video" {
             if target_poster.is_empty() {
                 return;
             }
@@ -1315,10 +1322,10 @@ impl Controller {
         };
         let target_path = target_path.to_string();
         let mut target_poster = target_poster.to_string();
-        if !std::path::Path::new(&target_path).is_file() {
+        let kind = media_kind_for_path(&target_path);
+        if kind != "web" && !std::path::Path::new(&target_path).is_file() {
             return;
         }
-        let kind = infer_media_kind(&target_path);
         if kind == "video"
             && (target_poster.is_empty() || !std::path::Path::new(&target_poster).is_file())
         {
@@ -1329,7 +1336,7 @@ impl Controller {
         {
             return;
         }
-        if kind != "video" && target_poster.is_empty() {
+        if kind != "video" && kind != "web" && target_poster.is_empty() {
             target_poster = target_path.clone();
         }
         self.last_auto_switch_applied_slot = slot_key;
@@ -1363,6 +1370,7 @@ impl Controller {
             command.verb = match kind {
                 "gif" => "set-gif",
                 "image" => "set-image",
+                "web" => "set-web",
                 _ => "set-video",
             }
             .into();
@@ -1658,6 +1666,21 @@ impl Controller {
         if became_visible {
             self.ensure_hosts_attached();
         }
+        if let Some(web) = &mut self.web {
+            let any_local = self
+                .targets
+                .iter()
+                .any(|t| t.local_mask != 0 || t.released);
+            let paused = !self.config.active
+                || self.hibernated
+                || global != 0
+                || any_local
+                || self
+                    .policy
+                    .has(PAUSED | SUSPENDING | LOCKED | SAVER | REMOTE | policy::DISPLAY_OFF);
+            web.set_paused(paused);
+            web.set_muted(self.config.settings.audio.muted);
+        }
         if changed || had_releases {
             self.notify_ui();
         }
@@ -1801,7 +1824,7 @@ impl Controller {
             return;
         }
         let cond = self.hibernation_condition();
-        if self.media.is_some() {
+        if self.media.is_some() || self.web.is_some() {
             if let Some(grace) = cond {
                 let due = *self
                     .hibernate_due_at
@@ -2170,6 +2193,8 @@ impl Controller {
         let te = std::time::Instant::now();
         self.state = if self.config.kind == "image" {
             "static-gpu".into()
+        } else if self.config.kind == "web" {
+            "web".into()
         } else {
             "video".into()
         };
@@ -2589,6 +2614,9 @@ impl Controller {
             self.last_video = snapshot;
             media.stop();
         }
+        // The WebView2 views are children of the output hosts; drop them
+        // before the host windows go away.
+        drop(self.web.take());
         self.targets.clear();
         self.shell_process = None;
         self.rotations.clear();
@@ -2860,13 +2888,66 @@ impl Controller {
         require(stamp == self.topology.birth, "shell lease identity")?;
         self.shell_process = Some(shell);
         let conserving = self.conserving();
+        // Web wallpapers run in frame-web's WebView2 host, one view per output
+        // host window, instead of the media session.
+        let any_web = self.config.kind == "web"
+            || self
+                .targets
+                .iter()
+                .any(|t| t.dynamic && media_kind_for_path(&t.assignment.path) == "web");
+        if any_web {
+            let all_web = self
+                .targets
+                .iter()
+                .filter(|t| t.dynamic)
+                .all(|t| media_kind_for_path(&t.assignment.path) == "web");
+            if !all_web {
+                self.fallback_internal(
+                    "web wallpapers cannot be mixed with other kinds; assign one kind per output",
+                );
+                self.attach_tray();
+                self.sync_hotkeys();
+                return Ok(());
+            }
+            match crate::web::WebSession::start(&self.config, &self.targets) {
+                Ok(web) => {
+                    self.web = Some(web);
+                    for target in &mut self.targets {
+                        if target.dynamic {
+                            target.ready = true;
+                            unsafe {
+                                let _ = ShowWindow(target.host.window(), SW_SHOWNOACTIVATE);
+                            }
+                        }
+                    }
+                    self.last_gov_sample_at = None;
+                    startup_trace().mark(Stage::Host);
+                    self.state = "web".into();
+                    self.error.clear();
+                    self.recovery_reason.clear();
+                    self.publish_policy(false);
+                    self.attach_tray();
+                    self.sync_hotkeys();
+                    self.load_rotations();
+                    self.notify_ui();
+                    return Ok(());
+                }
+                Err(error) => {
+                    let reason = capability_message(&error);
+                    self.fallback_internal(&reason);
+                    self.attach_tray();
+                    self.sync_hotkeys();
+                    return Ok(());
+                }
+            }
+        }
         let mut bindings = Vec::new();
         for target in &self.targets {
             if !target.dynamic {
                 continue;
             }
             let mut asset = self.config.clone();
-            asset.kind = infer_media_kind(&target.assignment.path).into();
+            asset.kind = media_kind_for_path(&target.assignment.path).into();
             asset.assignments.clear();
             asset.path = target.assignment.path.clone();
             asset.poster = target.assignment.poster.clone();
@@ -3101,7 +3182,7 @@ impl Controller {
         }
         if self.shutdown
             || !self.config.active
-            || !matches!(self.config.kind.as_str(), "video" | "gif" | "image")
+            || !is_media_kind(&self.config.kind)
             || !self.has_existing_media_asset()
             || Self::is_terminal_media_reason(reason)
         {
@@ -3171,7 +3252,7 @@ impl Controller {
     pub(crate) fn enter_resource_fallback(&mut self, reason: &str) {
         self.preloader.clear();
         self.resource_snapshot(true);
-        let is_media_kind = matches!(self.config.kind.as_str(), "video" | "gif" | "image");
+        let is_media_kind = is_media_kind(&self.config.kind);
         self.resource_restore |= self.config.active && is_media_kind;
         if self.resource_restore && !self.memory_low_active {
             self.schedule_resource_retry();
@@ -3189,8 +3270,8 @@ impl Controller {
     }
 
     pub(crate) fn check_terminate_gates(&mut self) {
-        let is_media_kind = matches!(self.config.kind.as_str(), "video" | "gif" | "image");
-        if self.media.is_some() {
+        let is_media_kind = is_media_kind(&self.config.kind);
+        if self.media.is_some() || self.web.is_some() {
             if self.policy.has(SUSPENDING | REMOTE) {
                 self.suspended_restore |= self.config.active && is_media_kind;
                 self.fallback_internal(
@@ -3204,6 +3285,7 @@ impl Controller {
             }
         }
         if self.media.is_none()
+            && self.web.is_none()
             && (self.suspended_restore || self.resource_restore)
             && self.config.active
             && is_media_kind
@@ -3290,7 +3372,7 @@ impl Controller {
         let now = Instant::now();
         let mut advance = Vec::new();
         for (monitor, rotation) in &mut self.rotations {
-            if self.media.is_none() {
+            if self.media.is_none() && self.web.is_none() {
                 rotation.eligible = false;
                 rotation.due = None;
                 continue;
@@ -3404,6 +3486,17 @@ impl Controller {
 
     pub(crate) fn validate_assignment(&self, mut assignment: OutputAssignment) -> Result<OutputAssignment> {
         let source = paths::absolute(std::path::Path::new(&assignment.path))?;
+        if media_kind_for_path(&assignment.path) == "web" {
+            require(
+                !source.to_string_lossy().starts_with(r"\\"),
+                "Existing local assignment video",
+            )?;
+            frame_web::resolve_web_wallpaper_input(&source)
+                .map_err(|e| Error::new(format!("web wallpaper: {e}")))?;
+            assignment.path = source.to_string_lossy().to_string();
+            assignment.poster.clear();
+            return Ok(assignment);
+        }
         require(
             !source.to_string_lossy().starts_with(r"\\") && source.is_file(),
             "Existing local assignment video",
@@ -3517,7 +3610,7 @@ impl Controller {
         }
         if matches!(
             command.verb.as_str(),
-            "set-video" | "set-gif" | "set-image"
+            "set-video" | "set-gif" | "set-image" | "set-web"
         ) && !command.output.is_empty()
             && self.config.kind == "none"
             && self.directory.join("config.json").is_file()
@@ -3587,7 +3680,7 @@ impl Controller {
                     .first()
                     .cloned()
                     .ok_or_else(|| Error::new("Assignment bound"))?;
-                next.kind = infer_media_kind(&first.path).into();
+                next.kind = media_kind_for_path(&first.path).into();
                 next.path = first.path;
                 next.poster = first.poster;
                 next.fit = first.fit;
@@ -3616,7 +3709,7 @@ impl Controller {
                 self.persist_status();
                 Ok(self.snapshot(false))
             }
-            "set-video" | "set-gif" | "set-image" => {
+            "set-video" | "set-gif" | "set-image" | "set-web" => {
                 let outputs = self.ensure_topology_outputs();
                 self.heal_current_config(&outputs);
                 let monitor_mode = if !command.monitor_mode.is_empty() {
@@ -3627,7 +3720,7 @@ impl Controller {
                 let per_monitor = monitor_mode == "per-monitor";
                 if !command.output.is_empty()
                     && per_monitor
-                    && matches!(self.config.kind.as_str(), "video" | "gif" | "image")
+                    && is_media_kind(&self.config.kind)
                 {
                     let (resolved_monitor, resolved_identity) =
                         self.resolve_command_target(&outputs, &command.output, &command.identity);
@@ -3650,7 +3743,9 @@ impl Controller {
                         resolved_identity
                     };
                     assignment.path = command.path.clone();
-                    assignment.poster = if command.verb != "set-video" && command.poster.is_empty()
+                    assignment.poster = if command.verb != "set-video"
+                        && command.verb != "set-web"
+                        && command.poster.is_empty()
                     {
                         command.path.clone()
                     } else {
@@ -3882,7 +3977,8 @@ impl Controller {
                 self.clear_resource_restore();
                 self.session_snapshot(true);
                 if self.media.is_none()
-                    && matches!(self.config.kind.as_str(), "video" | "gif" | "image")
+                    && self.web.is_none()
+                    && is_media_kind(&self.config.kind)
                     && self.config.active
                     && !self
                         .policy
@@ -3896,6 +3992,8 @@ impl Controller {
                         self.ensure_hosts_attached();
                         self.state = if self.config.kind == "image" {
                             "static-gpu"
+                        } else if self.config.kind == "web" {
+                            "web"
                         } else if self.policy.eligible() {
                             "video"
                         } else {
@@ -3961,7 +4059,7 @@ impl Controller {
                     return Ok(self.snapshot(false));
                 }
                 self.config = candidate;
-                if !self.config.active || !matches!(self.config.kind.as_str(), "video" | "gif" | "image") {
+                if !self.config.active || !is_media_kind(&self.config.kind) {
                     self.state = "desktop-tools".into();
                     self.attach_tray();
                     self.sync_hotkeys();
@@ -4217,6 +4315,7 @@ impl Controller {
         candidate.kind = match command.verb.as_str() {
             "set-video" => "video".into(),
             "set-gif" => "gif".into(),
+            "set-web" => "web".into(),
             _ => "image".into(),
         };
         candidate.fit = command.fit.clone();
@@ -4237,6 +4336,18 @@ impl Controller {
         };
         candidate.settings = command.settings.clone();
         let absolute = paths::absolute(std::path::Path::new(&command.path))?;
+        if candidate.kind == "web" {
+            require(
+                !absolute.to_string_lossy().starts_with(r"\\"),
+                "local asset file required",
+            )?;
+            frame_web::resolve_web_wallpaper_input(&absolute)
+                .map_err(|e| Error::new(format!("web wallpaper: {e}")))?;
+            candidate.path = absolute.to_string_lossy().to_string();
+            // A web wallpaper has no still that stands in for it, so the
+            // static fallback leaves the desktop wallpaper as it is.
+            candidate.poster = String::new();
+        } else {
         require(
             !absolute.to_string_lossy().starts_with(r"\\") && absolute.is_file(),
             "local asset file required",
@@ -4253,7 +4364,10 @@ impl Controller {
             imaging::validate_image(&absolute)?;
             candidate.poster = candidate.path.clone();
         }
+        }
         let can_hot_swap = self.media.is_some()
+            && candidate.kind != "web"
+            && previous_config.kind != "web"
             && candidate.monitor_mode == previous_config.monitor_mode
             && candidate.output == previous_config.output
             // only_output decides which outputs get a presenter at

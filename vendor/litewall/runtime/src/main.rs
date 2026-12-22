@@ -3,6 +3,7 @@
 mod controller;
 mod status;
 mod playlists;
+mod web;
 
 use litewall_core::build;
 use litewall_core::config::{command_from_args, Config};
@@ -432,7 +433,7 @@ fn run_cli(args: Vec<String>) -> Result<i32> {
         litewall_core::startup_trace::startup_trace()
             .mark(litewall_core::startup_trace::Stage::ConfigLoaded);
         if command.verb == "autostart"
-            && (!config.active || !matches!(config.kind.as_str(), "video" | "gif" | "image"))
+            && (!config.active || !litewall_core::config::is_media_kind(&config.kind))
             && !taskbar_on
             && !start_menu_on
             && !radial_on

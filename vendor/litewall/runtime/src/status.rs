@@ -941,7 +941,7 @@ impl Controller {
                 || self.start_menu_status_sig.1 != TapStatus::Pending
                 || self.start_menu_recheck_until.is_none();
             let wallpaper_settled = !self.config.active
-                || !matches!(self.config.kind.as_str(), "video" | "gif" | "image")
+                || !litewall_core::config::is_media_kind(&self.config.kind)
                 || (!self.targets.is_empty()
                     && self
                         .targets
@@ -1149,6 +1149,8 @@ impl Controller {
                     }
                     self.state = if self.config.kind == "image" {
                         "static-gpu"
+                    } else if self.config.kind == "web" {
+                        "web"
                     } else if self.policy.eligible() {
                         "video"
                     } else {
@@ -1270,8 +1272,8 @@ impl Controller {
             }
             QueuedMsg::Power(pwr) => match pwr {
                 QueuedPower::Suspend => {
-                    let active = self.media.is_some();
-                    let is_media = matches!(self.config.kind.as_str(), "video" | "gif" | "image");
+                    let active = self.media.is_some() || self.web.is_some();
+                    let is_media = litewall_core::config::is_media_kind(&self.config.kind);
                     self.suspended_restore |= active && self.config.active && is_media;
                     self.policy.set(SUSPENDING, true);
                     self.taskbar_hud.restore();
