@@ -10,8 +10,8 @@
       "files": {
         "x64": {
           "url": "https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.0/rustywallpaper-0.5.0-x64.zip",
-          "sha256": "05a9aa411720c1ac946825961a9d86e07b2de4c0cf7b79b3e0a156959f60bb72",
-          "size": 23711104
+          "sha256": "f37085fc48587421bccc7c1b7aca86a7db2fe1a48b1790b680bdd668d8dd1413",
+          "size": 23712131
         }
       },
       "entry": "rustywallpaper.exe",
