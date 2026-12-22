@@ -2581,7 +2581,17 @@ impl Studio {
                 .cursor_pointer()
                 .text_color(if danger { p.danger } else { p.text })
                 .hover(|s| s.bg(p.hover))
-                .child(label)
+                // Long wallpaper filenames (and the armed remove label) used
+                // to run past the 216 px menu; ellipsize and keep the full
+                // text in a tooltip.
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("ctx-label-{id}").into()))
+                        .min_w_0()
+                        .truncate()
+                        .tooltip(crate::ui::tip::tip(&p, label.clone()))
+                        .child(label),
+                )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     match verb {
                         "apply" => {
