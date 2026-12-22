@@ -483,10 +483,23 @@ impl Studio {
                                     )
                                     .when(detected_only && !monitors.is_empty(), |d| {
                                         d.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.text_secondary)
-                                                .child("These monitors come from the studio because the engine isn't hosting video right now (static fallback). Assignments apply once it does."),
+                                            v_flex()
+                                                .w_full()
+                                                .gap_2()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(p.text_secondary)
+                                                        .child("These monitors come from the studio because the engine isn't hosting video right now. Assignments apply once a wallpaper is playing."),
+                                                )
+                                                .child(Self::card_button(
+                                                    &p,
+                                                    "disp-apply-selected",
+                                                    "Apply selected wallpaper".into(),
+                                                    cx,
+                                                    |this, cx| this.apply(cx),
+                                                )),
                                         )
                                     }),
                             ),
