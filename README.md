@@ -1,7 +1,7 @@
 # RustyWallpaper
 
 A live wallpaper engine for Windows, built in Rust as a rustyfiles add-on and usable on its own.
-It plays a video behind the desktop icons — in rustyfiles' shell mode (with its "Live wallpaper
+It plays a video behind the desktop icons, in rustyfiles' shell mode (with its "Live wallpaper
 apps" switch on) and beside Explorer. The studio window wears rustyfiles' look: its palette,
 its window material and, when rustyfiles' backdrop is "glass", its HyperGlass.
 
@@ -13,13 +13,13 @@ The name was HyperWallpaper for one message; it is RustyWallpaper.
 |---|---|
 | `rustywallpaper-engine` (`src/main.rs`) | the engine: `--apply <video> [--fit fill\|fit\|stretch\|center] [--run-for <secs>]`, `--stop`, `--status` |
 | `rustywallpaper` (`src/studio.rs`) | the studio window (gpui-kit 1.0, the same kit rustyfiles draws with): library from `%LOCALAPPDATA%\RustyWallpaper\library`, fit choice, Apply / Stop, live status |
-| `src/palette.rs` | rustyfiles' `Palette` (`rf-app/src/theme.rs`, MIT) — dark and light, read from rustyfiles' `theme` setting |
-| `src/glass.rs` | HyperGlass on the studio window through `rf-glass` (rustyfiles' standalone glass crate): attach, poll, washes — the window turns transparent over the glass |
+| `src/palette.rs` | rustyfiles' `Palette` (`rf-app/src/theme.rs`, MIT): dark and light, read from rustyfiles' `theme` setting |
+| `src/glass.rs` | HyperGlass on the studio window through `rf-glass` (rustyfiles' standalone glass crate): attach, poll, washes. The window turns transparent over the glass |
 | `src/fit.rs` | the four fit modes |
 | `src/host.rs` | finds the desktop's wallpaper layer (`Progman` → `SHELLDLL_DefView` → `WorkerW`, Win11 24H2 child layout and the classic sibling layout) and parents a child window into it |
 | `src/decoder.rs` | Media Foundation `IMFSourceReader`: the video to packed BGRA frames, looped |
 | `src/render.rs` | Direct2D device context on a flip-model DXGI swap chain: frames drawn into the host window with fill / fit / stretch / center |
-| `src/state.rs` | `%LOCALAPPDATA%\RustyWallpaper\state.json` — what is playing, its window and its host |
+| `src/state.rs` | `%LOCALAPPDATA%\RustyWallpaper\state.json`: what is playing, its window and its host |
 
 Planned (not here yet): playlists, per-monitor outputs, LiteWallpaper's feature set
 (crossfade, pause rules, FPS cap, audio), the add-on packaging (`addons.json` entry + zips).
@@ -47,8 +47,8 @@ Any other window (the `--selftest` window) keeps the single-picture path.
 
 ## Why a flip-model swap chain
 
-A shell that keeps its `Progman` without a redirection bitmap — rustyfiles' shell-mode wallhost
-sets `WS_EX_NOREDIRECTIONBITMAP` — shows no redirected pixels at all: a plain child window
+A shell that keeps its `Progman` without a redirection bitmap (rustyfiles' shell-mode wallhost
+sets `WS_EX_NOREDIRECTIONBITMAP`) shows no redirected pixels at all: a plain child window
 (GDI-painted, `ID2D1HwndRenderTarget`, a `Static` control from another process) is invisible
 under that `Progman`, while the same window in a normal tree displays. DWM does composite
 flip-model swap-chain content for such windows, which is how Wallpaper Engine and Lively draw
@@ -66,7 +66,7 @@ Run `rustywallpaper.exe` (beside the engine). It reads rustyfiles' own
 `%APPDATA%\rustyfiles\settings.toml`: `theme` (dark/light), `backdrop` and the `hg_*` numbers.
 
 - `backdrop = "mica"` (or acrylic/tabbed/none): the palette over that Windows material.
-- `backdrop = "glass"`: HyperGlass — `rf_glass::attach(hwnd, dark)`, then when the engine reports
+- `backdrop = "glass"`: HyperGlass. `rf_glass::attach(hwnd, dark)`, then when the engine reports
   `Running` the window turns transparent (`WindowBackgroundAppearance::Transparent`) and the
   palette's washes drop to rustyfiles' "surface wash" strength (`glass_washes`, `hg_surface`).
   While the window is covered the engine stays `Starting`; it draws once the window is on screen.
@@ -101,16 +101,16 @@ No audio, no internet, no admin rights. `--run-for <secs>` exits by itself (for 
 
 Behaviour options, as LiteWallpaper's behaviour settings have them:
 
-- `--max-fps <n>` — present at most n frames a second, dropping the frames in between
+- `--max-fps <n>`: present at most n frames a second, dropping the frames in between
   (30 fps clip, 15 → 76 presents in 5.02 s).
-- `--pause-apps code.exe,devenv.exe` — hold the frame while one of those processes is in front
+- `--pause-apps code.exe,devenv.exe`: hold the frame while one of those processes is in front
   and carry on where it stopped when it leaves (`RW_DEBUG=1` prints `paused: app …` / `resumed after …`).
-- `--no-pause-fullscreen` — by default a borderless window covering a monitor (no title bar, the
+- `--no-pause-fullscreen`: by default a borderless window covering a monitor (no title bar, the
   whole monitor rect) pauses the wallpaper; this turns that rule off.
-- `--speed <0.1..4.0>` — playback speed: above 1 every stride-th frame is shown paced at the
+- `--speed <0.1..4.0>`: playback speed, above 1 every stride-th frame is shown paced at the
   compressed time (2× → 151 frames in 5.03 s for a 30 fps clip), below 1 each frame holds longer
   (0.5× → 76 frames in 5.02 s).
-- `--transition-ms <n>` — crossfade time for a switch (default 500, 0 = off).
+- `--transition-ms <n>`: crossfade time for a switch (default 500, 0 = off).
 
 ## Switching without a restart (crossfade)
 
