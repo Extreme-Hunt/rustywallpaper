@@ -120,6 +120,29 @@ pub fn playable_path(video: &Path, use_light: bool) -> PathBuf {
     video.to_path_buf()
 }
 
+/// The original library video a path points at: a light copy
+/// (`library/light/<name>.mp4`) resolves to `library/<name>.mp4`;
+/// anything else is returned unchanged. Layouts are keyed by the
+/// original, so a light copy and its source share one widget layout —
+/// without this the live layout lookup missed when Lighten was playing
+/// the copy and the studio fell back to General (and sent its empty
+/// widget doc over the wallpaper's real one).
+pub fn light_source(video: &Path) -> PathBuf {
+    let light = library_dir().join("light");
+    let is_light = match (video.parent(), std::fs::canonicalize(&light).ok()) {
+        (Some(parent), Some(lp)) => std::fs::canonicalize(parent)
+            .map(|p| p.to_string_lossy().eq_ignore_ascii_case(&lp.to_string_lossy()))
+            .unwrap_or(false),
+        _ => false,
+    };
+    if is_light {
+        if let Some(name) = video.file_name() {
+            return library_dir().join(name);
+        }
+    }
+    video.to_path_buf()
+}
+
 /// Encode `src` to its light copy with ffmpeg: scale to at most the
 /// largest screen width (2560 cap here; the caller passes the real
 /// max), ONE reference frame, CRF 18, audio copied. The decoder's

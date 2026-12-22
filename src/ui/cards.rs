@@ -120,6 +120,51 @@ impl Studio {
             .into_any_element()
     }
 
+    /// A card whose control takes its own full-width row under the title
+    /// and description. `card()`'s right-hand `beside()` slot is
+    /// shrink-to-fit: a `w_full` field there collapsed to zero width (an
+    /// unclickable, invisible input — the Widget option box) and a
+    /// fill-width slider fell back to its 200px draw past the card border.
+    /// Fill controls belong here, stacked, whatever the pane width.
+    pub(crate) fn card_block(
+        p: &Palette,
+        title: &str,
+        desc: &str,
+        control: AnyElement,
+    ) -> AnyElement {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .rounded(px(8.))
+            .bg(p.hover)
+            .border_1()
+            .border_color(p.border)
+            .px_4()
+            .py_3()
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_sm()
+                            .whitespace_normal()
+                            .child(title.to_string()),
+                    )
+                    .when(!desc.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .whitespace_normal()
+                                .child(desc.to_string()),
+                        )
+                    }),
+            )
+            .child(div().w_full().min_w_0().child(control))
+            .into_any_element()
+    }
+
     /// A switch control for the right of a card: the state word
     /// ("On"/"Off") left of the 40x20 track. Over glass the liquid
     /// track, over Mica the classic one — both are the same click

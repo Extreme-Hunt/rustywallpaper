@@ -105,10 +105,87 @@ pub(crate) fn widget_catalog_preview(
     Some(p)
 }
 
+/// Every field the preview renderer reads, as one string: any edit
+/// changes it and so changes the preview's content-hashed file name.
+fn widget_look_stamp(w: &litewall_core::widgets::WidgetInstance) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}",
+        w.uid, w.kind, w.surface, w.accent_rgb, w.text_mode, w.scale_pct, w.opacity_pct, w.param
+    )
+}
+
+fn widget_stamp_hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
 impl Studio {
     /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
     pub(crate) fn wgt_heading(p: &Palette, text: &str) -> AnyElement {
         Self::pref_heading(p, text)
+    }
+
+    /// Preview PNG for one instance at its current look, rendered by the
+    /// engine's own widget renderer (the same pixels the desktop draws).
+    /// The file name carries a hash of every field the renderer reads, so
+    /// an edited field renders to a NEW path — overwriting one path left
+    /// the element showing the first decoded picture (the stale preview).
+    /// Render is spawned once per look; the map entry lands next notify.
+    pub(crate) fn widget_instance_preview(
+        &mut self,
+        w: &litewall_core::widgets::WidgetInstance,
+        cx: &mut Context<Self>,
+    ) -> Option<std::path::PathBuf> {
+        let map_key = format!("sel-{}-hires", w.uid);
+        let Some(entry) = litewall_core::widgets::find_catalog(&w.kind) else {
+            return None;
+        };
+        let stamp = widget_look_stamp(w);
+        if self.widget_preview_stamps.get(&w.uid) != Some(&stamp) {
+            self.widget_preview_stamps.insert(w.uid.clone(), stamp.clone());
+            let key = format!("sel-{}-{:016x}", w.uid, widget_stamp_hash(&stamp));
+            let uid2 = w.uid.clone();
+            let map_key2 = map_key.clone();
+            let w2 = w.clone();
+            cx.spawn(async move |this, cx| {
+                let rendered = cx
+                    .background_executor()
+                    .spawn(async move { widget_preview_png_hires(&key, entry, Some(&w2)) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(pp) = rendered {
+                        let old = this.widget_previews.insert(map_key2, pp.clone());
+                        if let Some(old) = old {
+                            if old != pp {
+                                let _ = std::fs::remove_file(old);
+                            }
+                        }
+                        // drop any older look's renders of this instance
+                        let dir = state::dir().join("widget-previews");
+                        if let Ok(rd) = std::fs::read_dir(&dir) {
+                            let prefix = format!("sel-{}-", uid2);
+                            for e in rd.flatten() {
+                                let n = e.file_name().to_string_lossy().into_owned();
+                                if n.starts_with(&prefix) && n.ends_with("-hires.png") {
+                                    let p = e.path();
+                                    if p != pp {
+                                        let _ = std::fs::remove_file(p);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        self.widget_previews
+            .get(&map_key)
+            .filter(|p| p.is_file())
+            .cloned()
     }
 
     /// Unbiased (Mica) delegate; see the doc on the `wgt_` helper.
@@ -321,7 +398,10 @@ impl Studio {
             }
         }
 
-        left_kids.push(Self::wgt_caption(&p, "ACTIVE ON DESKTOP"));
+        left_kids.push(Self::wgt_caption(
+            &p,
+            &format!("ACTIVE ON DESKTOP · {}", cfg.widgets.len()),
+        ));
         let mut act_rows: Vec<AnyElement> = Vec::new();
         for (i, w) in cfg.widgets.iter().enumerate() {
             let uid = w.uid.clone();
@@ -338,36 +418,71 @@ impl Studio {
                 .unwrap_or_else(|| kind.clone());
             let on = self.widget_sel.as_deref() == Some(uid.as_str());
             let anim_id = self.widget_anim_id(&uid);
+            // the widget's own render at its current look, as the row thumb
+            let thumb_path = self.widget_instance_preview(w, cx);
             let row_el: AnyElement = h_flex()
                     .id(format!("{}-{}", "wgt-act", uid))
                     .w_full()
-                    .h(px(52.))
-                    .px_3()
+                    .min_h(px(68.))
+                    .px_2p5()
+                    .py_2()
                     .gap_2()
-                    .rounded(px(8.))
+                    .rounded(px(10.))
                     .border_1()
-                    .border_color(p.border)
+                    .border_color(if on { p.accent } else { p.border })
                     .bg(if on { sel_bg } else { p.hover })
                     .hover(|s| s.bg(p.pressed))
                     .items_center()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .w(px(68.))
+                            .h(px(40.))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(rgb(0x141414))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(!w.enabled, |d| d.opacity(0.4))
+                            .child(match &thumb_path {
+                                Some(path) => img(path.clone())
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(ObjectFit::Contain)
+                                    .into_any_element(),
+                                None => glyph('\u{E8A9}', 16., muted).into_any_element(),
+                            }),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_sm().truncate().child(format!("{name} · {uid}")))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().text_sm().truncate().child(name.clone())),
+                            )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(muted)
+                                    .truncate()
                                     .child(format!(
-                                            "{} · @{},{} · {}%{}",
+                                            "{} · {}% · @{},{}",
                                             if w.enabled { "shown" } else { "hidden" },
+                                            w.scale_pct,
                                             w.x,
                                             w.y,
-                                            w.scale_pct,
-                                            if w.locked || cfg.global_locked { " · locked" } else { "" }
-                                    )),
+                                    ))
+                                    .when(w.locked || cfg.global_locked, |d| {
+                                        d.child(" · locked")
+                                    }),
                             ),
                     )
                     .child(
@@ -376,8 +491,8 @@ impl Studio {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(28.))
-                            .h(px(28.))
+                            .w(px(24.))
+                            .h(px(24.))
                             .rounded(px(6.))
                             .text_color(if w.enabled { p.accent } else { muted })
                             .hover(|s| s.bg(hover))
@@ -398,8 +513,8 @@ impl Studio {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(28.))
-                            .h(px(28.))
+                            .w(px(24.))
+                            .h(px(24.))
                             .rounded(px(6.))
                             .text_color(if w.locked { p.accent } else { muted })
                             .hover(|s| s.bg(hover))
@@ -731,16 +846,11 @@ impl Studio {
                 .clone()
                 .and_then(|uid| cfg.widgets.iter().find(|w| w.uid == uid).cloned());
             let mut pk: Vec<AnyElement> = Vec::new();
-            let thumb = |key: &str, inst: &litewall_core::widgets::WidgetInstance, previews: &std::collections::HashMap<String, std::path::PathBuf>| {
-                litewall_core::widgets::find_catalog(&inst.kind)
-                    .and_then(|e| previews.get(key).cloned().or_else(|| previews.get(&inst.uid).cloned().or_else(|| previews.get(e.slug).cloned())))
-            };
             match &sel_inst {
                 None => {
-                    let mut spawned = false;
                     let mut board: Vec<AnyElement> = Vec::new();
                     for w in &cfg.widgets {
-                        match thumb(&format!("sel-{}", w.uid), w, &self.widget_previews) {
+                        match self.widget_instance_preview(w, cx) {
                             Some(path) => board.push({
                                 let card_el: AnyElement = div()
                                     .id(format!("wgt-board-{}", w.uid))
@@ -783,46 +893,22 @@ impl Studio {
                                     card_el
                                 }
                             }),
-                            None => {
-                                if !spawned {
-                                    spawned = true;
-                                    let wanted: Vec<litewall_core::widgets::WidgetInstance> = cfg.widgets.iter().filter(|x| x.enabled).cloned().collect();
-                                    cx.spawn(async move |this, cx| {
-                                        let done = cx.background_executor().spawn(async move {
-                                            let mut out = Vec::new();
-                                            for inst in &wanted {
-                                                if let Some(e) = litewall_core::widgets::find_catalog(&inst.kind) {
-                                                    let key = format!("sel-{}", inst.uid);
-                                                    if let Some(pp) = widget_preview_png(&key, e, Some(inst)) {
-                                                        out.push((key, pp));
-                                                    }
-                                                }
-                                            }
-                                            out
-                                        }).await;
-                                        let _ = this.update(cx, |this, cx| {
-                                            for (k, pp) in done { this.widget_previews.insert(k, pp); }
-                                            cx.notify();
-                                        });
-                                    }).detach();
-                                }
-                                board.push(
-                                    div()
-                                        .w_full()
-                                        .h(px(56.))
-                                        .rounded(px(8.))
-                                        .border_1()
-                                        .border_color(border)
-                                        .bg(p.tile_bg)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child(litewall_core::widgets::find_catalog(&w.kind).map(|e| e.name.to_string()).unwrap_or_else(|| w.kind.clone()))
-                                        .into_any_element(),
-                                );
-                            }
+                            None => board.push(
+                                div()
+                                    .w_full()
+                                    .h(px(56.))
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(p.tile_bg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(litewall_core::widgets::find_catalog(&w.kind).map(|e| e.name.to_string()).unwrap_or_else(|| w.kind.clone()))
+                                    .into_any_element(),
+                            ),
                         }
                     }
                     pk.push(Self::wgt_heading(&p, "Your widgets"));
@@ -834,37 +920,7 @@ impl Studio {
                 }
                 Some(w) => {
                     let entry = litewall_core::widgets::find_catalog(&w.kind);
-                    let stamp = format!(
-                        "prev|{}|{}|{}|{}|{}|{}|{}",
-                        w.uid, w.surface, w.accent_rgb, w.text_mode, w.scale_pct, w.opacity_pct, w.param
-                    );
-                    let hires_path = if self.widget_preview_stamp == stamp {
-                        self.widget_previews.get(&format!("{}-hires", w.uid)).cloned()
-                    } else if let Some(pp) = thumb(&format!("sel-{}", w.uid), w, &self.widget_previews) {
-                        Some(pp)
-                    } else {
-                        let key = format!("{}-hires", w.uid);
-                        let w2 = w.clone();
-                        let key2 = key.clone();
-                        cx.spawn(async move |this, cx| {
-                            let rendered = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    litewall_core::widgets::find_catalog(&w2.kind).and_then(
-                                        |e| widget_preview_png_hires(&key, e, Some(&w2)),
-                                    )
-                                })
-                                .await;
-                            let _ = this.update(cx, |this, cx| {
-                                if let Some(pp) = rendered {
-                                    this.widget_previews.insert(key2, pp);
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                        thumb(&format!("sel-{}", w.uid), w, &self.widget_previews)
-                    };
+                    let hires_path = self.widget_instance_preview(w, cx);
                     let (nw, nh) = entry
                         .map(|e| widget_native_px(e, w))
                         .unwrap_or((240, 120));
@@ -900,7 +956,7 @@ impl Studio {
                             div()
                                 .text_sm()
                                 .text_color(muted)
-                                .child("Preview render unavailable for this widget.")
+                                .child("Rendering preview…")
                                 .into_any_element(),
                         );
                     }
@@ -1050,35 +1106,6 @@ impl Studio {
                         )
                         .into_any_element(),
                 );
-                // Live preview of this instance with current edits applied;
-                // regenerated when the reflected fields change.
-                let stamp = format!(
-                    "{}|{}|{}|{}|{}|{}",
-                    w.uid, w.surface, w.accent_rgb, w.text_mode, w.scale_pct, w.opacity_pct
-                );
-                if self.widget_preview_stamp != stamp {
-                    self.widget_preview_stamp = stamp.clone();
-                    let key = format!("sel-{}", w.uid);
-                    let w2 = w.clone();
-                    let key2 = key.clone();
-                    cx.spawn(async move |this, cx| {
-                        let rendered = cx
-                            .background_executor()
-                            .spawn(async move {
-                                litewall_core::widgets::find_catalog(&w2.kind).and_then(|e| {
-                                    widget_preview_png(&key, e, Some(&w2))
-                                })
-                            })
-                            .await;
-                        let _ = this.update(cx, |this, cx| {
-                            if let Some(pp) = rendered {
-                                this.widget_previews.insert(key2, pp);
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .detach();
-                }
                 // No thumb here: the middle pane is the preview now.
                 // This pane is edit-only, so a second copy of the same
                 // image was dead weight on every drag of a slider.
@@ -1681,26 +1708,24 @@ impl Studio {
                 } else {
                     "Applies immediately.".to_string()
                 };
-                rk.push(Self::card(&p, None, param_label, &param_desc, param_control));
+                rk.push(Self::card_block(&p, param_label, &param_desc, param_control));
 
-                rk.push(Self::card(
+                rk.push(Self::card_block(
                     &p,
-                    None,
                     "Scale",
                     &format!("{}% of native size.", w.scale_pct),
                     div()
-                        .flex_1()
+                        .w_full()
                         .min_w_0()
                         .child(self.slider_for(14, self.widget_scale_slider.clone(), &p, cx))
                         .into_any_element(),
                 ));
-                rk.push(Self::card(
+                rk.push(Self::card_block(
                     &p,
-                    None,
                     "Opacity",
                     &format!("{}% opaque.", w.opacity_pct),
                     div()
-                        .flex_1()
+                        .w_full()
                         .min_w_0()
                         .child(self.slider_for(15, self.widget_opacity_slider.clone(), &p, cx))
                         .into_any_element(),

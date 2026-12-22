@@ -276,7 +276,7 @@ pub(crate) struct Studio {
     pub(crate) widget_previews: std::collections::HashMap<String, std::path::PathBuf>,
     /// Preview generation stamp for the selected instance (`uid` + the
     /// fields the preview reflects), so re-renders only happen on change.
-    pub(crate) widget_preview_stamp: String,
+    pub(crate) widget_preview_stamps: std::collections::HashMap<String, String>,
     /// Inspector sliders: speed (0.25-2.0, step 0.05) + the five Adjust values (-100..100, step 5).
     /// SliderState's `set_value` notifies, so renders here stay in sync with drags.
     speed_slider: Entity<SliderState>,
@@ -454,8 +454,9 @@ pub(crate) struct WidgetProfiles {
 /// lowercased, so the studio, the selector and the engine's status path
 /// all key the same layout.
 pub(crate) fn canon_wallpaper_key(path: &str) -> String {
-    let p = Path::new(path);
-    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    // A light copy keys as its source: both play the same wallpaper's layout.
+    let p = crate::state::light_source(Path::new(path));
+    let c = std::fs::canonicalize(&p).unwrap_or(p);
     let s = c.to_string_lossy();
     let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
     s.replace('/', "\\").to_ascii_lowercase()
@@ -1225,7 +1226,7 @@ impl Studio {
             widget_y_state,
             _widget_pos_sub: widget_pos_sub,
             widget_previews: std::collections::HashMap::new(),
-            widget_preview_stamp: String::new(),
+            widget_preview_stamps: std::collections::HashMap::new(),
             speed_slider,
             visual_sliders,
             liquid_focus: std::cell::RefCell::new(std::collections::HashMap::new()),
