@@ -51,9 +51,36 @@ pub fn infer_media_kind(path: &str) -> &'static str {
 }
 
 /// True for the media kinds that run a live desktop session: video, GIF,
-/// still image and the WebView2 web host.
+/// still image, the WebView2 web host and the wgpu scene renderer.
 pub fn is_media_kind(kind: &str) -> bool {
-    matches!(kind, "video" | "gif" | "image" | "web")
+    matches!(kind, "video" | "gif" | "image" | "web" | "scene")
+}
+
+/// True when `path` is a Wallpaper Engine scene: a folder whose project.json
+/// type is scene, a folder holding a loose `scene.json`, or a `.pkg` archive.
+pub fn is_scene_path(path: &str) -> bool {
+    let p = std::path::Path::new(path);
+    if p.is_dir() {
+        if p.join("scene.json").is_file() {
+            return true;
+        }
+        let project = p.join("project.json");
+        if project.is_file() {
+            return std::fs::read_to_string(&project)
+                .ok()
+                .and_then(|text| crate::json::Json::parse(&text).ok())
+                .and_then(|value| {
+                    value
+                        .str_field("type")
+                        .map(|kind| kind.trim().eq_ignore_ascii_case("scene"))
+                })
+                .unwrap_or(false);
+        }
+        return false;
+    }
+    path.rsplit('.')
+        .next()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pkg"))
 }
 
 /// True when `path` is a web wallpaper: an .html/.htm file, a folder holding
@@ -87,6 +114,8 @@ pub fn is_web_path(path: &str) -> bool {
 pub fn media_kind_for_path(path: &str) -> &'static str {
     if is_web_path(path) {
         "web"
+    } else if is_scene_path(path) {
+        "scene"
     } else {
         infer_media_kind(path)
     }
@@ -512,7 +541,7 @@ impl Command {
         if command.verb == "assign" && command.assignments.is_empty() {
             return Err(Error::new("Assignments required"));
         }
-        const VERBS: [&str; 40] = [
+        const VERBS: [&str; 41] = [
             "assign",
             "autostart",
             "playlist",
@@ -523,6 +552,7 @@ impl Command {
             "set-image",
             "set-gif",
             "set-web",
+            "set-scene",
             "fit",
             "monitor-mode",
             "settings",
@@ -571,7 +601,7 @@ impl Command {
         }
         if matches!(
             command.verb.as_str(),
-            "set-video" | "set-image" | "set-gif" | "set-web"
+            "set-video" | "set-image" | "set-gif" | "set-web" | "set-scene"
         ) && command.path.is_empty()
         {
             return Err(Error::new("asset required"));
@@ -658,7 +688,7 @@ pub fn command_from_args(
             verb_seen = true;
             if matches!(
                 command.verb.as_str(),
-                "set-video" | "set-image" | "set-gif" | "set-web"
+                "set-video" | "set-image" | "set-gif" | "set-web" | "set-scene"
             ) {
                 command.path = value(&mut index)?;
             }
@@ -772,7 +802,12 @@ mod tests {
         .unwrap();
         std::fs::write(scene_dir.join("scene.json"), "{}").unwrap();
         assert!(!is_web_path(&scene_dir.to_string_lossy()));
-        assert_eq!(media_kind_for_path(&scene_dir.to_string_lossy()), "video");
+        assert!(is_scene_path(&scene_dir.to_string_lossy()));
+        assert_eq!(media_kind_for_path(&scene_dir.to_string_lossy()), "scene");
+        assert!(is_media_kind("scene"));
+        assert!(is_scene_path("C:\\w\\pack.pkg"));
+        assert!(!is_scene_path("C:\\w\\clip.mp4"));
+        assert!(!is_scene_path(&plain.to_string_lossy()));
 
         let empty = base.join("empty");
         std::fs::create_dir_all(&empty).unwrap();

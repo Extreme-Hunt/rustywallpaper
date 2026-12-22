@@ -3839,7 +3839,7 @@ impl Studio {
                 // The light copy belongs to this wallpaper; it goes with it.
                 let _ = std::fs::remove_file(crate::state::light_path_for(path));
             }
-            "web" => {
+            "web" | "scene" => {
                 // The generated globe poster; a project's own preview left
                 // with its folder.
                 let _ = std::fs::remove_file(crate::state::poster_path(path));
@@ -4107,8 +4107,8 @@ impl Studio {
         let mut files: Vec<PathBuf> = Vec::new();
         for p in paths {
             if p.is_dir() {
-                if state::is_web_project_dir(p) {
-                    // A Wallpaper Engine web project is imported whole.
+                if state::is_web_project_dir(p) || state::is_scene_project_dir(p) {
+                    // A Wallpaper Engine web or scene project is imported whole.
                     files.push(p.clone());
                 } else if let Ok(rd) = std::fs::read_dir(p) {
                     for e in rd.flatten() {

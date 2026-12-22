@@ -93,7 +93,8 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                 return None;
             }
         }
-        "--settings" | "--set-video" | "--set-image" | "--set-gif" | "--set-web" => {
+        "--settings" | "--set-video" | "--set-image" | "--set-gif" | "--set-web"
+        | "--set-scene" => {
             cmd.verb = args[0].trim_start_matches('-').to_string();
             let mut i = 1;
             while i < args.len() {
@@ -118,7 +119,10 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                     }
                     other
                         if !other.starts_with("--")
-                            && matches!(cmd.verb.as_str(), "set-video" | "set-image" | "set-gif" | "set-web")
+                            && matches!(
+                                cmd.verb.as_str(),
+                                "set-video" | "set-image" | "set-gif" | "set-web" | "set-scene"
+                            )
                             && cmd.path.is_empty() =>
                     {
                         cmd.path = other.to_string();
@@ -127,8 +131,10 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                     _ => return None,
                 }
             }
-            if matches!(cmd.verb.as_str(), "set-video" | "set-image" | "set-gif" | "set-web")
-                && cmd.path.is_empty()
+            if matches!(
+                cmd.verb.as_str(),
+                "set-video" | "set-image" | "set-gif" | "set-web" | "set-scene"
+            ) && cmd.path.is_empty()
             {
                 return None;
             }
@@ -502,6 +508,7 @@ pub fn play_to(
         "image" => "--set-image",
         "gif" => "--set-gif",
         "web" => "--set-web",
+        "scene" => "--set-scene",
         _ => "--set-video",
     };
     let mut args = vec![verb, video];

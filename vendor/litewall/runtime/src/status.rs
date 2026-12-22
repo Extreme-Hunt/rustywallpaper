@@ -214,6 +214,10 @@ impl Controller {
                     litewall_core::config::media_kind_for_path(&target.assignment.path) == "web",
                 )
                 .set(
+                    "scene",
+                    litewall_core::config::media_kind_for_path(&target.assignment.path) == "scene",
+                )
+                .set(
                     "presenting",
                     target.dynamic
                         && target.ready
@@ -714,6 +718,7 @@ impl Controller {
             self.service_web_media();
             self.service_web_mouse();
             self.service_web_dirs();
+            self.service_scene();
             if self
                 .run_deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
@@ -782,6 +787,9 @@ impl Controller {
             }
             if let Some(radial_due) = self.radial.next_frame_deadline() {
                 deadline = Some(deadline.map_or(radial_due, |value| value.min(radial_due)));
+            }
+            if let Some(scene_due) = self.scene_deadline() {
+                deadline = Some(deadline.map_or(scene_due, |value| value.min(scene_due)));
             }
             if let Some(vis_at) = self.visibility_dirty_at {
                 deadline = Some(deadline.map_or(vis_at, |value| value.min(vis_at)));

@@ -326,6 +326,8 @@ pub(crate) struct Controller {
     pub(crate) media: Option<VideoSession>,
     /// WebView2 web wallpaper session (frame-web views on the output hosts).
     pub(crate) web: Option<crate::web::WebSession>,
+    /// wgpu scene wallpaper session (frame-render swapchains on the output hosts).
+    pub(crate) scene: Option<crate::scene::SceneSession>,
     /// User-property edits last sent for web wallpapers; re-applied when a
     /// web session starts so they survive a restart or a wallpaper switch.
     pub(crate) web_props: BTreeMap<String, serde_json::Value>,
@@ -510,6 +512,7 @@ impl Controller {
             targets: Vec::new(),
             media: None,
             web: None,
+            scene: None,
             web_props: BTreeMap::new(),
             web_audio: litewall_win::widget_providers::StereoSpectrumWorker::new(),
             web_audio_pushed: None,
@@ -1352,7 +1355,7 @@ impl Controller {
         };
         let kind = media_kind_for_path(&target_path);
         if abs_path.to_string_lossy().starts_with(r"\\")
-            || (kind != "web" && !abs_path.is_file())
+            || (kind != "web" && kind != "scene" && !abs_path.is_file())
         {
             return;
         }
@@ -1361,7 +1364,7 @@ impl Controller {
         {
             target_poster = self.resolve_library_poster(&target_path);
         }
-        let next_poster = if kind == "web" {
+        let next_poster = if kind == "web" || kind == "scene" {
             String::new()
         } else if kind == "video" {
             if target_poster.is_empty() {
@@ -1441,7 +1444,7 @@ impl Controller {
         let target_path = target_path.to_string();
         let mut target_poster = target_poster.to_string();
         let kind = media_kind_for_path(&target_path);
-        if kind != "web" && !std::path::Path::new(&target_path).is_file() {
+        if kind != "web" && kind != "scene" && !std::path::Path::new(&target_path).is_file() {
             return;
         }
         if kind == "video"
@@ -1454,7 +1457,7 @@ impl Controller {
         {
             return;
         }
-        if kind != "video" && kind != "web" && target_poster.is_empty() {
+        if kind != "video" && kind != "web" && kind != "scene" && target_poster.is_empty() {
             target_poster = target_path.clone();
         }
         self.last_auto_switch_applied_slot = slot_key;
@@ -1489,6 +1492,7 @@ impl Controller {
                 "gif" => "set-gif",
                 "image" => "set-image",
                 "web" => "set-web",
+                "scene" => "set-scene",
                 _ => "set-video",
             }
             .into();
@@ -1846,6 +1850,27 @@ impl Controller {
         }
     }
 
+    /// Next scene frame deadline, when a scene session is live and running.
+    pub(crate) fn scene_deadline(&self) -> Option<Instant> {
+        self.scene.as_ref().and_then(|scene| scene.next_frame_due())
+    }
+
+    /// Renders one scene frame once the frame period has elapsed.
+    pub(crate) fn service_scene(&mut self) {
+        let now = Instant::now();
+        let due = self
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.next_frame_due())
+            .is_some_and(|due| now >= due);
+        if !due {
+            return;
+        }
+        if let Some(scene) = &mut self.scene {
+            scene.tick(now);
+        }
+    }
+
     pub(crate) fn publish_policy(&mut self, acknowledge: bool) {
         if self.shutdown {
             return;
@@ -1891,9 +1916,13 @@ impl Controller {
                     app_rule,
                 },
             );
-            // A web output has no media presenter to release (the page keeps
-            // its last frame); its local gates pause the view instead.
-            let web_target = media_kind_for_path(&target.assignment.path) == "web";
+            // A web or scene output has no media presenter to release (the
+            // page or scene keeps its last frame); its local gates pause the
+            // session instead.
+            let web_target = matches!(
+                media_kind_for_path(&target.assignment.path),
+                "web" | "scene"
+            );
             let target = &mut self.targets[index];
             target.local_mask = decision.local;
             let mask = global | decision.local;
@@ -1916,7 +1945,9 @@ impl Controller {
                 }
                 continue;
             }
-            if target.dynamic && media_kind_for_path(&target.assignment.path) != "web" {
+            if target.dynamic
+                && !matches!(media_kind_for_path(&target.assignment.path), "web" | "scene")
+            {
                 if let Some(media) = &self.media {
                     let old_mask = target.notified_mask;
                     let gates = target.media.admission.read(false, None).gates;
@@ -2013,6 +2044,20 @@ impl Controller {
                     .has(PAUSED | SUSPENDING | LOCKED | SAVER | REMOTE | policy::DISPLAY_OFF);
             web.set_paused(paused);
             web.set_muted(self.config.settings.audio.muted);
+        }
+        if let Some(scene) = &mut self.scene {
+            let any_local = self.targets.iter().any(|t| {
+                media_kind_for_path(&t.assignment.path) == "scene"
+                    && (t.local_mask != 0 || t.released)
+            });
+            let paused = !self.config.active
+                || self.hibernated
+                || global != 0
+                || any_local
+                || self
+                    .policy
+                    .has(PAUSED | SUSPENDING | LOCKED | SAVER | REMOTE | policy::DISPLAY_OFF);
+            scene.set_paused(paused);
         }
         if changed || had_releases {
             self.notify_ui();
@@ -2126,7 +2171,7 @@ impl Controller {
                 .filter(|t| {
                     t.dynamic
                         && !t.released
-                        && media_kind_for_path(&t.assignment.path) != "web"
+                        && !matches!(media_kind_for_path(&t.assignment.path), "web" | "scene")
                 })
                 .collect();
             if !dynamic.is_empty()
@@ -2161,7 +2206,7 @@ impl Controller {
             return;
         }
         let cond = self.hibernation_condition();
-        if self.media.is_some() || self.web.is_some() {
+        if self.media.is_some() || self.web.is_some() || self.scene.is_some() {
             if let Some(grace) = cond {
                 let due = *self
                     .hibernate_due_at
@@ -2391,6 +2436,7 @@ impl Controller {
     pub(crate) fn try_hot_swap_media(&mut self) -> bool {
         if self.media.is_none()
             || self.web.is_some()
+            || self.scene.is_some()
             || self.targets.is_empty()
             || !self.targets.iter().any(|t| t.dynamic)
             || self.needs_rebuild
@@ -2445,9 +2491,12 @@ impl Controller {
                 && std::path::Path::new(&assignment.path).is_file();
             if media_kind_for_path(&target.assignment.path) == "web"
                 || media_kind_for_path(&assignment.path) == "web"
+                || media_kind_for_path(&target.assignment.path) == "scene"
+                || media_kind_for_path(&assignment.path) == "scene"
             {
-                // Web views live in the frame-web session, not the media
-                // session: crossing the web boundary needs a domain rebuild.
+                // Web views and scene swapchains live in their own sessions,
+                // not the media session: crossing that boundary needs a
+                // domain rebuild.
                 return false;
             }
             if target.dynamic != should_be_dynamic {
@@ -2540,6 +2589,8 @@ impl Controller {
             "static-gpu".into()
         } else if self.config.kind == "web" {
             "web".into()
+        } else if self.config.kind == "scene" {
+            "scene".into()
         } else {
             "video".into()
         };
@@ -2682,7 +2733,10 @@ impl Controller {
         for index in 0..self.targets.len() {
             if !self.targets[index].dynamic
                 || self.targets[index].released
-                || media_kind_for_path(&self.targets[index].assignment.path) == "web"
+                || matches!(
+                    media_kind_for_path(&self.targets[index].assignment.path),
+                    "web" | "scene"
+                )
                 || self.targets[index].assignment.settings.behavior.covered == "keep"
             {
                 continue;
@@ -2966,6 +3020,8 @@ impl Controller {
             web.push_media_status(false);
         }
         drop(self.web.take());
+        // Scene swapchains and renderers go before the hosts they present to.
+        drop(self.scene.take());
         self.web_audio.set_enabled(false);
         self.web_audio_pushed = None;
         self.web_media.set_enabled(false);
@@ -3282,9 +3338,39 @@ impl Controller {
                 }
             }
         }
+        let any_scene_target = self
+            .targets
+            .iter()
+            .any(|t| t.dynamic && media_kind_for_path(&t.assignment.path) == "scene");
+        if any_scene_target {
+            match crate::scene::SceneSession::start(&self.config, &self.targets) {
+                Ok(scene) => {
+                    self.scene = Some(scene);
+                    for target in &mut self.targets {
+                        if target.dynamic
+                            && media_kind_for_path(&target.assignment.path) == "scene"
+                        {
+                            target.ready = true;
+                            unsafe {
+                                let _ = ShowWindow(target.host.window(), SW_SHOWNOACTIVATE);
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    let reason = capability_message(&error);
+                    self.fallback_internal(&reason);
+                    self.attach_tray();
+                    self.sync_hotkeys();
+                    return Ok(());
+                }
+            }
+        }
         let mut bindings = Vec::new();
         for target in &self.targets {
-            if !target.dynamic || media_kind_for_path(&target.assignment.path) == "web" {
+            if !target.dynamic
+                || matches!(media_kind_for_path(&target.assignment.path), "web" | "scene")
+            {
                 continue;
             }
             let mut asset = self.config.clone();
@@ -3308,7 +3394,11 @@ impl Controller {
             // Every dynamic output is a web view: no media session to start.
             self.last_gov_sample_at = None;
             startup_trace().mark(Stage::Host);
-            self.state = "web".into();
+            self.state = if self.web.is_some() {
+                "web".into()
+            } else {
+                "scene".into()
+            };
             self.error.clear();
             self.recovery_reason.clear();
             self.publish_policy(false);
@@ -3626,7 +3716,7 @@ impl Controller {
 
     pub(crate) fn check_terminate_gates(&mut self) {
         let is_media_kind = is_media_kind(&self.config.kind);
-        if self.media.is_some() || self.web.is_some() {
+        if self.media.is_some() || self.web.is_some() || self.scene.is_some() {
             if self.policy.has(SUSPENDING | REMOTE) {
                 self.suspended_restore |= self.config.active && is_media_kind;
                 self.fallback_internal(
@@ -3641,6 +3731,7 @@ impl Controller {
         }
         if self.media.is_none()
             && self.web.is_none()
+            && self.scene.is_none()
             && (self.suspended_restore || self.resource_restore)
             && self.config.active
             && is_media_kind
@@ -3727,7 +3818,7 @@ impl Controller {
         let now = Instant::now();
         let mut advance = Vec::new();
         for (monitor, rotation) in &mut self.rotations {
-            if self.media.is_none() && self.web.is_none() {
+            if self.media.is_none() && self.web.is_none() && self.scene.is_none() {
                 rotation.eligible = false;
                 rotation.due = None;
                 continue;
@@ -3852,6 +3943,15 @@ impl Controller {
             assignment.poster.clear();
             return Ok(assignment);
         }
+        if media_kind_for_path(&assignment.path) == "scene" {
+            require(
+                !source.to_string_lossy().starts_with(r"\\") && source.exists(),
+                "Existing local assignment video",
+            )?;
+            assignment.path = source.to_string_lossy().to_string();
+            assignment.poster.clear();
+            return Ok(assignment);
+        }
         require(
             !source.to_string_lossy().starts_with(r"\\") && source.is_file(),
             "Existing local assignment video",
@@ -3965,7 +4065,7 @@ impl Controller {
         }
         if matches!(
             command.verb.as_str(),
-            "set-video" | "set-gif" | "set-image" | "set-web"
+            "set-video" | "set-gif" | "set-image" | "set-web" | "set-scene"
         ) && !command.output.is_empty()
             && self.config.kind == "none"
             && self.directory.join("config.json").is_file()
@@ -4094,7 +4194,7 @@ impl Controller {
                 }
                 Ok(self.snapshot(false))
             }
-            "set-video" | "set-gif" | "set-image" | "set-web" => {
+            "set-video" | "set-gif" | "set-image" | "set-web" | "set-scene" => {
                 let outputs = self.ensure_topology_outputs();
                 self.heal_current_config(&outputs);
                 let monitor_mode = if !command.monitor_mode.is_empty() {
@@ -4130,6 +4230,7 @@ impl Controller {
                     assignment.path = command.path.clone();
                     assignment.poster = if command.verb != "set-video"
                         && command.verb != "set-web"
+                        && command.verb != "set-scene"
                         && command.poster.is_empty()
                     {
                         command.path.clone()
@@ -4297,7 +4398,9 @@ impl Controller {
                     prev_only_output != self.config.settings.behavior.only_output;
                 self.persist_config();
                 self.sync_hotkeys();
-                if only_changed && (self.media.is_some() || self.web.is_some()) {
+                if only_changed
+                    && (self.media.is_some() || self.web.is_some() || self.scene.is_some())
+                {
                     // only_output is a domain-build filter: rebuild
                     // so the presenter set actually changes. The
                     // settings verb otherwise never rebuilds.
@@ -4363,6 +4466,7 @@ impl Controller {
                 self.session_snapshot(true);
                 if self.media.is_none()
                     && self.web.is_none()
+                    && self.scene.is_none()
                     && is_media_kind(&self.config.kind)
                     && self.config.active
                     && !self
@@ -4699,6 +4803,7 @@ impl Controller {
             "set-video" => "video".into(),
             "set-gif" => "gif".into(),
             "set-web" => "web".into(),
+            "set-scene" => "scene".into(),
             _ => "image".into(),
         };
         candidate.fit = command.fit.clone();
@@ -4730,6 +4835,13 @@ impl Controller {
             // A web wallpaper has no still that stands in for it, so the
             // static fallback leaves the desktop wallpaper as it is.
             candidate.poster = String::new();
+        } else if candidate.kind == "scene" {
+            require(
+                !absolute.to_string_lossy().starts_with(r"\\") && absolute.exists(),
+                "local asset file required",
+            )?;
+            candidate.path = absolute.to_string_lossy().to_string();
+            candidate.poster = String::new();
         } else {
         require(
             !absolute.to_string_lossy().starts_with(r"\\") && absolute.is_file(),
@@ -4750,8 +4862,11 @@ impl Controller {
         }
         let can_hot_swap = self.media.is_some()
             && self.web.is_none()
+            && self.scene.is_none()
             && candidate.kind != "web"
+            && candidate.kind != "scene"
             && previous_config.kind != "web"
+            && previous_config.kind != "scene"
             && candidate.monitor_mode == previous_config.monitor_mode
             && candidate.output == previous_config.output
             // only_output decides which outputs get a presenter at

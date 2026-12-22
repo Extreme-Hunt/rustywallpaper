@@ -63,9 +63,14 @@ pub fn is_web_project_dir(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// What the library lists: a media file, or a web project folder.
+/// A Wallpaper Engine scene project folder or `.pkg` archive.
+pub fn is_scene_project_dir(path: &Path) -> bool {
+    crate::media_jobs::is_scene_project(path)
+}
+
+/// What the library lists: a media file, a web project folder or a scene project.
 pub fn is_library_entry(path: &Path) -> bool {
-    (path.is_file() && is_library_media(path)) || is_web_project_dir(path)
+    (path.is_file() && is_library_media(path)) || is_web_project_dir(path) || is_scene_project_dir(path)
 }
 
 /// Copies a folder tree (an imported web project) into the library.
@@ -137,7 +142,7 @@ fn scan_library_inner(sync: bool) -> Vec<PathBuf> {
             entries
                 .filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| {
-                    p.is_file() && is_library_media(p) || is_web_project_dir(p)
+                    p.is_file() && is_library_media(p) || is_web_project_dir(p) || is_scene_project_dir(p)
                 })
                 .collect()
         })
@@ -701,7 +706,7 @@ pub fn make_light_copy(src: &Path, opts: LightenOpts) -> Result<PathBuf, String>
 /// The poster the engine should use for `video`: the generated PNG beside the
 /// library when present, else the video path itself (always a real file).
 pub fn poster_path_for(video: &Path) -> String {
-    if media_kind(video) == "web" {
+    if matches!(media_kind(video), "web" | "scene") {
         return poster_for(video).unwrap_or_else(|_| video.to_string_lossy().into_owned());
     }
     if media_kind(video) != "video" {
@@ -1665,7 +1670,7 @@ pub fn engine_settings(s: &Settings) -> serde_json::Value {
 /// The frame-0 poster the runtime requires for a video, made with the vendored LiteWallpaper
 /// codec path (`make_preview`: Media Foundation frame 0 → PNG, at most 1280×720).
 pub fn poster_path(video: &Path) -> PathBuf {
-    if media_kind(video) == "web" {
+    if matches!(media_kind(video), "web" | "scene") {
         // The project folder's own preview image is the best tile art; a
         // drawn globe stands in when there is none.
         if video.is_dir() {
@@ -1837,7 +1842,7 @@ pub fn web_preview_image(dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn poster_for(video: &Path) -> Result<String, String> {
-    if media_kind(video) == "web" {
+    if matches!(media_kind(video), "web" | "scene") {
         if !video.exists() {
             return Err(format!("{} is not in the library any more", video.display()));
         }

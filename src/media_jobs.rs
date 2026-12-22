@@ -306,7 +306,7 @@ fn decode_frame(
 
 pub fn media_kind_for_path(path: &Path) -> &'static str {
     if path.is_dir() {
-        return "web";
+        return if is_scene_project(path) { "scene" } else { "web" };
     }
     let ext = path
         .extension()
@@ -316,9 +316,33 @@ pub fn media_kind_for_path(path: &Path) -> &'static str {
     match ext.as_str() {
         "gif" => "gif",
         "html" | "htm" => "web",
+        "pkg" => "scene",
         "png" | "jpg" | "jpeg" | "bmp" | "webp" | "tif" | "tiff" => "image",
         _ => "video",
     }
+}
+
+/// A Wallpaper Engine scene: a folder whose `project.json` says
+/// `"type": "scene"`, a folder with a loose `scene.json`, or a `.pkg` file.
+/// The engine's `config::is_scene_path` runs it in the wgpu scene host.
+pub fn is_scene_project(path: &Path) -> bool {
+    if path.is_dir() {
+        if path.join("scene.json").is_file() {
+            return true;
+        }
+        return std::fs::read_to_string(path.join("project.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|v| {
+                v.get("type")
+                    .and_then(|t| t.as_str())
+                    .map(|t| t.trim().eq_ignore_ascii_case("scene"))
+            })
+            .unwrap_or(false);
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pkg"))
 }
 
 pub fn query_startup_status() -> bool {

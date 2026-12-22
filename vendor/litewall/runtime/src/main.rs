@@ -3,6 +3,7 @@
 mod controller;
 mod status;
 mod playlists;
+mod scene;
 mod web;
 
 use litewall_core::build;

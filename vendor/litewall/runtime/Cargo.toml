@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 litewall-core = { workspace = true, features = ["windows-errors"] }
 frame-web = { workspace = true }
+frame-render = { workspace = true }
 serde_json = "1"
 raw-window-handle = "0.6"
 litewall-win = { workspace = true }
