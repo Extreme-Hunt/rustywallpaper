@@ -165,12 +165,53 @@ pub fn light_copy_exists(video: &Path) -> bool {
     light_path_for(video).is_file()
 }
 
+/// A copy is only playable when its pixels are square: scaling an odd source
+/// (4096x2730 -> 1920x1280) can keep a non-1:1 SAR such as 4096:4095, which
+/// the engine decoder refuses. Copies made before `setsar=1` therefore do
+/// not count as present and get remade.
+pub fn light_copy_is_playable(dst: &Path) -> bool {
+    if !dst.is_file() {
+        return false;
+    }
+    let mut cmd = std::process::Command::new("ffprobe");
+    hide_console(&mut cmd);
+    let out = cmd
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=sample_aspect_ratio",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(dst)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let sar = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            // Square sources report 1:1 or no entry at all (N/A).
+            sar.is_empty() || sar == "1:1" || sar == "N/A" || sar == "0:1"
+        }
+        // No answer from ffprobe: assume the copy is fine rather than
+        // churning an encode on every apply.
+        _ => true,
+    }
+}
+
+/// A light copy exists and will actually play.
+pub fn light_copy_ready(video: &Path) -> bool {
+    let dst = light_path_for(video);
+    dst.is_file() && light_copy_is_playable(&dst)
+}
+
 /// The file the engine should actually play for `video`: the light
 /// copy when the user opted in and one exists, else the original.
 pub fn playable_path(video: &Path, use_light: bool) -> PathBuf {
     if use_light {
         let light = light_path_for(video);
-        if light.is_file() {
+        if light.is_file() && light_copy_is_playable(&light) {
             return light;
         }
     }

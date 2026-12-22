@@ -2074,11 +2074,52 @@ impl Studio {
             return;
         }
         let payload = serde_json::Value::Object(map);
+        // `directory` properties point at folders: bind them in the engine
+        // so the page gets directoryFiles for the folder.
+        let mut dirs = serde_json::Map::new();
+        let overrides_map = self.web_props.get(&key).cloned().unwrap_or_default();
+        for (name, def) in crate::state::web_property_defs(dir) {
+            let kind = def.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            if kind != "directory" {
+                continue;
+            }
+            let value = overrides_map
+                .get(&name)
+                .or_else(|| def.get("value"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if value.is_empty() {
+                continue;
+            }
+            let p = Path::new(value);
+            let resolved = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                dir.join(p)
+            };
+            if resolved.is_dir() {
+                dirs.insert(
+                    name,
+                    serde_json::Value::String(resolved.to_string_lossy().into_owned()),
+                );
+            }
+        }
         let verb = "web-properties".to_string();
+        let dirs_payload = if dirs.is_empty() {
+            None
+        } else {
+            Some(serde_json::Value::Object(dirs))
+        };
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { engine::send_config(&verb, Some(&payload)) })
+                .spawn(async move {
+                    engine::send_config(&verb, Some(&payload))?;
+                    if let Some(dirs) = dirs_payload {
+                        engine::send_config("web-directories", Some(&dirs))?;
+                    }
+                    Ok::<(), String>(())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(e) = res {
@@ -3171,7 +3212,7 @@ impl Studio {
     /// `LIGHTEN_SETTLE`. Flipping through several wallpapers therefore
     /// encodes at most the one they land on, never a burst of encodes.
     pub(crate) fn auto_light_copy(&mut self, video: &Path, cx: &mut Context<Self>) {
-        if !self.settings.use_light_copies || crate::state::light_copy_exists(video) {
+        if !self.settings.use_light_copies || crate::state::light_copy_ready(video) {
             self.lighten_pending = None;
             self.lighten_due = None;
             return;
@@ -3219,7 +3260,7 @@ impl Studio {
             .unwrap_or(false);
         if !(playing_this || selected_this)
             || !self.settings.use_light_copies
-            || crate::state::light_copy_exists(&src)
+            || crate::state::light_copy_ready(&src)
             || crate::state::media_kind(&src) != "video"
         {
             self.lighten_pending = None;
