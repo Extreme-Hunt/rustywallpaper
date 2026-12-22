@@ -204,6 +204,7 @@ pub fn render_palette(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
                 .child(
                     div()
                         .flex_1()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(Input::new(&studio.palette_input).appearance(false).px_0()),
                 )
                 .child(

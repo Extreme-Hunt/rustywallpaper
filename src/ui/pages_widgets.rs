@@ -1114,6 +1114,7 @@ impl Studio {
                                 .bg(p.tile_bg)
                                 .flex()
                                 .items_center()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(Input::new(state).appearance(false).px_0()),
                         )
                         .into_any_element()
@@ -1294,6 +1295,7 @@ impl Studio {
                                 .bg(p.tile_bg)
                                 .flex()
                                 .items_center()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(Input::new(&self.widget_accent_state).appearance(false).px_0()),
                         )
                         .into_any_element(),
@@ -1529,13 +1531,12 @@ impl Studio {
                             .child(plus)
                             .into_any_element()
                     }
-                    // world clock: city pickers (3 slots, known-city list)
+                    // world clock: city pickers. A search field filters the
+                    // known-city list and the list sits in a short scrolled
+                    // box — the old inline dump of every city flooded the page.
                     "world_clock" => {
                         let cities = litewall_core::widgets::parse_world_cities(&w.param);
-                        let known: Vec<String> = litewall_core::widgets::WORLD_CITY_NAMES
-                            .iter()
-                            .map(|s| s.to_string())
-                            .collect();
+                        let query = self.widget_city_query.read(cx).value().trim().to_lowercase();
                         let mut rows: Vec<AnyElement> = Vec::new();
                         for slot in 0..3usize {
                             let cur = cities.get(slot).map(|(l, _)| l.clone()).unwrap_or_default();
@@ -1556,18 +1557,22 @@ impl Studio {
                                 .hover(|s| s.bg(p.tile_hover))
                                 .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(if cur.is_empty() { format!("City {}", slot + 1) } else { cur.clone() }))
                                 .child(glyph('\u{E70D}', 10., muted))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.widget_wx_menu = if this.widget_wx_menu == Some(slot) { None } else { Some(slot) };
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    let open = this.widget_wx_menu != Some(slot);
+                                    this.widget_wx_menu = if open { Some(slot) } else { None };
+                                    if open {
+                                        this.widget_city_query.update(cx, |st, cx| st.set_value("", window, cx));
+                                    }
                                     cx.notify();
                                 }));
                             let mut col = v_flex().gap_1().child(h_flex().gap_1().items_center().child(div().w(px(56.)).flex_none().text_xs().text_color(muted).child(format!("City {}", slot + 1))).child(btn));
                             if menu_open {
                                 let mut items: Vec<AnyElement> = Vec::new();
-                                let mut add_city = |name: String| {
-                                    let sel = name.eq_ignore_ascii_case(&slotv);
+                                let mut add_city = |name: String, label: String| {
+                                    let sel = !name.is_empty() && name.eq_ignore_ascii_case(&slotv);
                                     items.push(
                                         div()
-                                            .id(format!("wgt-wx-{slot}-{}", name.replace(' ', "_")))
+                                            .id(format!("wgt-wx-{slot}-{}", if name.is_empty() { "clear".to_string() } else { name.replace(' ', "_") }))
                                             .h(px(24.))
                                             .px_2()
                                             .flex()
@@ -1577,8 +1582,8 @@ impl Studio {
                                             .text_xs()
                                             .when(sel, |d| d.bg(p.selection).text_color(p.text))
                                             .when(!sel, |d| d.text_color(muted).hover(|s| s.bg(p.hover)))
-                                            .child(name.clone())
-                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            .child(label)
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                                 if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
                                                     if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
                                                         let mut parts: Vec<String> = litewall_core::widgets::parse_world_cities(&inst.param).iter().map(|(l, _)| l.clone()).collect();
@@ -1589,15 +1594,56 @@ impl Studio {
                                                     }
                                                 }
                                                 this.widget_wx_menu = None;
+                                                this.widget_city_query.update(cx, |st, cx| st.set_value("", window, cx));
                                                 this.send_widgets_config(cx);
                                                 cx.notify();
                                             }))
                                             .into_any_element(),
                                     );
                                 };
-                                add_city(String::new());
-                                for k in &known { add_city(k.clone()); }
-                                col = col.child(v_flex().gap_0p5().rounded(px(6.)).border_1().border_color(border).bg(p.card_bg).p(px(1.)).children(items));
+                                if !slotv.is_empty() {
+                                    add_city(String::new(), "Clear".to_string());
+                                }
+                                let mut shown = 0usize;
+                                for k in litewall_core::widgets::WORLD_CITY_NAMES.iter() {
+                                    if !query.is_empty() && !k.to_lowercase().contains(&query) {
+                                        continue;
+                                    }
+                                    shown += 1;
+                                    add_city((*k).to_string(), (*k).to_string());
+                                }
+                                if shown == 0 {
+                                    items.push(div().h(px(24.)).px_2().flex().items_center().text_xs().text_color(muted).child("No city matches").into_any_element());
+                                }
+                                let list = div()
+                                    .id(format!("wgt-wx-list-{slot}"))
+                                    .w_full()
+                                    .max_h(px(160.))
+                                    .overflow_y_scroll()
+                                    .child(v_flex().gap_0p5().children(items));
+                                col = col.child(
+                                    v_flex()
+                                        .w_full()
+                                        .gap_1()
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(border)
+                                        .bg(p.card_bg)
+                                        .p(px(2.))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h(px(26.))
+                                                .px_2()
+                                                .rounded(px(4.))
+                                                .bg(p.tile_bg)
+                                                .flex()
+                                                .items_center()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                .child(Input::new(&self.widget_city_query).appearance(false).px_0()),
+                                        )
+                                        .child(list),
+                                );
                             }
                             rows.push(col.into_any_element());
                         }
@@ -1614,6 +1660,7 @@ impl Studio {
                         .bg(p.tile_bg)
                         .flex()
                         .items_center()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(Input::new(&self.widget_param_state).appearance(false).px_0())
                         .into_any_element(),
                 };

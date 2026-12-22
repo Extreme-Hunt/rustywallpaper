@@ -141,6 +141,9 @@ pub(crate) struct Studio {
     quitting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// focus for the wallpaper selector's key handling
     focus: FocusHandle,
+    /// This window's handle, kept so a field commit can clear its own box
+    /// (e.g. the pause-app entry) without needing the event's `Window`.
+    win_handle: gpui::AnyWindowHandle,
     /// Window-activation observer: a blur (or the tray-hide) closes the
     /// selector and palette overlays, like Windows' own pop-ups/Esc.
     _activation_sub: Subscription,
@@ -358,6 +361,11 @@ pub(crate) struct Studio {
     pub(crate) widget_delete_armed: Option<String>,
     /// World-clock city menu open slot (editor), None = closed.
     pub(crate) widget_wx_menu: Option<usize>,
+    /// World-clock city picker search field (the list filters as you type).
+    pub(crate) widget_city_query: Entity<InputState>,
+    /// UI font picker search field.
+    pub(crate) font_query_state: Entity<InputState>,
+    _query_subs: Vec<Subscription>,
     /// Segment picks in the widget editor set this (their pick closure
     /// has no `cx`); the status poll flushes it with a live `cx`.
     pub(crate) widget_send_pending: bool,
@@ -627,29 +635,12 @@ impl Studio {
             })
             .collect();
         let mut hotkey_subs: Vec<Subscription> = Vec::new();
-        for (i, st) in hotkey_states.iter().enumerate() {
-            hotkey_subs.push(
-                cx.subscribe_in(st, window, move |this, input, ev: &InputEvent, window, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        let typed = input.read(cx).value().trim().to_string();
-                        let changed = match i {
-                            0 => typed != this.settings.hotkey_pause,
-                            1 => typed != this.settings.hotkey_mute,
-                            2 => typed != this.settings.hotkey_next,
-                            _ => typed != this.settings.hotkey_prev,
-                        };
-                        if !changed { return; }
-                        match i {
-                            0 => this.settings.hotkey_pause = typed,
-                            1 => this.settings.hotkey_mute = typed,
-                            2 => this.settings.hotkey_next = typed,
-                            _ => this.settings.hotkey_prev = typed,
-                        }
-                        save_settings(&this.settings);
-                        cx.notify();
-                    }
-                }),
-            );
+        for st in hotkey_states.iter() {
+            hotkey_subs.push(cx.subscribe(st, |this, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_state(&input, cx);
+                }
+            }));
         }
         // Preferences: auto-switch day/night paths.
         let day_path_state = cx.new(|cx| {
@@ -663,25 +654,12 @@ impl Studio {
                 .default_value(settings0.night_path.clone())
         });
         let mut auto_path_subs: Vec<Subscription> = Vec::new();
-        for (state_ent, is_day) in [(&day_path_state, true), (&night_path_state, false)] {
-            auto_path_subs.push(
-                cx.subscribe_in(state_ent, window, move |this, input, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        let typed = input.read(cx).value().trim().to_string();
-                        let cur = if is_day { &this.settings.day_path } else { &this.settings.night_path };
-                        if typed == *cur { return; }
-                        if is_day {
-                            this.settings.day_path = typed;
-                        } else {
-                            this.settings.night_path = typed;
-                        }
-                        save_settings(&this.settings);
-                        // Engine-side slot logic: send now, not on Apply.
-                        this.send_engine_settings_pending = true;
-                        cx.notify();
-                    }
-                }),
-            );
+        for state_ent in [&day_path_state, &night_path_state] {
+            auto_path_subs.push(cx.subscribe(state_ent, |this, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_state(&input, cx);
+                }
+            }));
         }
         // Desktop tools: load the engine's own JSON docs (same files the
         // runtime reads at startup) so the page opens on what's live.
@@ -756,48 +734,16 @@ impl Studio {
             radial_args_state.update(cx, |st, cx| st.set_value(&it.args, window, cx));
         }
         let mut radial_field_subs: Vec<Subscription> = Vec::new();
-        for (state_ent, kind) in [
-            (&radial_label_state, 0usize),
-            (&radial_target_state, 1usize),
-            (&radial_args_state, 2usize),
+        for state_ent in [
+            &radial_label_state,
+            &radial_target_state,
+            &radial_args_state,
         ] {
-            radial_field_subs.push(
-                cx.subscribe_in(state_ent, window, move |this, input, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        let typed = input.read(cx).value().trim().to_string();
-                        if let (Some(sel), Some(cfg)) = (this.radial_sel, this.radial_cfg.clone()) {
-                            // Blur with nothing changed used to resend the whole radial doc.
-                            let cur_val = cfg.items.get(sel).map(|it| match kind { 0 => it.label.clone(), 1 => it.target.clone(), _ => it.args.clone() });
-                            if cur_val.as_deref() == Some(typed.as_str()) { return; }
-                            let mut next = cfg;
-                            if let Some(item) = next.items.get_mut(sel) {
-                                match kind {
-                                    0 => item.label = typed,
-                                    1 => item.target = typed,
-                                    _ => item.args = typed,
-                                }
-                            }
-                            this.radial_cfg = Some(next.clone());
-                            let payload =
-                                serde_json::from_str::<serde_json::Value>(&next.json().dump()).ok();
-                            if let Some(p) = payload {
-                                cx.spawn(async move |this, cx| {
-                                    let _ = cx
-                                        .background_executor()
-                                        .spawn(async move { engine::send_config("radial-config", Some(&p)) })
-                                        .await;
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.playing = engine::status();
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
-                            }
-                        }
-                        cx.notify();
-                    }
-                }),
-            );
+            radial_field_subs.push(cx.subscribe(state_ent, |this, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_state(&input, cx);
+                }
+            }));
         }
         let widget_scale_slider = cx.new(|_| {
             SliderState::new()
@@ -815,10 +761,9 @@ impl Studio {
         });
         let palette_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Type a command…"));
-        let palette_input_sub = cx.subscribe_in(
+        let palette_input_sub = cx.subscribe(
             &palette_input,
-            window,
-            |this, input, ev: &InputEvent, _, cx| {
+            |this, input, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
                     this.palette_query = input.read(cx).value().trim().to_string();
                     this.palette_cursor = 0;
@@ -828,6 +773,20 @@ impl Studio {
         );
         let widget_param_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("Widget option"));
+        let widget_city_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search city..."));
+        let font_query_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search font..."));
+        let query_subs: Vec<Subscription> = [&widget_city_query, &font_query_state]
+            .into_iter()
+            .map(|st| {
+                cx.subscribe(st, |_, _, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        cx.notify();
+                    }
+                })
+            })
+            .collect();
         let widget_accent_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("#RRGGBB"));
         let widget_x_state =
@@ -836,70 +795,29 @@ impl Studio {
             cx.new(|cx| InputState::new(window, cx).placeholder("Y px"));
         let widget_pos_subs: Vec<Subscription> = [&widget_x_state, &widget_y_state]
             .into_iter()
-            .enumerate()
-            .map(|(i, state_ent)| {
-                cx.subscribe_in(state_ent, window, move |this, input, ev: &InputEvent, _, cx| {
+            .map(|state_ent| {
+                cx.subscribe(state_ent, |this, input, ev: &InputEvent, cx| {
                     if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        let typed = input.read(cx).value().trim().to_string();
-                        if let Ok(v) = typed.parse::<i32>() {
-                            let already = this.widget_sel.as_ref().and_then(|uid| this.widgets_cfg.as_ref()).and_then(|c| c.widgets.iter().find(|w| Some(&w.uid) == this.widget_sel.as_ref())).map(|w| if i == 0 { w.x } else { w.y });
-                            if already == Some(v) { return; }
-                            if let (Some(uid), Some(cfg)) =
-                                (this.widget_sel.clone(), this.widget_cfg_mut())
-                            {
-                                if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
-                                    if i == 0 { w.x = v; } else { w.y = v; }
-                                }
-                            }
-                            this.send_widgets_config(cx);
-                        }
-                        cx.notify();
+                        this.commit_state(&input, cx);
                     }
                 })
             })
             .collect();
         let widget_pos_sub = widget_pos_subs;
-        let widget_accent_sub = cx.subscribe_in(
+        let widget_accent_sub = cx.subscribe(
             &widget_accent_state,
-            window,
-            |this, input, ev: &InputEvent, _, cx| {
+            |this, input, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    let typed = input.read(cx).value().trim().trim_start_matches('#').to_string();
-                    if typed.len() == 6 {
-                        if let Ok(v) = u32::from_str_radix(&typed, 16) {
-                            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
-                                if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
-                                    w.accent_rgb = v;
-                                }
-                            }
-                            this.send_widgets_config(cx);
-                        }
-                    }
-                    cx.notify();
+                    this.commit_state(&input, cx);
                 }
             },
         );
         let radial_has_items = !radial_cfg.items.is_empty();
-        let widget_param_sub = cx.subscribe_in(
+        let widget_param_sub = cx.subscribe(
             &widget_param_state,
-            window,
-            |this, input, ev: &InputEvent, _, cx| {
-                // Blur saves too: Enter-only saving read as "my edit did
-                // nothing" (click away, reopen, old value). Both paths
-                // write the same param; blur is idempotent.
+            |this, input, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    let typed = input.read(cx).value().trim().to_string();
-                    let sel = this.widget_sel.clone();
-                    if let (Some(uid), Some(cfg)) = (sel, this.widget_cfg_mut()) {
-                        if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
-                            if w.param != typed {
-                                w.param = typed;
-                                this.toast("Widget option saved", cx);
-                            }
-                        }
-                    }
-                    this.send_widgets_config(cx);
-                    cx.notify();
+                    this.commit_state(&input, cx);
                 }
             },
         );
@@ -1056,10 +974,9 @@ impl Studio {
         let selected = (!videos.is_empty()).then_some(0);
         // Library search field: every keystroke re-filters the list.
         let search_state = cx.new(|cx| InputState::new(window, cx).placeholder("Search..."));
-        let search_sub = cx.subscribe_in(
+        let search_sub = cx.subscribe(
             &search_state,
-            window,
-            |_, _, ev: &InputEvent, _, cx| {
+            |_, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     cx.notify();
                 }
@@ -1076,49 +993,21 @@ impl Studio {
                 .placeholder("e.g. Ctrl+Alt+W")
                 .default_value(cur)
         });
-        let selector_hotkey_sub = cx.subscribe_in(
+        let selector_hotkey_sub = cx.subscribe(
             &selector_hotkey_state,
-            window,
-            |this, input, ev: &InputEvent, window, cx| {
+            |this, input, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    let typed = input.read(cx).value().trim().to_string();
-                    let eff = if typed.is_empty() {
-                        crate::hotkey::DEFAULT_LABEL.to_string()
-                    } else {
-                        typed
-                    };
-                    this.settings.hotkey_selector =
-                        if eff == crate::hotkey::DEFAULT_LABEL { String::new() } else { eff.clone() };
-                    // The resident watches settings.json mtime and
-                    // re-registers within ~250ms; no in-process call.
-                    save_settings(&this.settings);
-                    if crate::hotkey::parse(&eff).is_none() {
-                        this.toast(
-                            &format!("Shortcut not understood — kept {}", crate::hotkey::LABEL),
-                            cx,
-                        );
-                    } else if eff != crate::hotkey::DEFAULT_LABEL {
-                        this.toast(&format!("Selector shortcut: {eff}"), cx);
-                    }
-                    cx.notify();
+                    this.commit_state(&input, cx);
                 }
             },
         );
         let pause_app_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("app.exe"));
-        let pause_app_sub = cx.subscribe_in(
+        let pause_app_sub = cx.subscribe(
             &pause_app_state,
-            window,
-            |this, input, ev: &InputEvent, window, cx| {
+            |this, input, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    let typed = input.read(cx).value().to_string();
-                    let app = typed.trim().to_string();
-                    if !app.is_empty() && !this.settings.pause_apps.contains(&app) {
-                        this.settings.pause_apps.push(app);
-                        save_settings(&this.settings);
-                    }
-                    input.update(cx, |st, cx| st.set_value("", window, cx));
-                    cx.notify();
+                    this.commit_state(&input, cx);
                 }
             },
         );
@@ -1127,16 +1016,11 @@ impl Studio {
             let cur = load_settings().accent_color;
             InputState::new(window, cx).placeholder("#2DD4BF").default_value(cur)
         });
-        let accent_sub = cx.subscribe_in(
+        let accent_sub = cx.subscribe(
             &accent_state,
-            window,
-            |this, input, ev: &InputEvent, _window, cx| {
+            |this, input, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    let typed = input.read(cx).value().to_string();
-                    if let Some(rgb) = crate::state::parse_hex_color(&typed) {
-                        this.set_accent_color(rgb, cx);
-                    }
-                    cx.notify();
+                    this.commit_state(&input, cx);
                 }
             },
         );
@@ -1263,6 +1147,7 @@ impl Studio {
             settings: settings0,
             quitting,
             focus: cx.focus_handle(),
+            win_handle: window.window_handle(),
             _activation_sub: activation_sub,
             selector: false,
             selector_query: String::new(),
@@ -1380,6 +1265,9 @@ impl Studio {
             toasts: Vec::new(),
             widget_delete_armed: None,
             widget_wx_menu: None,
+            widget_city_query,
+            font_query_state,
+            _query_subs: query_subs,
             widget_send_pending: false,
             busy: None,
             palette_open: false,
@@ -1634,6 +1522,257 @@ impl Studio {
         cx.notify();
     }
 
+    /// The studio's text inputs, for focus tests (typing guard, Enter commit).
+    fn input_entities(&self) -> Vec<Entity<InputState>> {
+        let mut all = vec![
+            self.search_state.clone(),
+            self.accent_state.clone(),
+            self.pause_app_state.clone(),
+            self.selector_hotkey_state.clone(),
+            self.day_path_state.clone(),
+            self.night_path_state.clone(),
+            self.radial_label_state.clone(),
+            self.radial_target_state.clone(),
+            self.radial_args_state.clone(),
+            self.widget_x_state.clone(),
+            self.widget_y_state.clone(),
+            self.widget_accent_state.clone(),
+            self.widget_param_state.clone(),
+            self.widget_city_query.clone(),
+            self.font_query_state.clone(),
+            self.palette_input.clone(),
+        ];
+        all.extend(self.hotkey_states.iter().cloned());
+        all
+    }
+
+    /// The text input that owns keyboard focus right now, if any.
+    pub(crate) fn focused_input(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
+        self.input_entities()
+            .into_iter()
+            .find(|ent| ent.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// One commit path for every text field: Enter and click-away (Blur)
+    /// both end here, and the window's keyboard fallback for Enter calls it
+    /// too. Idempotent — a field whose text already equals the stored value
+    /// does nothing, so two triggers for one press never double-save.
+    pub(crate) fn commit_state(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let id = input.entity_id();
+        let raw = input.read(cx).value().to_string();
+        let typed = raw.trim().to_string();
+        if let Some(i) = self.hotkey_states.iter().position(|s| s.entity_id() == id) {
+            let cur = match i {
+                0 => &self.settings.hotkey_pause,
+                1 => &self.settings.hotkey_mute,
+                2 => &self.settings.hotkey_next,
+                _ => &self.settings.hotkey_prev,
+            };
+            if typed == *cur {
+                return;
+            }
+            match i {
+                0 => self.settings.hotkey_pause = typed,
+                1 => self.settings.hotkey_mute = typed,
+                2 => self.settings.hotkey_next = typed,
+                _ => self.settings.hotkey_prev = typed,
+            }
+            save_settings(&self.settings);
+            cx.notify();
+            return;
+        }
+        if id == self.selector_hotkey_state.entity_id() {
+            let eff = if typed.is_empty() {
+                crate::hotkey::DEFAULT_LABEL.to_string()
+            } else {
+                typed
+            };
+            let new_val = if eff == crate::hotkey::DEFAULT_LABEL {
+                String::new()
+            } else {
+                eff.clone()
+            };
+            if self.settings.hotkey_selector == new_val {
+                return;
+            }
+            self.settings.hotkey_selector = new_val;
+            // The resident watches settings.json mtime and re-registers
+            // within ~250 ms; no in-process call.
+            save_settings(&self.settings);
+            if crate::hotkey::parse(&eff).is_none() {
+                self.toast(
+                    &format!("Shortcut not understood — kept {}", crate::hotkey::LABEL),
+                    cx,
+                );
+            } else if eff != crate::hotkey::DEFAULT_LABEL {
+                self.toast(&format!("Selector shortcut: {eff}"), cx);
+            }
+            cx.notify();
+            return;
+        }
+        if id == self.day_path_state.entity_id() || id == self.night_path_state.entity_id() {
+            let is_day = id == self.day_path_state.entity_id();
+            let cur = if is_day {
+                self.settings.day_path.clone()
+            } else {
+                self.settings.night_path.clone()
+            };
+            if typed == cur {
+                return;
+            }
+            if is_day {
+                self.settings.day_path = typed;
+            } else {
+                self.settings.night_path = typed;
+            }
+            save_settings(&self.settings);
+            // Engine-side slot logic: send now, not on Apply.
+            self.send_engine_settings_pending = true;
+            cx.notify();
+            return;
+        }
+        if id == self.accent_state.entity_id() {
+            if let Some(rgb) = crate::state::parse_hex_color(&raw) {
+                if crate::state::to_hex_color(rgb).eq_ignore_ascii_case(&self.settings.accent_color)
+                {
+                    return;
+                }
+                self.set_accent_color(rgb, cx);
+            }
+            return;
+        }
+        if id == self.pause_app_state.entity_id() {
+            if !typed.is_empty() && !self.settings.pause_apps.contains(&typed) {
+                self.settings.pause_apps.push(typed);
+                save_settings(&self.settings);
+                cx.notify();
+            }
+            if !raw.is_empty() {
+                let input = input.clone();
+                let win = self.win_handle;
+                let _ = win.update(cx, |_, window, cx| {
+                    input.update(cx, |st, cx| st.set_value("", window, cx));
+                });
+            }
+            return;
+        }
+        if id == self.radial_label_state.entity_id()
+            || id == self.radial_target_state.entity_id()
+            || id == self.radial_args_state.entity_id()
+        {
+            let kind: usize = if id == self.radial_label_state.entity_id() {
+                0
+            } else if id == self.radial_target_state.entity_id() {
+                1
+            } else {
+                2
+            };
+            if let (Some(sel), Some(cfg)) = (self.radial_sel, self.radial_cfg.clone()) {
+                let cur_val = cfg.items.get(sel).map(|it| match kind {
+                    0 => it.label.clone(),
+                    1 => it.target.clone(),
+                    _ => it.args.clone(),
+                });
+                if cur_val.as_deref() == Some(typed.as_str()) {
+                    return;
+                }
+                let mut next = cfg;
+                if let Some(item) = next.items.get_mut(sel) {
+                    match kind {
+                        0 => item.label = typed,
+                        1 => item.target = typed,
+                        _ => item.args = typed,
+                    }
+                }
+                self.radial_cfg = Some(next.clone());
+                let payload = serde_json::from_str::<serde_json::Value>(&next.json().dump()).ok();
+                if let Some(p) = payload {
+                    cx.spawn(async move |this, cx| {
+                        let _ = cx
+                            .background_executor()
+                            .spawn(async move { engine::send_config("radial-config", Some(&p)) })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.playing = engine::status();
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+                cx.notify();
+            }
+            return;
+        }
+        if id == self.widget_x_state.entity_id() || id == self.widget_y_state.entity_id() {
+            let is_x = id == self.widget_x_state.entity_id();
+            if let Ok(v) = typed.parse::<i32>() {
+                let already = self
+                    .widget_sel
+                    .as_ref()
+                    .and_then(|_| self.widgets_cfg.as_ref())
+                    .and_then(|c| {
+                        c.widgets
+                            .iter()
+                            .find(|w| Some(&w.uid) == self.widget_sel.as_ref())
+                    })
+                    .map(|w| if is_x { w.x } else { w.y });
+                if already == Some(v) {
+                    return;
+                }
+                if let (Some(uid), Some(cfg)) = (self.widget_sel.clone(), self.widget_cfg_mut()) {
+                    if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
+                        if is_x {
+                            w.x = v;
+                        } else {
+                            w.y = v;
+                        }
+                    }
+                }
+                self.send_widgets_config(cx);
+            }
+            return;
+        }
+        if id == self.widget_accent_state.entity_id() {
+            let hex = typed.trim_start_matches('#').to_string();
+            if hex.len() == 6 {
+                if let Ok(v) = u32::from_str_radix(&hex, 16) {
+                    let mut changed = false;
+                    if let (Some(uid), Some(cfg)) = (self.widget_sel.clone(), self.widget_cfg_mut())
+                    {
+                        if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
+                            if w.accent_rgb != v {
+                                w.accent_rgb = v;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        self.send_widgets_config(cx);
+                    }
+                }
+            }
+            return;
+        }
+        if id == self.widget_param_state.entity_id() {
+            let sel = self.widget_sel.clone();
+            let mut changed = false;
+            if let (Some(uid), Some(cfg)) = (sel, self.widget_cfg_mut()) {
+                if let Some(w) = cfg.widgets.iter_mut().find(|w| w.uid == uid) {
+                    if w.param != typed {
+                        w.param = typed;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.toast("Widget option saved", cx);
+                self.send_widgets_config(cx);
+                cx.notify();
+            }
+            return;
+        }
+    }
+
     /// Wallpaper changed: the new live layout goes to the engine, and the
     /// editor follows it unless the user picked a layout by hand.
     fn widget_resolve_live(&mut self, cx: &mut Context<Self>) {
@@ -1685,17 +1824,6 @@ impl Studio {
             return;
         };
         let sel_uid = self.widget_sel.clone();
-        let param_dirty = match &sel_uid {
-            Some(uid) => {
-                let cur_text = self.widget_param_state.read(cx).value().to_string();
-                cur.widgets
-                    .iter()
-                    .find(|w| &w.uid == uid)
-                    .map(|w| cur_text.trim() != w.param)
-                    .unwrap_or(false)
-            }
-            None => false,
-        };
         let mut new_cfg = cur.clone();
         let mut changed = false;
         for w in new_cfg.widgets.iter_mut() {
@@ -1710,13 +1838,9 @@ impl Studio {
                 w.y = ew.y;
                 changed = true;
             }
-            if w.param != ew.param {
-                let dirty = param_dirty && sel_uid.as_deref() == Some(w.uid.as_str());
-                if !dirty {
-                    w.param = ew.param.clone();
-                    changed = true;
-                }
-            }
+            // Params are never adopted from the engine: a saved edit can
+            // read back identical here while the engine still holds the
+            // pre-edit doc, and adopting it reverted the fresh save.
         }
         self.last_engine_doc = Some(doc);
         if changed {
@@ -2604,6 +2728,7 @@ impl Studio {
         let Some(orig) = self.videos.get(i).cloned() else {
             return;
         };
+        self.auto_light_copy(&orig, cx);
         let video =
             crate::state::playable_path(&orig, self.settings.use_light_copies);
         let path = video.to_string_lossy().into_owned();
@@ -2629,6 +2754,52 @@ impl Studio {
                 this.playing = now;
                 cx.notify();
                 this.sync_monitor_assignments(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Lighten means "always play the light copy": when the wallpaper the
+    /// user just chose has no copy yet, encode one in the background and
+    /// replay the selection once it lands, so flipping the switch needs no
+    /// second press. No-op when the switch is off or the copy exists.
+    pub(crate) fn auto_light_copy(&mut self, video: &Path, cx: &mut Context<Self>) {
+        if !self.settings.use_light_copies
+            || crate::state::light_copy_exists(video)
+            || self.busy.as_deref() == Some("lighten")
+        {
+            return;
+        }
+        let src = video.to_path_buf();
+        let max_w = self
+            .playing
+            .as_ref()
+            .map(|n| n.monitors.iter().map(|m| m.1).max().unwrap_or(2560))
+            .unwrap_or(2560);
+        self.busy = Some("lighten");
+        self.toast("Making a lighter copy - this can take a minute...", cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let tmp = crate::state::encode_light_tmp(&src, max_w)?;
+                    let dst = crate::state::light_path_for(&src);
+                    crate::state::publish_light_tmp(&tmp, &dst)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(_) => {
+                        this.toast("Lighter copy ready", cx);
+                        this.replay_selected(cx);
+                    }
+                    Err(e) => {
+                        this.note = Some(format!("Lighter copy failed: {e}"));
+                        cx.notify();
+                    }
+                }
             });
         })
         .detach();
@@ -2670,6 +2841,10 @@ impl Studio {
             return;
         };
         let video = self.videos[i].clone();
+        // Lighten on: a wallpaper without a copy gets one made in the
+        // background (see auto_light_copy); the play below starts on the
+        // original and the copy is picked up on the next replay.
+        self.auto_light_copy(&video, cx);
         // Lighter copy when opted in: play the re-encode, keep the
         // original file untouched on disk either way.
         let video = crate::state::playable_path(&video, self.settings.use_light_copies);
@@ -4124,6 +4299,9 @@ impl Render for Studio {
                     .px_2()
                     .flex()
                     .items_center()
+                    // A press inside a text field belongs to the field: it
+                    // must not bubble to the root's click-away commit/blur.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(Input::new(&self.search_state).appearance(false).px_0()),
             )
             .child(
@@ -4610,23 +4788,10 @@ impl Render for Studio {
                 let key = k.key.as_str();
                 // Frame-rust's global keys (app.js keydown): `/` focuses
                 // search, Space toggles pause, Esc closes menus / clears
-                // search. Typing guard: when an input owns focus we only
-                // take Esc (blur + clear), never `/` or Space.
-                let typing = this
-                    .search_state
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window)
-                    || this
-                        .accent_state
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window)
-                    || this
-                        .pause_app_state
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window);
+                // search. Typing guard: whenever ANY text field owns focus
+                // the studio's bare-key shortcuts stay out of its way.
+                let focused_input = this.focused_input(window, cx);
+                let typing = focused_input.is_some();
                 if (mods.control && mods.shift && key == "p") || key == "f1" {
                     this.toggle_palette(window, cx);
                 } else if this.palette_open {
@@ -4654,6 +4819,14 @@ impl Render for Studio {
                             cx.notify();
                         }
                         _ => {}
+                    }
+                } else if key == "enter" && typing {
+                    // Fallback commit: the Input's own Enter action emits
+                    // PressEnter and propagates, so this runs for the same
+                    // press — commit_state is idempotent, so nothing saves
+                    // twice and a press whose event was swallowed still saves.
+                    if let Some(input) = focused_input.clone() {
+                        this.commit_state(&input, cx);
                     }
                 } else if key == "escape" {
                     if this.hdr_menu {
@@ -4688,10 +4861,17 @@ impl Render for Studio {
                     }
                 }
             }))
-            // click-away closes the tile context menu (frame-rust)
+            // click-away closes the tile context menu (frame-rust), and ends
+            // any text-field edit by committing it (the same save Enter
+            // does). Text fields stop their own presses from bubbling, so a
+            // press reaching here is always outside the focused field.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    if let Some(input) = this.focused_input(window, cx) {
+                        this.commit_state(&input, cx);
+                        window.focus(&this.focus, cx);
+                    }
                     if this.hdr_menu {
                         this.hdr_menu = false;
                         cx.notify();
@@ -4751,7 +4931,6 @@ impl Render for Studio {
                                 ("Performance", layout::PAGE_PERFORMANCE, None),
                                 ("Widgets", layout::PAGE_WIDGETS, None),
                                 ("Displays", layout::PAGE_DISPLAYS, None),
-                                ("Desktop", layout::PAGE_DESKTOP, None),
                             ]
                             .into_iter()
                             .map(|(label, page_id, count)| {

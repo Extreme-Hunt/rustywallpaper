@@ -762,6 +762,9 @@ impl Studio {
                 .bg(p.tile_bg)
                 .flex()
                 .items_center()
+                // Keep presses inside the field here: the root's click-away
+                // commit runs on presses that bubble up outside any field.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(div().id(id.to_string()).flex_1().child(Input::new(state).appearance(false).px_0()))
                 .into_any_element()
         };

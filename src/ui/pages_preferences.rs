@@ -287,6 +287,9 @@ impl Studio {
             .bg(p.tile_bg)
             .flex()
             .items_center()
+            // Presses inside the field stay with the field (the root's
+            // click-away commit listens for presses that bubble to it).
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Input::new(&state).appearance(false).px_0())
             .into_any_element()
     }
@@ -610,7 +613,7 @@ impl Studio {
         // react to events, and burying appearance there is how the
         // icons switch ended up invisible on the wrong tab.
         let mut vis_cards: Vec<AnyElement> = Vec::new();
-        let vis_defs: [(&str, &str, &str, fn(&Settings) -> bool, fn(&mut Settings)); 6] = [
+        let vis_defs: [(&str, &str, &str, fn(&Settings) -> bool, fn(&mut Settings)); 5] = [
             (
                 "pref-vis-taskbar",
                 "Taskbar styling",
@@ -631,13 +634,6 @@ impl Studio {
                 "The engine's Start Menu look.",
                 |s| s.show_start_menu,
                 |s| s.show_start_menu = !s.show_start_menu,
-            ),
-            (
-                "pref-vis-radial",
-                "Radial wheel",
-                "The hold-to-open radial menu on the desktop.",
-                |s| s.show_radial,
-                |s| s.show_radial = !s.show_radial,
             ),
             (
                 "pref-vis-hud",
@@ -912,6 +908,7 @@ impl Studio {
             // of the list, no first-28 alphabetical serif dump.
             let fams = crate::ui_font::system_families(cx);
             let cur = self.settings.font_family.clone();
+            let query = self.font_query_state.read(cx).value().trim().to_lowercase();
             let mut entries: Vec<(String, String)> = vec![(String::new(), "Default".to_string())];
             if let Some(i) = fams.iter().position(|f| f == "Segoe UI") {
                 entries.push((fams[i].clone(), fams[i].clone()));
@@ -927,6 +924,9 @@ impl Studio {
             }
             let mut rows: Vec<AnyElement> = Vec::new();
             for (value, label) in entries {
+                if !query.is_empty() && !label.to_lowercase().contains(&query) {
+                    continue;
+                }
                 let on = cur == value;
                 let v = value.clone();
                 rows.push(
@@ -949,12 +949,31 @@ impl Studio {
                 );
             }
             v_flex()
-                .id("pref-font-list")
                 .w_full()
-                .h(px(168.))
-                .overflow_y_scroll()
                 .gap_1()
-                .children(rows)
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(28.))
+                        .px_2()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.tile_bg)
+                        .flex()
+                        .items_center()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(Input::new(&self.font_query_state).appearance(false).px_0()),
+                )
+                .child(
+                    v_flex()
+                        .id("pref-font-list")
+                        .w_full()
+                        .h(px(168.))
+                        .overflow_y_scroll()
+                        .gap_1()
+                        .children(rows),
+                )
                 .into_any_element()
         };
 
