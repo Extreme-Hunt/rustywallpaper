@@ -385,6 +385,9 @@ pub(crate) struct Studio {
     pub(crate) wallpaper_props: std::collections::BTreeMap<String, crate::state::WallpaperProps>,
     /// Selection index the per-wallpaper props were last loaded for.
     pub(crate) wp_props_seen: Option<usize>,
+    /// Bumped on every recorded window-frame change; a 700 ms debounce
+    /// only saves when the generation still matches (one write per drag).
+    pub(crate) window_bounds_gen: u64,
     /// Per-wallpaper props loaded: the speed/visual sliders need a Window
     /// to be re-pointed, so the render pass drains this flag.
     pub(crate) props_slider_sync: bool,
@@ -445,6 +448,9 @@ pub(crate) struct Studio {
     pub(crate) widget_accent_state: Entity<InputState>,
     _widget_param_sub: Subscription,
     _widget_label_sub: Subscription,
+    /// Window move/resize observer; dropping the Subscription unsubscribes,
+    /// so it lives on the Studio like the other field subscriptions.
+    _bounds_sub: Subscription,
     _widget_accent_sub: Subscription,
 }
 
@@ -1337,6 +1343,7 @@ impl Studio {
             wallpaper_props: crate::state::load_wallpaper_props(),
             wp_props_seen: None,
             props_slider_sync: false,
+            window_bounds_gen: 0,
             update_checking: false,
             update_result: None,
             palette_open: false,
@@ -1362,28 +1369,33 @@ impl Studio {
             widget_accent_state,
             _widget_param_sub: widget_param_sub,
             _widget_label_sub: widget_label_sub,
+            _bounds_sub: cx.observe_window_bounds(window, move |this, window, cx| {
+                if Self::record_frame(this, window) {
+                    this.window_bounds_gen = this.window_bounds_gen.wrapping_add(1);
+                    let g = this.window_bounds_gen;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(700))
+                            .await;
+                        let _ = this.update(cx, |this, _cx| {
+                            if this.settings.window_set && this.window_bounds_gen == g {
+                                save_settings(&this.settings);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            }),
             _widget_accent_sub: widget_accent_sub,
         };
         let mut this = this;
-        // Remember the window frame: every move/resize keeps the latest
-        // bounds in settings, and on_release writes them out, so the next
-        // launch opens where the last one closed.
-        let _bounds_sub = cx.observe_window_bounds(window, |this, window, _cx| {
-            let (wb, maximized) = match window.window_bounds() {
-                WindowBounds::Windowed(b) => (b, false),
-                WindowBounds::Maximized(b) => (b, true),
-                WindowBounds::Fullscreen(_) => return,
-            };
-            if f32::from(wb.size.width) < 400.0 || f32::from(wb.size.height) < 300.0 {
-                return;
-            }
-            this.settings.window_set = true;
-            this.settings.window_max = maximized;
-            this.settings.window_x = f32::from(wb.origin.x);
-            this.settings.window_y = f32::from(wb.origin.y);
-            this.settings.window_w = f32::from(wb.size.width);
-            this.settings.window_h = f32::from(wb.size.height);
-        });
+        // Remember the opening frame straight away: the bounds observer only
+        // fires on a later move/resize, so a clean close without resizing
+        // would otherwise forget the frame entirely.
+        if Self::record_frame(&mut this, window) {
+            this.window_bounds_gen = this.window_bounds_gen.wrapping_add(1);
+            save_settings(&this.settings);
+        }
         cx.on_release(|this, _cx| {
             if this.settings.window_set {
                 save_settings(&this.settings);
@@ -1962,6 +1974,27 @@ impl Studio {
             self.widget_sync_to_profile();
             cx.notify();
         }
+    }
+
+    /// Copies the live window frame into the settings. Returns false for
+    /// fullscreen or absurdly small frames (a minimized window), which must
+    /// not overwrite the remembered frame.
+    fn record_frame(this: &mut Self, window: &Window) -> bool {
+        let (wb, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) => (b, true),
+            WindowBounds::Fullscreen(_) => return false,
+        };
+        if f32::from(wb.size.width) < 400.0 || f32::from(wb.size.height) < 300.0 {
+            return false;
+        }
+        this.settings.window_set = true;
+        this.settings.window_max = maximized;
+        this.settings.window_x = f32::from(wb.origin.x);
+        this.settings.window_y = f32::from(wb.origin.y);
+        this.settings.window_w = f32::from(wb.size.width);
+        this.settings.window_h = f32::from(wb.size.height);
+        true
     }
 
     /// Canonical key of the selected wallpaper, when one is selected.
