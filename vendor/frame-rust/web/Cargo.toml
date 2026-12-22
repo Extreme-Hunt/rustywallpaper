@@ -1,0 +1,15 @@
+[package]
+name = "frame-web"
+version = "2.3.3"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "WebView2 wallpaper host and Wallpaper Engine Web API compatibility layer, taken from frame-rust 2.3.3"
+
+[dependencies]
+frame-scene = { path = "../scene" }
+raw-window-handle = "0.6.2"
+serde_json = "1"
+tracing = "0.1"
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+wry = { version = "0.58.2", default-features = false, features = ["os-webview", "devtools"] }

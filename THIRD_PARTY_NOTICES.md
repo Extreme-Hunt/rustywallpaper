@@ -25,6 +25,11 @@ Ported files (verbatim or adapted, each carrying an attribution header):
 - `src/updater.rs` — check pattern adapted from `crates/ui/src/updater.rs`
   (GitHub Releases SemVer comparison; download/install intentionally not
   ported — see the module header).
+- `vendor/frame-rust/web/` and `vendor/frame-rust/scene/` — the `frame-web`
+  WebView2 wallpaper host (host.rs, media_host.rs, protocol.rs, shim.rs,
+  error.rs; Wallpaper Engine Web API compatibility shim) and the project.json
+  model it needs from `frame-scene` (project.rs, flex.rs, jsonc.rs), taken
+  from frame-rust 2.3.3 at commit c373be0. See `vendor/frame-rust/ORIGIN.md`.
 - `docs/formats/` — clean-room format specifications copied from
   `docs/formats/` as reference documentation.
 

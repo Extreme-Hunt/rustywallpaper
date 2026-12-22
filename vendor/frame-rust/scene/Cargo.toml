@@ -1,0 +1,11 @@
+[package]
+name = "frame-scene"
+version = "2.3.3"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "project.json data model for Wallpaper Engine web wallpapers (subset of frame-rust's frame-scene, vendored)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
