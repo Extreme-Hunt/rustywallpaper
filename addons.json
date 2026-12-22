@@ -3,19 +3,19 @@
     {
       "id": "rustywallpaper",
       "name": "RustyWallpaper",
-      "version": "3.0.1",
+      "version": "0.5.0",
       "license": "MIT",
       "by": "pham-noah",
       "source": "https://github.com/pham-noah/rustywallpaper",
       "files": {
         "x64": {
-          "url": "https://github.com/pham-noah/rustywallpaper/releases/download/v3.0.1/rustywallpaper-3.0.1-x64.zip",
-          "sha256": "ee1c92c2b5279871bd14ca1a1a26ab61f064e8ba90b1a5aabfcdb7e22b3973f6",
-          "size": 17396431
+          "url": "https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.0/rustywallpaper-0.5.0-x64.zip",
+          "sha256": "pending",
+          "size": 0
         }
       },
       "entry": "rustywallpaper.exe",
-      "description": "Live wallpaper engine for desktop icons with a GPUI studio: video, image, GIF and web walls, playlists, per-monitor rotation, pause rules, widgets, tray."
+      "description": "Live wallpaper engine for desktop icons with a GPUI studio: video, image, GIF, web and scene walls, playlists, per-monitor rotation, pause rules, widgets, tray."
     }
   ]
 }

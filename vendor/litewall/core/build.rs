@@ -15,11 +15,19 @@ fn git(args: &[&str], root: &PathBuf) -> String {
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    // The workspace root is the nearest ancestor whose Cargo.toml declares
+    // [workspace]; in this vendored tree the crate sits three levels deep.
     let root = manifest
         .ancestors()
-        .nth(2)
-        .map(|p| p.to_path_buf())
-        .unwrap_or(manifest);
+        .find(|dir| {
+            fs::read_to_string(dir.join("Cargo.toml"))
+                .map(|text| text.contains("[workspace]"))
+                .unwrap_or(false)
+        })
+        .map(|dir| dir.to_path_buf())
+        .or_else(|| manifest.ancestors().nth(2).map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| manifest.clone());
+    let identity = root.join("release/identity.json");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=LITEWALL_VERSION");
     println!("cargo:rerun-if-env-changed=LITEWALL_COMMIT");
@@ -28,7 +36,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LITEWALL_REPOSITORY");
     println!("cargo:rerun-if-env-changed=LITEWALL_SUPPORT");
     println!("cargo:rerun-if-env-changed=LITEWALL_UPDATE_URL");
-    println!("cargo:rerun-if-changed=../../release/identity.json");
+    println!("cargo:rerun-if-changed={}", identity.display());
 
     let version = std::env::var("LITEWALL_VERSION")
         .or_else(|_| std::env::var("CARGO_PKG_VERSION"))
