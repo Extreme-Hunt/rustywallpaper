@@ -1,0 +1,11 @@
+[package]
+name = "frame-pkg"
+version = "2.3.3"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Wallpaper Engine .pkg reader and texture formats, taken from frame-rust 2.3.3"
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tga", "tiff", "hdr"] }
+lz4_flex = "0.14.2"

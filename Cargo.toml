@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "vendor/litewall/core", "vendor/litewall/win", "vendor/litewall/media", "vendor/litewall/runtime", "vendor/frame-rust/scene", "vendor/frame-rust/web"]
+members = [".", "vendor/litewall/core", "vendor/litewall/win", "vendor/litewall/media", "vendor/litewall/runtime", "vendor/frame-rust/scene", "vendor/frame-rust/web", "vendor/frame-rust/audio", "vendor/frame-rust/pkg", "vendor/frame-rust/script", "vendor/frame-rust/render"]
 
 [workspace.package]
 version = "3.0.1"
@@ -13,6 +13,7 @@ litewall-win = { path = "vendor/litewall/win" }
 litewall-media = { path = "vendor/litewall/media" }
 frame-scene = { path = "vendor/frame-rust/scene" }
 frame-web = { path = "vendor/frame-rust/web" }
+frame-render = { path = "vendor/frame-rust/render" }
 windows = { version = "0.62.2", default-features = false }
 
 [workspace.lints.clippy]

@@ -4,8 +4,11 @@ version = "2.3.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "project.json data model for Wallpaper Engine web wallpapers (subset of frame-rust's frame-scene, vendored)"
+description = "Wallpaper Engine project, scene, material and particle data models, taken from frame-rust 2.3.3"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.101.0", features = ["Win32_System_Registry", "Win32_Foundation"] }
