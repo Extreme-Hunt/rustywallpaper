@@ -10,12 +10,12 @@
       "files": {
         "x64": {
           "url": "https://github.com/pham-noah/rustywallpaper/releases/download/v3.0.1/rustywallpaper-3.0.1-x64.zip",
-          "sha256": "e298791ec42e761d7837325d63acac64e5bd177a90687f3398ba9bbb0d690703",
-          "size": 15054361
+          "sha256": "780b5784d31c73cafd11b38008b260d552d84976144d83ad7b1a44c83c604d2c",
+          "size": 15469333
         }
       },
       "entry": "rustywallpaper.exe",
-      "description": "Live video wallpaper engine for desktop icons with a GPUI studio: playlists, per-monitor rotation (slideshow), pause rules, widgets, radial wheel and tray."
+      "description": "Live wallpaper engine for desktop icons with a GPUI studio: video, image and GIF walls, playlists, per-monitor rotation, pause rules, widgets, tray."
     }
   ]
 }

@@ -3487,7 +3487,11 @@ impl Studio {
             .unwrap_or(0);
         self.props_slider_sync = true;
         Ok(if missing > 0 {
-            format!("Setup imported. {missing} library file(s) from the backup are not on this PC.")
+            format!(
+                "Setup imported. {missing} {} in the backup {} not on this PC.",
+                if missing == 1 { "library file" } else { "library files" },
+                if missing == 1 { "is" } else { "are" }
+            )
         } else {
             "Setup imported".to_string()
         })

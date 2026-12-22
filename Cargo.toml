@@ -19,7 +19,7 @@ needless_range_loop = "allow"
 
 [package]
 name = "rustywallpaper"
-version = "0.1.0"
+version = "3.0.1"
 edition = "2024"
 license = "MIT"
 publish = false
