@@ -25,7 +25,7 @@ pub(crate) const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp", "t
 /// Web wallpapers: a single .html file runs in the engine's WebView2 host.
 pub(crate) const WEB_EXTS: &[&str] = &["html", "htm"];
 
-/// What the engine calls this file: "video", "image" or "gif".
+/// What the engine calls this file: "video", "image", "gif", "web" or "scene".
 pub fn media_kind(path: &Path) -> &'static str {
     crate::media_jobs::media_kind_for_path(path)
 }
@@ -1752,7 +1752,7 @@ fn animated_thumb_claimed(video: &Path) -> Option<PathBuf> {
     thumb.exists().then_some(thumb)
 }
 
-/// Per-web-wallpaper user-property edits made in the inspector:
+/// User-property edits made in the inspector for web and scene wallpapers:
 /// `web-props.json` maps the canonical project folder path to
 /// `{ propertyName: value }`. Keyed by canonical path so a moved folder
 /// simply loses its overrides.
@@ -1771,7 +1771,7 @@ pub fn save_web_props(
     }
 }
 
-/// The editable property definitions of a Wallpaper Engine web project:
+/// The editable property definitions of a Wallpaper Engine web or scene project:
 /// `properties` in project.json, sorted by their `order` field (or name),
 /// returned as (name, definition object).
 pub fn web_property_defs(project_dir: &Path) -> Vec<(String, serde_json::Value)> {
@@ -1799,8 +1799,8 @@ pub fn web_property_defs(project_dir: &Path) -> Vec<(String, serde_json::Value)>
 }
 
 /// A WE project file's user properties as string keys for the engine
-/// (`web-properties` verb): the map is the value-only shape the shim puts
-/// straight into `applyUserProperties`.
+/// (`web-properties` for web pages, `scene-properties` for scenes): the map
+/// is the value-only shape the shim puts straight into `applyUserProperties`.
 pub fn web_property_defaults(project_dir: &Path) -> serde_json::Map<String, serde_json::Value> {
     web_property_defs(project_dir)
         .into_iter()
@@ -1897,7 +1897,7 @@ fn poster_stem(video: &Path) -> String {
 }
 
 /// A 480x270 card with a teal wireframe globe: the stand-in thumbnail for
-/// a web wallpaper, which has no video frame to grab.
+/// a web or scene wallpaper, which has no video frame to grab.
 fn write_web_poster(path: &Path) -> Result<(), String> {
     let w = 480u32;
     let h = 270u32;

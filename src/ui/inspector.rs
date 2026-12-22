@@ -251,7 +251,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
                     .into_any_element(),
             ));
         }
-        // ---- Web user properties ----
+        // ---- Web and scene user properties ----
         if let Some(dir) = self
             .selected
             .and_then(|i| self.videos.get(i))

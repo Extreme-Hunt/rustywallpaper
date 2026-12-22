@@ -108,7 +108,6 @@ fn label_of(id: CmdId) -> &'static str {
         .unwrap_or("")
 }
 
-/// Runs one palette command on the studio.
 pub fn run_palette_row(studio: &mut Studio, id: CmdId, cx: &mut Context<Studio>) {
     match id {
         CmdId::Page(page) => studio.goto_page(page, cx),

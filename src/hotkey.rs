@@ -16,7 +16,6 @@ use std::sync::{Mutex, OnceLock};
 pub const ALWAYS: [&str; 2] = ["Win+T", "Ctrl+Alt+W"];
 /// The shortcut shown in the UI when no user binding is set.
 pub const LABEL: &str = "Win+T";
-/// The field's initial value.
 pub const DEFAULT_LABEL: &str = "Win+T";
 
 static HITS: OnceLock<Mutex<Receiver<()>>> = OnceLock::new();

@@ -30,7 +30,6 @@ fn note(msg: &str) {
 /// The HWND the engine is attached to, so the app can detach it when its window closes.
 static ATTACHED: AtomicIsize = AtomicIsize::new(0);
 
-/// What one look at the engine found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Poll {
     /// Not attached, or attached under another generation: stop looking.

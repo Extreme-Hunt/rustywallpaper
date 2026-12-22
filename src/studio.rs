@@ -473,8 +473,8 @@ pub(crate) struct Studio {
     /// Widget editor "Name" field: writes the studio-only label map.
     pub(crate) widget_label_state: Entity<InputState>,
     pub(crate) widget_accent_state: Entity<InputState>,
-    /// Web wallpaper user-property overrides (web-props.json), keyed by
-    /// canonical project folder path.
+    /// Web and scene wallpaper user-property overrides (web-props.json),
+    /// keyed by canonical project folder path.
     pub(crate) web_props: std::collections::BTreeMap<
         String,
         serde_json::Map<String, serde_json::Value>,
@@ -2004,9 +2004,9 @@ impl Studio {
         }
     }
 
-    /// Saves the inline Web property edit for the selected web wallpaper
-    /// into `web-props.json` and pushes the full property map to the
-    /// running web session.
+    /// Saves the inline property edit for the selected web or scene
+    /// wallpaper into `web-props.json` and pushes the full property map to
+    /// the running session.
     pub(crate) fn commit_web_prop(&mut self, typed: &str, cx: &mut Context<Self>) {
         let Some(name) = self.web_prop_editing.clone() else {
             return;
@@ -2062,8 +2062,8 @@ impl Studio {
         cx.notify();
     }
 
-    /// Sends the selected web wallpaper's property map (project defaults
-    /// overlaid with the user's edits) to the engine's web session.
+    /// Sends the selected web or scene wallpaper's property map (project
+    /// defaults overlaid with the user's edits) to the engine's session.
     pub(crate) fn send_web_props(&mut self, dir: &Path, cx: &mut Context<Self>) {
         let key = std::fs::canonicalize(dir)
             .map(|p| p.to_string_lossy().into_owned())
@@ -3429,8 +3429,9 @@ impl Studio {
         self.note = None;
         self.busy = Some("apply");
         cx.notify();
-        // Re-apply edited user properties after the web view starts (the
-        // engine also keeps the last sent map, this covers a fresh start).
+        // Re-apply edited user properties after the web view or scene host
+        // starts (the engine also keeps the last sent map, this covers a
+        // fresh start).
         let web_dir = if matches!(crate::state::media_kind(&video), "web" | "scene")
             && video.is_dir()
         {
