@@ -3572,11 +3572,23 @@ impl Studio {
     /// the star leaves with it, and the library rescans. The caller
     /// (context menu) confirms first — this is the destructive verb.
     pub(crate) fn remove_from_library(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let _ = std::fs::remove_file(path);
-        if crate::state::media_kind(path) == "video" {
-            let _ = std::fs::remove_file(poster_path(path));
-            // The light copy belongs to this wallpaper; it goes with it.
-            let _ = std::fs::remove_file(crate::state::light_path_for(path));
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+        match crate::state::media_kind(path) {
+            "video" => {
+                let _ = std::fs::remove_file(poster_path(path));
+                // The light copy belongs to this wallpaper; it goes with it.
+                let _ = std::fs::remove_file(crate::state::light_path_for(path));
+            }
+            "web" => {
+                // The generated globe poster; a project's own preview left
+                // with its folder.
+                let _ = std::fs::remove_file(crate::state::poster_path(path));
+            }
+            _ => {}
         }
         if let Some(pos) = self.favorites.iter().position(|p| p == path) {
             self.favorites.remove(pos);
@@ -3839,10 +3851,13 @@ impl Studio {
         let mut files: Vec<PathBuf> = Vec::new();
         for p in paths {
             if p.is_dir() {
-                if let Ok(rd) = std::fs::read_dir(p) {
+                if state::is_web_project_dir(p) {
+                    // A Wallpaper Engine web project is imported whole.
+                    files.push(p.clone());
+                } else if let Ok(rd) = std::fs::read_dir(p) {
                     for e in rd.flatten() {
                         let path = e.path();
-                        if state::is_library_media(&path) {
+                        if state::is_library_entry(&path) {
                             files.push(path);
                         }
                     }
@@ -3867,7 +3882,11 @@ impl Studio {
                         let same = std::fs::canonicalize(f).ok() == std::fs::canonicalize(&target).ok()
                             && target.exists();
                         if !same {
-                            if std::fs::copy(f, &target).is_ok() {
+                            if f.is_dir() {
+                                if state::copy_dir_all(f, &target).is_ok() {
+                                    n += 1;
+                                }
+                            } else if std::fs::copy(f, &target).is_ok() {
                                 n += 1;
                             }
                         }

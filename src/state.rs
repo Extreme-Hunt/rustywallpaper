@@ -43,6 +43,46 @@ pub fn is_library_media(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A Wallpaper Engine web project stored as a folder: `project.json` with
+/// `"type": "web"`. The engine's `config::is_web_path` runs the folder in
+/// the WebView2 host.
+pub fn is_web_project_dir(path: &Path) -> bool {
+    if !path.is_dir() {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(path.join("project.json")) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| {
+            v.get("type")
+                .and_then(|t| t.as_str())
+                .map(|t| t.trim().eq_ignore_ascii_case("web"))
+        })
+        .unwrap_or(false)
+}
+
+/// What the library lists: a media file, or a web project folder.
+pub fn is_library_entry(path: &Path) -> bool {
+    (path.is_file() && is_library_media(path)) || is_web_project_dir(path)
+}
+
+/// Copies a folder tree (an imported web project) into the library.
+pub fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn dir() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("RustyWallpaper")
 }
@@ -97,7 +137,7 @@ fn scan_library_inner(sync: bool) -> Vec<PathBuf> {
             entries
                 .filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| {
-                    p.is_file() && is_library_media(p)
+                    p.is_file() && is_library_media(p) || is_web_project_dir(p)
                 })
                 .collect()
         })
@@ -819,6 +859,9 @@ pub fn save_favorite_paths(paths: &[PathBuf]) {
 /// "Video" for the engine's formats, "Image" for stills (poster files
 /// also count as library entries once animated thumbs land).
 pub fn library_kind(path: &Path) -> &'static str {
+    if path.is_dir() {
+        return "Web";
+    }
     match path
         .extension()
         .and_then(|e| e.to_str())
@@ -1655,8 +1698,17 @@ fn animated_thumb_claimed(video: &Path) -> Option<PathBuf> {
 
 pub fn poster_for(video: &Path) -> Result<String, String> {
     if media_kind(video) == "web" {
-        if !video.is_file() {
+        if !video.exists() {
             return Err(format!("{} is not in the library any more", video.display()));
+        }
+        // A web project folder usually ships its own preview image.
+        if video.is_dir() {
+            for name in ["preview.jpg", "preview.png", "preview.jpeg", "preview.webp"] {
+                let preview = video.join(name);
+                if preview.is_file() {
+                    return Ok(preview.to_string_lossy().into_owned());
+                }
+            }
         }
         let dir = dir().join("posters");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
