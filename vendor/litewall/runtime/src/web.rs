@@ -27,8 +27,14 @@ impl HasWindowHandle for HostWindow {
 
 pub(crate) struct WebSession {
     views: Vec<frame_web::WebWallpaperView>,
+    /// Monitor rectangle (virtual-screen pixels) of each view, same order as
+    /// `views`, for cursor forwarding.
+    rects: Vec<(i32, i32, i32, i32)>,
     paused: bool,
     muted: bool,
+    /// Set by `pump` when a view reports DomReady; the cursor is re-sent once
+    /// so a page that loads under a still cursor still gets its first hover.
+    dom_ready: bool,
 }
 
 impl WebSession {
@@ -44,6 +50,7 @@ impl WebSession {
             60
         };
         let mut views = Vec::new();
+        let mut rects = Vec::new();
         for target in targets.iter().filter(|t| t.dynamic) {
             let path = target.assignment.path.as_str();
             if media_kind_for_path(path) != "web" {
@@ -80,14 +87,17 @@ impl WebSession {
                 let _ = view.apply_user_properties(user_props);
             }
             views.push(view);
+            rects.push((bounds.left, bounds.top, bounds.right, bounds.bottom));
         }
         if views.is_empty() {
             return Err(Error::new("web wallpaper: no output host"));
         }
         Ok(Self {
             views,
+            rects,
             paused: false,
             muted,
+            dom_ready: false,
         })
     }
 
@@ -125,8 +135,18 @@ impl WebSession {
     /// DomReady) are observed. Must be called from the engine loop.
     pub(crate) fn pump(&mut self) {
         for view in &mut self.views {
-            let _ = view.pump_ipc();
+            let messages = view.pump_ipc();
+            if messages
+                .iter()
+                .any(|m| matches!(m, frame_web::WebIpcMessage::DomReady))
+            {
+                self.dom_ready = true;
+            }
         }
+    }
+
+    pub(crate) fn take_dom_ready(&mut self) -> bool {
+        std::mem::take(&mut self.dom_ready)
     }
 
     /// True once any view's page registered an audio listener.
@@ -140,4 +160,101 @@ impl WebSession {
             let _ = view.push_audio_spectrum(samples);
         }
     }
+
+    pub(crate) fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// True once any page registered a media listener (`wallpaperRegisterMedia*`).
+    pub(crate) fn wants_media(&self) -> bool {
+        self.views.iter().any(|view| view.wants_media())
+    }
+
+    /// Drains each view's "resync media now" flag (DomReady, late listener, resume).
+    pub(crate) fn take_media_resync(&mut self) -> bool {
+        let mut any = false;
+        for view in &mut self.views {
+            if view.take_media_resync_needed() {
+                any = true;
+            }
+        }
+        any
+    }
+
+    pub(crate) fn push_media_status(&self, enabled: bool) {
+        for view in &self.views {
+            let _ = view.push_media_status(enabled);
+        }
+    }
+
+    pub(crate) fn push_media_properties(&self, ev: &frame_web::MediaPropertiesEvent) {
+        for view in &self.views {
+            let _ = view.push_media_properties(ev);
+        }
+    }
+
+    pub(crate) fn push_media_playback(&self, state: frame_web::MediaPlaybackState) {
+        for view in &self.views {
+            let _ = view.push_media_playback(state);
+        }
+    }
+
+    pub(crate) fn push_media_timeline(&self, ev: frame_web::MediaTimelineEvent) {
+        for view in &self.views {
+            let _ = view.push_media_timeline(ev);
+        }
+    }
+
+    /// Binds `directory` user properties to local folders and lists their
+    /// files to the page (`directoryFiles` / `directoryFilesRemoved` events).
+    pub(crate) fn bind_directories(&mut self, dirs: &std::collections::BTreeMap<String, String>) {
+        for view in &mut self.views {
+            for (name, dir) in dirs {
+                view.bind_directory_property(name.clone(), Path::new(dir).to_path_buf());
+            }
+        }
+        for (name, dir) in dirs {
+            let files = list_directory_files(Path::new(dir));
+            for view in &self.views {
+                let _ = view.notify_directory_files(name, &files, false);
+            }
+        }
+    }
+
+    /// Forwards the desktop cursor to the web view on its monitor. Returns
+    /// true when the point falls inside one of the views.
+    pub(crate) fn forward_mouse_move(&self, x: i32, y: i32, buttons: u8) -> bool {
+        for (view, r) in self.views.iter().zip(&self.rects) {
+            if x >= r.0 && x < r.2 && y >= r.1 && y < r.3 {
+                let _ = view.forward_mouse_move_with_buttons(x - r.0, y - r.1, buttons);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn forward_mouse_button(&self, x: i32, y: i32, is_down: bool) -> bool {
+        for (view, r) in self.views.iter().zip(&self.rects) {
+            if x >= r.0 && x < r.2 && y >= r.1 && y < r.3 {
+                let _ = view.forward_mouse_button(x - r.0, y - r.1, is_down);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Full paths of a folder's files (sorted, capped for IPC cost).
+fn list_directory_files(dir: &Path) -> Vec<String> {
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.path().is_file())
+                .map(|e| e.path().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    files.truncate(512);
+    files
 }

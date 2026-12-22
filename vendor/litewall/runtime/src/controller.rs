@@ -262,8 +262,18 @@ pub(crate) struct Controller {
     pub(crate) web_props: BTreeMap<String, serde_json::Value>,
     /// WASAPI loopback spectrum worker for web walls registering an audio
     /// listener (started on demand, stopped when no view wants audio).
-    pub(crate) web_audio: litewall_win::widget_providers::AudioSpectrumWorker,
+    pub(crate) web_audio: litewall_win::widget_providers::StereoSpectrumWorker,
     pub(crate) web_audio_pushed: Option<Instant>,
+    /// Folder bindings for `directory` web properties (name -> folder path),
+    /// re-applied when a web session starts.
+    pub(crate) web_dirs: BTreeMap<String, String>,
+    /// GSMTC media-session worker feeding web media listeners, and the last
+    /// snapshot pushed to the page.
+    pub(crate) web_media: litewall_win::widget_providers::MediaSessionWorker,
+    pub(crate) web_media_last: Option<litewall_win::widget_providers::MediaSessionInfo>,
+    /// Last cursor sample forwarded to a web view (x, y, primary button).
+    pub(crate) web_mouse_last: Option<(i32, i32, bool)>,
+    pub(crate) web_mouse_at: Option<Instant>,
     pub(crate) preloader: WallpaperPreloader,
     pub(crate) last_video: Json,
     pub(crate) completed_counters: Json,
@@ -430,8 +440,13 @@ impl Controller {
             media: None,
             web: None,
             web_props: BTreeMap::new(),
-            web_audio: litewall_win::widget_providers::AudioSpectrumWorker::new(),
+            web_audio: litewall_win::widget_providers::StereoSpectrumWorker::new(),
             web_audio_pushed: None,
+            web_dirs: BTreeMap::new(),
+            web_media: litewall_win::widget_providers::MediaSessionWorker::new(),
+            web_media_last: None,
+            web_mouse_last: None,
+            web_mouse_at: None,
             preloader: WallpaperPreloader::new(),
             last_video: Json::object(),
             completed_counters: Json::object(),
@@ -1578,16 +1593,110 @@ impl Controller {
         if !self.web_audio.is_active() {
             return;
         }
-        let bands = self.web_audio.bands();
-        let mut samples = [0.0_f32; 128];
-        for j in 0..64 {
-            let v = bands[j / 2];
-            samples[j] = v;
-            samples[64 + j] = v;
-        }
+        let samples = self.web_audio.samples();
         if let Some(web) = &self.web {
             web.push_audio_spectrum(&samples);
         }
+    }
+
+    /// Feeds WebView2 media-reactive web walls from the GSMTC now-playing
+    /// session: keeps the worker alive only while a page registered a media
+    /// listener, pushes properties/playback/timeline when they change, and
+    /// resyncs on DomReady, late listener registration and resume.
+    pub(crate) fn service_web_media(&mut self) {
+        let (wants, resync) = match self.web.as_mut() {
+            Some(web) => {
+                let wants = web.wants_media();
+                let resync = if wants { web.take_media_resync() } else { false };
+                (wants, resync)
+            }
+            None => {
+                self.web_media.set_enabled(false);
+                self.web_media_last = None;
+                return;
+            }
+        };
+        self.web_media.set_enabled(wants);
+        if !wants {
+            self.web_media_last = None;
+            return;
+        }
+        let info = self.web_media.info();
+        if !resync && self.web_media_last.as_ref() == Some(&info) {
+            return;
+        }
+        let prev = self.web_media_last.replace(info.clone());
+        let Some(web) = &self.web else {
+            return;
+        };
+        web.push_media_status(true);
+        let props_changed = resync
+            || prev
+                .as_ref()
+                .map(|p| {
+                    p.title != info.title || p.artist != info.artist || p.active != info.active
+                })
+                .unwrap_or(true);
+        if props_changed {
+            web.push_media_properties(&frame_web::MediaPropertiesEvent {
+                title: info.title.clone(),
+                artist: info.artist.clone(),
+                ..Default::default()
+            });
+        }
+        let state = if !info.active {
+            frame_web::MediaPlaybackState::Stopped
+        } else if info.playing {
+            frame_web::MediaPlaybackState::Playing
+        } else {
+            frame_web::MediaPlaybackState::Paused
+        };
+        web.push_media_playback(state);
+        web.push_media_timeline(frame_web::MediaTimelineEvent {
+            position: f64::from(info.position_sec),
+            duration: f64::from(info.duration_sec),
+        });
+    }
+
+    /// Forwards the desktop cursor (and primary button) to the web view on
+    /// the monitor under it, so interactive web wallpapers see hover and
+    /// clicks. Polled at ~60 Hz, only when a web session is alive.
+    pub(crate) fn service_web_mouse(&mut self) {
+        if self.web.is_none() {
+            self.web_mouse_last = None;
+            return;
+        }
+        if let Some(web) = self.web.as_mut() {
+            if web.take_dom_ready() {
+                self.web_mouse_last = None;
+            }
+        }
+        let due = self
+            .web_mouse_at
+            .map(|t| t.elapsed() >= Duration::from_millis(16))
+            .unwrap_or(true);
+        if !due {
+            return;
+        }
+        self.web_mouse_at = Some(Instant::now());
+        let Some((x, y, down)) = litewall_win::widget_providers::cursor_and_primary_button() else {
+            return;
+        };
+        if self.web_mouse_last == Some((x, y, down)) {
+            return;
+        }
+        let prev_down = self.web_mouse_last.map(|m| m.2).unwrap_or(false);
+        self.web_mouse_last = Some((x, y, down));
+        let Some(web) = &self.web else {
+            return;
+        };
+        if web.is_paused() {
+            return;
+        }
+        if down != prev_down {
+            web.forward_mouse_button(x, y, down);
+        }
+        web.forward_mouse_move(x, y, u8::from(down));
     }
 
     pub(crate) fn publish_policy(&mut self, acknowledge: bool) {
@@ -2693,6 +2802,9 @@ impl Controller {
         drop(self.web.take());
         self.web_audio.set_enabled(false);
         self.web_audio_pushed = None;
+        self.web_media.set_enabled(false);
+        self.web_media_last = None;
+        self.web_mouse_last = None;
         self.targets.clear();
         self.shell_process = None;
         self.rotations.clear();
@@ -2986,7 +3098,8 @@ impl Controller {
                 return Ok(());
             }
             match crate::web::WebSession::start(&self.config, &self.targets, &self.web_props) {
-                Ok(web) => {
+                Ok(mut web) => {
+                    web.bind_directories(&self.web_dirs);
                     self.web = Some(web);
                     for target in &mut self.targets {
                         if target.dynamic {
@@ -3797,6 +3910,21 @@ impl Controller {
                 self.web_props = props.clone();
                 if let Some(web) = &self.web {
                     web.apply_user_properties(&props);
+                }
+                Ok(self.snapshot(false))
+            }
+            "web-directories" => {
+                let object = command
+                    .payload
+                    .as_object()
+                    .ok_or_else(|| Error::new("web-directories payload must be an object"))?;
+                let dirs: BTreeMap<String, String> = object
+                    .iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect();
+                self.web_dirs = dirs.clone();
+                if let Some(web) = &mut self.web {
+                    web.bind_directories(&dirs);
                 }
                 Ok(self.snapshot(false))
             }

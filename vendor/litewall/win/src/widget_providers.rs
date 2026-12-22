@@ -2239,6 +2239,254 @@ impl Drop for AudioSpectrumWorker {
     }
 }
 
+/// Stereo 64-band loopback spectrum worker for web wallpapers: a 2048-point
+/// FFT per channel (frame-rust's SpectrumAnalyzer) yields Wallpaper Engine's
+/// 128-element `[L0..L63, R0..R63]` layout, with real left/right separation.
+pub struct StereoSpectrumWorker {
+    enabled: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+    snapshot: Arc<Mutex<[f32; 128]>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Default for StereoSpectrumWorker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StereoSpectrumWorker {
+    pub fn new() -> Self {
+        Self {
+            enabled: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+            active: Arc::new(AtomicBool::new(false)),
+            snapshot: Arc::new(Mutex::new([0.0; 128])),
+            thread: None,
+        }
+    }
+
+    pub fn set_enabled(&mut self, enable: bool) {
+        self.enabled.store(enable, Ordering::Release);
+        if enable && self.thread.is_none() {
+            self.stop.store(false, Ordering::Release);
+            let en = self.enabled.clone();
+            let st = self.stop.clone();
+            let act = self.active.clone();
+            let snap = self.snapshot.clone();
+            self.thread = Some(
+                std::thread::Builder::new()
+                    .name("litewall-wasapi-stereo".into())
+                    .spawn(move || stereo_wasapi_loop(en, st, act, snap))
+                    .expect("spawn stereo spectrum"),
+            );
+        } else if !enable && self.thread.is_some() {
+            self.stop.store(true, Ordering::Release);
+            if let Some(h) = self.thread.take() {
+                let _ = h.join();
+            }
+            self.active.store(false, Ordering::Release);
+            *self.snapshot.lock().unwrap() = [0.0; 128];
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    pub fn samples(&self) -> [f32; 128] {
+        *self.snapshot.lock().unwrap()
+    }
+}
+
+impl Drop for StereoSpectrumWorker {
+    fn drop(&mut self) {
+        self.set_enabled(false);
+    }
+}
+
+fn stereo_wasapi_loop(
+    enabled: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+    snapshot: Arc<Mutex<[f32; 128]>>,
+) {
+    let _com = MtaComGuard::enter();
+    let mut last_fft = Instant::now();
+
+    while !stop.load(Ordering::Acquire) {
+        if !enabled.load(Ordering::Acquire) {
+            active.store(false, Ordering::Release);
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        let res = run_stereo_capture_session(&enabled, &stop, &active, &snapshot, &mut last_fft);
+        active.store(false, Ordering::Release);
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        // Between sessions the view should fade rather than freeze on the
+        // last frame; clear the snapshot while no audio device is captured.
+        *snapshot.lock().unwrap() = [0.0; 128];
+        if res.is_err() {
+            std::thread::sleep(Duration::from_millis(600));
+        } else {
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+}
+
+fn run_stereo_capture_session(
+    enabled: &AtomicBool,
+    stop: &AtomicBool,
+    active: &AtomicBool,
+    snapshot: &Mutex<[f32; 128]>,
+    last_fft: &mut Instant,
+) -> Result<()> {
+    let enum_obj: IMMDeviceEnumerator =
+        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+            .map_err(|_| Error::new("MMDeviceEnumerator"))?;
+    let device = unsafe { enum_obj.GetDefaultAudioEndpoint(eRender, eConsole) }
+        .map_err(|_| Error::new("GetDefaultAudioEndpoint"))?;
+    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
+        .map_err(|_| Error::new("Activate IAudioClient"))?;
+
+    let fmt_ptr = unsafe { client.GetMixFormat() }.map_err(|_| Error::new("GetMixFormat"))?;
+    struct MixFmtGuard(*mut WAVEFORMATEX);
+    impl Drop for MixFmtGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CoTaskMemFree(Some(self.0.cast())) };
+            }
+        }
+    }
+    let _fmt_guard = MixFmtGuard(fmt_ptr);
+    let wf = unsafe { *fmt_ptr };
+    let channels = wf.nChannels.max(1) as usize;
+    let bits = wf.wBitsPerSample;
+    let sample_rate = wf.nSamplesPerSec;
+    let is_float = if wf.wFormatTag == 3 {
+        true
+    } else if wf.wFormatTag == 0xFFFE && wf.cbSize >= 22 {
+        let ext = unsafe { *(fmt_ptr as *const WAVEFORMATEXTENSIBLE) };
+        ext.SubFormat.data1 == 3
+    } else {
+        false
+    };
+
+    unsafe {
+        client
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK,
+                400_000,
+                0,
+                fmt_ptr,
+                None,
+            )
+            .map_err(|_| Error::new("IAudioClient::Initialize"))?;
+    }
+    let capture: IAudioCaptureClient =
+        unsafe { client.GetService() }.map_err(|_| Error::new("GetService IAudioCaptureClient"))?;
+    unsafe { client.Start() }.map_err(|_| Error::new("IAudioClient::Start"))?;
+
+    let mut analyzer = crate::fft64::SpectrumAnalyzer::new(sample_rate);
+    let mut last_sound = Instant::now() - Duration::from_secs(2);
+    let mut stereo: Vec<f32> = Vec::with_capacity(4096);
+
+    while !stop.load(Ordering::Acquire) && enabled.load(Ordering::Acquire) {
+        let mut pkt_frames = unsafe { capture.GetNextPacketSize() }.unwrap_or(0);
+        let mut had_signal = false;
+        while pkt_frames > 0 {
+            let mut data: *mut u8 = std::ptr::null_mut();
+            let mut num_frames = 0u32;
+            let mut flags = 0u32;
+            let hr = unsafe {
+                capture.GetBuffer(&mut data, &mut num_frames, &mut flags, None, None)
+            };
+            if hr.is_err() {
+                break;
+            }
+            let silent = (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data.is_null();
+            if silent {
+                analyzer.push_silence(num_frames as usize);
+            } else if num_frames > 0 {
+                let n = num_frames as usize;
+                stereo.clear();
+                let mut peak = 0.0f32;
+                if is_float && bits == 32 {
+                    let samples =
+                        unsafe { std::slice::from_raw_parts(data as *const f32, n * channels) };
+                    for frame in samples.chunks_exact(channels) {
+                        let l = frame[0];
+                        let r = if channels >= 2 { frame[1] } else { frame[0] };
+                        peak = peak.max(l.abs()).max(r.abs());
+                        stereo.push(l);
+                        stereo.push(r);
+                    }
+                } else if bits == 16 {
+                    let samples =
+                        unsafe { std::slice::from_raw_parts(data as *const i16, n * channels) };
+                    for frame in samples.chunks_exact(channels) {
+                        let l = f32::from(frame[0]) / 32768.0;
+                        let r = if channels >= 2 {
+                            f32::from(frame[1]) / 32768.0
+                        } else {
+                            l
+                        };
+                        peak = peak.max(l.abs()).max(r.abs());
+                        stereo.push(l);
+                        stereo.push(r);
+                    }
+                }
+                analyzer.push_stereo(&stereo);
+                if peak >= 0.0012 {
+                    had_signal = true;
+                }
+            }
+            let _ = unsafe { capture.ReleaseBuffer(num_frames) };
+            pkt_frames = unsafe { capture.GetNextPacketSize() }.unwrap_or(0);
+        }
+
+        if had_signal {
+            last_sound = Instant::now();
+            active.store(true, Ordering::Release);
+        }
+        let is_now_active = last_sound.elapsed() < Duration::from_millis(1200);
+        if is_now_active {
+            if last_fft.elapsed() >= Duration::from_millis(28) {
+                *last_fft = Instant::now();
+                let snap = analyzer.compute_snapshot();
+                *snapshot.lock().unwrap() = snap.to_we_web_128();
+            }
+            std::thread::sleep(Duration::from_millis(18));
+        } else {
+            if active.load(Ordering::Acquire) {
+                active.store(false, Ordering::Release);
+                let snap = analyzer.decay_silence();
+                *snapshot.lock().unwrap() = snap.to_we_web_128();
+            }
+            std::thread::sleep(Duration::from_millis(65));
+        }
+    }
+    let _ = unsafe { client.Stop() };
+    Ok(())
+}
+
+/// Virtual-screen cursor position and whether the primary mouse button is
+/// held, for forwarding the pointer to interactive web wallpapers.
+pub fn cursor_and_primary_button() -> Option<(i32, i32, bool)> {
+    let mut pt = windows::Win32::Foundation::POINT::default();
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_err() {
+        return None;
+    }
+    let down = unsafe {
+        (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) as u16 & 0x8000) != 0
+    };
+    Some((pt.x, pt.y, down))
+}
+
 struct MtaComGuard(bool);
 impl MtaComGuard {
     fn enter() -> Self {
@@ -2509,6 +2757,8 @@ pub struct MediaSessionInfo {
     pub title: String,
     pub artist: String,
     pub progress: f32,
+    pub position_sec: f32,
+    pub duration_sec: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2670,6 +2920,8 @@ fn media_session_loop(shared: Arc<(Mutex<MediaShared>, Condvar)>, gen: Arc<Atomi
                     let pos = tl.Position().map(|d| d.Duration).unwrap_or(0);
                     if end > start {
                         next_info.progress = ((pos - start) as f32 / (end - start) as f32).clamp(0.0, 1.0);
+                        next_info.position_sec = (pos - start) as f32 / 10_000_000.0;
+                        next_info.duration_sec = (end - start) as f32 / 10_000_000.0;
                     }
                 }
             }

@@ -512,7 +512,7 @@ impl Command {
         if command.verb == "assign" && command.assignments.is_empty() {
             return Err(Error::new("Assignments required"));
         }
-        const VERBS: [&str; 39] = [
+        const VERBS: [&str; 40] = [
             "assign",
             "autostart",
             "playlist",
@@ -552,6 +552,7 @@ impl Command {
             "widgets-restore",
             "widgets-capture",
             "web-properties",
+            "web-directories",
         ];
         if !VERBS.contains(&command.verb.as_str()) && command.verb != "fix-fit" {
             return Err(Error::new("unknown command"));

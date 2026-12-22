@@ -707,6 +707,8 @@ impl Controller {
             self.service_update_check();
             self.service_adaptive_governor();
             self.service_web_audio();
+            self.service_web_media();
+            self.service_web_mouse();
             if self
                 .run_deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)

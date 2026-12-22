@@ -1,6 +1,7 @@
 //! Windows platform layer. Unsafe API calls stay here; callers receive RAII
 //! handles, checked results and plain data.
 
+mod fft64;
 pub mod app_embed;
 pub mod coverage;
 pub mod d2d_shared;
