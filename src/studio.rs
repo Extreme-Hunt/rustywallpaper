@@ -375,6 +375,10 @@ pub(crate) struct Studio {
     /// Apply shimmer/pending feedback: the id of the command in flight.
     pub(crate) busy: Option<&'static str>,
     /// Preferences > Updates: a check is running off the UI thread.
+    /// Displays page: a per-monitor fit changed since the last assign
+    /// send; sync_monitor_assignments must send even when the monitor ->
+    /// path map already matches the live assignments.
+    pub(crate) monitor_fits_dirty: bool,
     pub(crate) update_checking: bool,
     /// Last update check result (None = not checked this session).
     pub(crate) update_result: Option<crate::updater::UpdateCheck>,
@@ -1320,6 +1324,7 @@ impl Studio {
             _query_subs: query_subs,
             widget_send_pending: false,
             busy: None,
+            monitor_fits_dirty: false,
             update_checking: false,
             update_result: None,
             palette_open: false,
@@ -3057,6 +3062,14 @@ impl Studio {
         }
         let settings = engine_settings(&self.settings);
         let fit = self.fit.name().to_string();
+        let fit_for = |name: &str| -> String {
+            self.settings
+                .monitor_fits
+                .get(name)
+                .filter(|f| matches!(f.as_str(), "fill" | "fit" | "stretch" | "center"))
+                .cloned()
+                .unwrap_or_else(|| fit.clone())
+        };
         now.monitors
             .iter()
             .map(|(name, _, _, _, _, _)| {
@@ -3093,7 +3106,7 @@ impl Studio {
                                 "monitor": name,
                                 "path": first_s.clone(),
                                 "poster": poster_path_for(&first),
-                                "fit": fit,
+                                "fit": fit_for(name),
                                 "settings": settings,
                                 "playlist": pid,
                                 "playlist_index": 0,
@@ -3106,7 +3119,7 @@ impl Studio {
                     "monitor": name,
                     "path": raw,
                     "poster": poster,
-                    "fit": fit,
+                    "fit": fit_for(name),
                     "settings": settings,
                     "playlist": "",
                     "playlist_index": 0,
@@ -3118,7 +3131,7 @@ impl Studio {
     /// Sends the per-monitor assignment set when it differs from what the
     /// engine is live-running (status `configuration.assignments`).
     pub(crate) fn sync_monitor_assignments(&mut self, cx: &mut Context<Self>) {
-        if self.settings.monitor_assignments.is_empty() {
+        if self.settings.monitor_assignments.is_empty() && !self.monitor_fits_dirty {
             return;
         }
         let doc = self.monitor_assignments_doc();
@@ -3139,7 +3152,7 @@ impl Studio {
                 ))
             })
             .collect();
-        if want == live {
+        if want == live && !self.monitor_fits_dirty {
             return;
         }
         let mode = self.settings.monitor_mode.clone();
@@ -3157,6 +3170,7 @@ impl Studio {
                 this.busy = None;
                 this.note = result.err();
                 if this.note.is_none() {
+                    this.monitor_fits_dirty = false;
                     this.toast("Per-monitor wallpapers applied", cx);
                 }
                 this.playing = now;

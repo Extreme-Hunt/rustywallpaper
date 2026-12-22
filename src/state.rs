@@ -666,6 +666,10 @@ pub struct Settings {
     /// monitors absent here follow the shared selection.
     #[serde(default)]
     pub monitor_assignments: std::collections::BTreeMap<String, String>,
+    /// Per-monitor fit override (monitor name -> fill|fit|stretch|center).
+    /// Absent = the shared fit. Rides the per-output assignment document.
+    #[serde(default)]
+    pub monitor_fits: std::collections::BTreeMap<String, String>,
     /// Audio: master mute + volume (0..=100)
     #[serde(default = "yes")]
     pub audio_muted: bool,
@@ -830,6 +834,7 @@ impl Default for Settings {
             show_radial: true,
             show_hud: true,
             monitor_assignments: Default::default(),
+            monitor_fits: Default::default(),
             audio_muted: true,
             library_grid: true,
             library_density: 1,

@@ -309,6 +309,16 @@ impl Studio {
             let assigned = self.settings.monitor_assignments.contains_key(&name);
             let short = display_name(&shown);
             let kind = library_kind(std::path::Path::new(&shown));
+            let fit_override = self.settings.monitor_fits.get(&name).cloned();
+            let cur_fit = fit_override
+                .clone()
+                .unwrap_or_else(|| self.fit.name().to_string());
+            let fit_title = match cur_fit.as_str() {
+                "fit" => "Fit",
+                "stretch" => "Stretch",
+                "center" => "Center",
+                _ => "Fill",
+            };
             let step = |this: &mut Self, name: &str, dir: i32, cx: &mut Context<Self>| {
                 let lists = load_playlists();
                 let total = this.videos.len() + lists.len();
@@ -372,6 +382,30 @@ impl Studio {
                                 .text_color(p.text_secondary)
                                 .child(kind),
                         )
+                        .child(Self::pref_button(
+                            &p,
+                            format!("disp-fit-{idx}"),
+                            format!("Fit: {fit_title}"),
+                            fit_override.is_some(),
+                            cx,
+                            {
+                                let n = name.clone();
+                                let cur = cur_fit.clone();
+                                move |this, cx| {
+                                    let next = match cur.as_str() {
+                                        "fill" => "fit",
+                                        "fit" => "stretch",
+                                        "stretch" => "center",
+                                        _ => "fill",
+                                    };
+                                    this.settings.monitor_fits.insert(n.clone(), next.to_string());
+                                    this.monitor_fits_dirty = true;
+                                    save_settings(&this.settings);
+                                    this.sync_monitor_assignments(cx);
+                                    cx.notify();
+                                }
+                            },
+                        ))
                         .child(Self::pref_button(
                             &p,
                             format!("disp-prev-{idx}"),
