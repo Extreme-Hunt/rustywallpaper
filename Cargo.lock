@@ -4152,6 +4152,7 @@ dependencies = [
  "litewall-media",
  "litewall-win",
  "raw-window-handle",
+ "serde_json",
  "windows",
 ]
 

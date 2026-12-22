@@ -178,6 +178,27 @@ fn base_generations() -> Generations {
     Generations::new()
 }
 
+/// Converts one litewall `Json` value into the serde_json shape frame-web's
+/// `apply_user_properties` expects.
+fn json_to_serde(value: &Json) -> serde_json::Value {
+    match value {
+        Json::Null => serde_json::Value::Null,
+        Json::Bool(b) => serde_json::Value::Bool(*b),
+        Json::Number(n) => serde_json::Number::from_f64(*n)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        Json::String(s) => serde_json::Value::String(s.clone()),
+        Json::Array(items) => {
+            serde_json::Value::Array(items.iter().map(json_to_serde).collect())
+        }
+        Json::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), json_to_serde(v)))
+                .collect(),
+        ),
+    }
+}
+
 pub(crate) struct Target {
     pub(crate) mapping: OutputMapping,
     pub(crate) assignment: OutputAssignment,
@@ -236,6 +257,13 @@ pub(crate) struct Controller {
     pub(crate) media: Option<VideoSession>,
     /// WebView2 web wallpaper session (frame-web views on the output hosts).
     pub(crate) web: Option<crate::web::WebSession>,
+    /// User-property edits last sent for web wallpapers; re-applied when a
+    /// web session starts so they survive a restart or a wallpaper switch.
+    pub(crate) web_props: BTreeMap<String, serde_json::Value>,
+    /// WASAPI loopback spectrum worker for web walls registering an audio
+    /// listener (started on demand, stopped when no view wants audio).
+    pub(crate) web_audio: litewall_win::widget_providers::AudioSpectrumWorker,
+    pub(crate) web_audio_pushed: Option<Instant>,
     pub(crate) preloader: WallpaperPreloader,
     pub(crate) last_video: Json,
     pub(crate) completed_counters: Json,
@@ -401,6 +429,9 @@ impl Controller {
             targets: Vec::new(),
             media: None,
             web: None,
+            web_props: BTreeMap::new(),
+            web_audio: litewall_win::widget_providers::AudioSpectrumWorker::new(),
+            web_audio_pushed: None,
             preloader: WallpaperPreloader::new(),
             last_video: Json::object(),
             completed_counters: Json::object(),
@@ -1516,6 +1547,49 @@ impl Controller {
         self.saver_active || self.energy_saver_active || self.ac_dc == 1
     }
 
+    /// Feeds WebView2 audio-reactive web walls: drains their IPC, keeps the
+    /// loopback spectrum worker running only while a web view has an audio
+    /// listener, and pushes ~30 frames a second from the 32 loopback bands
+    /// (each band doubled into the shim's 64-band-per-channel layout).
+    pub(crate) fn service_web_audio(&mut self) {
+        let wants = match self.web.as_mut() {
+            Some(web) => {
+                web.pump();
+                web.wants_audio()
+            }
+            None => {
+                self.web_audio.set_enabled(false);
+                self.web_audio_pushed = None;
+                return;
+            }
+        };
+        self.web_audio.set_enabled(wants);
+        if !wants {
+            return;
+        }
+        let due = self
+            .web_audio_pushed
+            .map(|at| at.elapsed() >= Duration::from_millis(33))
+            .unwrap_or(true);
+        if !due {
+            return;
+        }
+        self.web_audio_pushed = Some(Instant::now());
+        if !self.web_audio.is_active() {
+            return;
+        }
+        let bands = self.web_audio.bands();
+        let mut samples = [0.0_f32; 128];
+        for j in 0..64 {
+            let v = bands[j / 2];
+            samples[j] = v;
+            samples[64 + j] = v;
+        }
+        if let Some(web) = &self.web {
+            web.push_audio_spectrum(&samples);
+        }
+    }
+
     pub(crate) fn publish_policy(&mut self, acknowledge: bool) {
         if self.shutdown {
             return;
@@ -2617,6 +2691,8 @@ impl Controller {
         // The WebView2 views are children of the output hosts; drop them
         // before the host windows go away.
         drop(self.web.take());
+        self.web_audio.set_enabled(false);
+        self.web_audio_pushed = None;
         self.targets.clear();
         self.shell_process = None;
         self.rotations.clear();
@@ -2909,7 +2985,7 @@ impl Controller {
                 self.sync_hotkeys();
                 return Ok(());
             }
-            match crate::web::WebSession::start(&self.config, &self.targets) {
+            match crate::web::WebSession::start(&self.config, &self.targets, &self.web_props) {
                 Ok(web) => {
                     self.web = Some(web);
                     for target in &mut self.targets {
@@ -3707,6 +3783,21 @@ impl Controller {
                 }
                 self.record_recent();
                 self.persist_status();
+                Ok(self.snapshot(false))
+            }
+            "web-properties" => {
+                let object = command
+                    .payload
+                    .as_object()
+                    .ok_or_else(|| Error::new("web-properties payload must be an object"))?;
+                let props: BTreeMap<String, serde_json::Value> = object
+                    .iter()
+                    .map(|(k, v)| (k.clone(), json_to_serde(v)))
+                    .collect();
+                self.web_props = props.clone();
+                if let Some(web) = &self.web {
+                    web.apply_user_properties(&props);
+                }
                 Ok(self.snapshot(false))
             }
             "set-video" | "set-gif" | "set-image" | "set-web" => {

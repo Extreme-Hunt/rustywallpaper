@@ -32,7 +32,11 @@ pub(crate) struct WebSession {
 }
 
 impl WebSession {
-    pub(crate) fn start(config: &Config, targets: &[Target]) -> Result<Self> {
+    pub(crate) fn start(
+        config: &Config,
+        targets: &[Target],
+        user_props: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<Self> {
         let muted = config.settings.audio.muted;
         let fps = if config.settings.fps_cap > 0 {
             config.settings.fps_cap
@@ -70,6 +74,11 @@ impl WebSession {
             };
             let view = frame_web::WebWallpaperView::build_for_window(&HostWindow(hwnd), settings)
                 .map_err(|e| Error::new(format!("web wallpaper: {e}")))?;
+            // Re-apply the user's edited properties on top of the project
+            // defaults (survives a restart or a wallpaper switch back).
+            if !user_props.is_empty() {
+                let _ = view.apply_user_properties(user_props);
+            }
             views.push(view);
         }
         if views.is_empty() {
@@ -99,6 +108,36 @@ impl WebSession {
         self.muted = muted;
         for view in &mut self.views {
             view.set_muted(muted);
+        }
+    }
+
+    /// Applies user-property edits to every view (`applyUserProperties`).
+    pub(crate) fn apply_user_properties(
+        &self,
+        props: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) {
+        for view in &self.views {
+            let _ = view.apply_user_properties(props);
+        }
+    }
+
+    /// Drains WebView2 IPC so listener registrations (audio / media /
+    /// DomReady) are observed. Must be called from the engine loop.
+    pub(crate) fn pump(&mut self) {
+        for view in &mut self.views {
+            let _ = view.pump_ipc();
+        }
+    }
+
+    /// True once any view's page registered an audio listener.
+    pub(crate) fn wants_audio(&self) -> bool {
+        self.views.iter().any(|view| view.wants_audio())
+    }
+
+    /// Pushes one 128-band stereo spectrum frame (64 L + 64 R, low to high).
+    pub(crate) fn push_audio_spectrum(&self, samples: &[f32; 128]) {
+        for view in &self.views {
+            let _ = view.push_audio_spectrum(samples);
         }
     }
 }

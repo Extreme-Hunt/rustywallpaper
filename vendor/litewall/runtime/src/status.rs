@@ -408,6 +408,11 @@ impl Controller {
             .set("fps_cap", f64::from(self.config.settings.fps_cap))
             .set("audio_muted", audio_muted)
             .set("audio_spectrum", audio_spectrum_json)
+            .set(
+                "web_audio_wants",
+                self.web.as_ref().is_some_and(|w| w.wants_audio()),
+            )
+            .set("web_audio_active", self.web_audio.is_active())
             .set("audio_volume", f64::from(self.config.settings.audio.volume))
             .set("hotkeys_registered", self.hotkeys.active_count() as f64)
             .set("hotkeys", self.hotkeys.json())
@@ -701,6 +706,7 @@ impl Controller {
             self.service_auto_switch(AutoSwitchTrigger::Periodic);
             self.service_update_check();
             self.service_adaptive_governor();
+            self.service_web_audio();
             if self
                 .run_deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
