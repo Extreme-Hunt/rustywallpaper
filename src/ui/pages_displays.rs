@@ -149,7 +149,7 @@ impl Studio {
                     div()
                         .text_sm()
                         .text_color(p.text_secondary)
-                        .child("No monitors reported yet — apply a wallpaper, then reopen Displays."),
+                        .child("No monitors yet. Apply a wallpaper, then reopen Displays."),
                 )
                 .into_any_element()
         } else {
@@ -397,7 +397,7 @@ impl Studio {
                         .child(Self::pref_button(
                             &p,
                             format!("disp-clear-{idx}"),
-                            if assigned { "Shared".into() } else { "—".into() },
+                            if assigned { "Shared".into() } else { "–".into() },
                             assigned,
                             cx,
                             {
@@ -447,7 +447,7 @@ impl Studio {
                                         div()
                                             .text_sm()
                                             .text_color(p.text_secondary)
-                                            .child("Pick the layout, then assign each display its wallpaper below."),
+                                            .child("Pick the layout, then set each display's wallpaper below."),
                                     ),
                             )
                             .child(
@@ -455,7 +455,7 @@ impl Studio {
                                     &p,
                                     Some('\u{E7F4}'),
                                     "Layout mode",
-                                    "Per Display gives each monitor its own wallpaper. Clone mirrors one everywhere; Span stitches one across all displays.",
+                                    "Per Display gives each monitor its own wallpaper. Clone puts the same one everywhere. Span spreads one across all displays.",
                                     mode_row,
                                 ),
                             )
@@ -479,14 +479,14 @@ impl Studio {
                                             .justify_center()
                                             .text_xs()
                                             .text_color(p.text_secondary)
-                                            .child("Map only — assign below, on each display's card."),
+                                            .child("Map only. Assign each display below, on its card."),
                                     )
                                     .when(detected_only && !monitors.is_empty(), |d| {
                                         d.child(
                                             div()
                                                 .text_xs()
                                                 .text_color(p.text_secondary)
-                                                .child("Monitors detected by the studio — the engine isn't hosting video right now (static fallback), so assignments apply once it can."),
+                                                .child("These monitors come from the studio because the engine isn't hosting video right now (static fallback). Assignments apply once it does."),
                                         )
                                     }),
                             ),

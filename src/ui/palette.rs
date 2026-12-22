@@ -41,7 +41,7 @@ pub enum CmdId {
 
 fn commands() -> Vec<Cmd> {
     vec![
-        Cmd { label: "Go to Wallpaper", keys: "", id: CmdId::Page(layout::PAGE_WALLPAPER) },
+        Cmd { label: "Go to Installed", keys: "", id: CmdId::Page(layout::PAGE_WALLPAPER) },
         Cmd { label: "Go to Playlists", keys: "", id: CmdId::Page(layout::PAGE_PLAYLISTS) },
         Cmd { label: "Go to Preferences", keys: "", id: CmdId::Page(layout::PAGE_PREFERENCES) },
         Cmd { label: "Go to Performance", keys: "", id: CmdId::Page(layout::PAGE_PERFORMANCE) },

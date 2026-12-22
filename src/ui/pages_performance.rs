@@ -159,7 +159,7 @@ impl Studio {
         } else if mem_now > 0.0 {
             "light"
         } else {
-            "—"
+            "–"
         };
         let hist: Vec<(f32, f32)> = self.perf_hist.iter().rev().take(36).cloned().collect();
         let max_fps = hist.iter().map(|(f, _)| *f).fold(1.0f32, f32::max).max(30.0);
@@ -169,7 +169,7 @@ impl Studio {
                 div()
                     .text_sm()
                     .text_color(p.text_secondary)
-                    .child("Collecting samples — the trend fills in over the next few seconds.")
+                    .child("Collecting samples. The trend appears in a few seconds.")
                     .into_any_element(),
             );
         } else {
@@ -363,7 +363,7 @@ impl Studio {
                     &p,
                     Some('\u{E945}'),
                     "Quality preset",
-                    "One tap sets frame rate, render size, waiting frames and picture.",
+                    "Sets frame rate, render size, waiting frames and picture in one click.",
                     h_flex().w_full().gap_1().children(preset_cards).into_any_element(),
                 ));
         }
@@ -376,7 +376,7 @@ impl Studio {
             &p,
             Some('\u{E7F4}'),
             "Frame rate",
-            "Cap how often the wallpaper moves. Uncapped follows the video.",
+            "Limits the frame rate. Uncapped follows the video.",
             Self::pref_segment(
                 &p,
                 "perf-fps",
@@ -394,7 +394,7 @@ impl Studio {
             &p,
             Some('\u{E781}'),
             "Render size",
-            "Draw smaller than the screen to save GPU and RAM. 100% is full size.",
+            "Renders smaller than the screen to save GPU and RAM. 100% is full size.",
             Self::pref_segment(
                 &p,
                 "perf-scale",
@@ -412,7 +412,7 @@ impl Studio {
             &p,
             Some('\u{E83D}'),
             "Frame rate on battery",
-            "A quieter speed while the laptop is unplugged or saving power.",
+            "Drops the frame rate when the laptop is unplugged or saving power.",
             Self::pref_segment(
                 &p,
                 "perf-battery-fps",
@@ -430,7 +430,7 @@ impl Studio {
             &p,
             Some('\u{E950}'),
             "Quality governor",
-            "Auto lowers size and frame rate only under load. Quality pins full size; Eco favours battery.",
+            "Auto lowers size and frame rate only when the GPU is loaded. Quality keeps full size. Eco favours battery.",
             Self::pref_segment(
                 &p,
                 "perf-adaptive",
@@ -448,7 +448,7 @@ impl Studio {
             &p,
             Some('\u{E8F1}'),
             "Waiting frames (RAM)",
-            "Finished pictures kept ready. More = smoother, more RAM. 1 may judder.",
+            "Decoded frames kept ready to show. More is smoother and costs more RAM; 1 can judder.",
             Self::pref_segment(
                 &p,
                 "perf-buffered",
@@ -466,7 +466,7 @@ impl Studio {
                 &p,
                 Some('\u{E895}'),
                 "Preload the next wallpaper",
-                "Prepare the next picture while idle so switching is instant. Off saves RAM.",
+                "Prepares the next wallpaper while idle, so switching is instant. Off saves RAM.",
                 self.switch_control(&p, "perf-preload", self.settings.preload_neighbors, cx, |this, cx| {
                     this.settings.preload_neighbors = !this.settings.preload_neighbors;
                     crate::state::save_settings(&this.settings);
@@ -478,7 +478,7 @@ impl Studio {
                 &p,
                 Some('\u{E946}'),
                 "Return memory when paused",
-                "Give memory back as soon as the wallpaper pauses. Off resumes faster.",
+                "Hands memory back as soon as the wallpaper pauses. Off resumes faster.",
                 self.switch_control(&p, "perf-trim", self.settings.trim_on_pause, cx, |this, cx| {
                     this.settings.trim_on_pause = !this.settings.trim_on_pause;
                     crate::state::save_settings(&this.settings);
@@ -490,7 +490,7 @@ impl Studio {
                 &p,
                 Some('\u{E770}'),
                 "Only the main display animates",
-                "Other displays get no video surface at all -- saves their memory. The decoder was shared either way; this skips their copies.",
+                "Other displays get no video at all, which saves their memory. The decoder is shared either way; this skips the extra copies.",
                 self.switch_control(&p, "perf-single-output", self.settings.single_output, cx, |this, cx| {
                     this.settings.single_output = !this.settings.single_output;
                     crate::state::save_settings(&this.settings);
@@ -515,7 +515,7 @@ impl Studio {
                 &p,
                 Some('\u{E8F8}'),
                 "Pause when a fullscreen app is open",
-                "Games and video players get the whole screen; the wallpaper sleeps.",
+                "The wallpaper pauses while a game or video player is fullscreen.",
                 self.switch_control(&p, "perf-pause-fs", fs_on, cx, |this, cx| {
                     this.settings.pause_fullscreen = !this.settings.pause_fullscreen;
                     crate::state::save_settings(&this.settings);
@@ -527,7 +527,7 @@ impl Studio {
                 &p,
                 Some('\u{E91C}'),
                 "Pause when covered by windows",
-                "A window hides the wallpaper anyway — stop decoding it.",
+                "A window hides the wallpaper anyway, so stop decoding it.",
                 Self::pref_segment(
                     &p,
                     "perf-covered",
@@ -544,7 +544,7 @@ impl Studio {
                 &p,
                 Some('\u{E8E7}'),
                 "Pause when this monitor loses focus",
-                "Stop the wallpaper on monitors you are not using.",
+                "Pauses the wallpaper on monitors you are not using.",
                 Self::pref_segment(
                     &p,
                     "perf-focus",
@@ -561,7 +561,7 @@ impl Studio {
                 &p,
                 Some('\u{E83D}'),
                 "On battery / power saving",
-                "What the engine does when the laptop is unplugged or conserving.",
+                "What the engine does on battery or power saving.",
                 Self::pref_segment(
                     &p,
                     "perf-power",
@@ -587,7 +587,7 @@ impl Studio {
                 &p,
                 Some('\u{E8E8}'),
                 "One decoder across your monitors",
-                "The same wallpaper on every screen shares one decoder — the cheap shape. Different wallpapers per screen are set on Displays.",
+                "The same wallpaper on every screen shares one decoder. Different wallpapers per screen are set on Displays.",
                 Self::card_button(&p, "perf-go-displays", "Open Displays".into(), cx, |this, cx| {
                     this.page = crate::layout::PAGE_DISPLAYS;
                     cx.notify();
@@ -597,7 +597,7 @@ impl Studio {
                 &p,
                 Some('\u{E1D3}'),
                 "Widget refresh",
-                "Widgets already slow down when idle or hidden. Timing per widget lives on the Widgets page.",
+                "Widgets already slow down when idle or hidden. Per-widget timing is on the Widgets page.",
                 Self::card_button(&p, "perf-go-widgets", "Open Widgets".into(), cx, |this, cx| {
                     this.page = crate::layout::PAGE_WIDGETS;
                     cx.notify();
@@ -618,23 +618,23 @@ impl Studio {
             let fps_now = self.perf_last_fps;
             let smooth_word = if fps_now >= 55.0 { "buttery" }
                 else if fps_now >= 28.0 { "smooth" }
-                else if fps_now > 0.0 { "choppy — raise the cap or waiting frames" }
-                else { "—" };
+                else if fps_now > 0.0 { "choppy, raise the cap or waiting frames" }
+                else { "–" };
             let mem_mb: f64 = playing.map(|n| n.private_mb).unwrap_or(0.0);
-            let mem_word = if mem_mb > 900.0 { "heavy — try Battery Saver" }
+            let mem_word = if mem_mb > 900.0 { "heavy, try Battery Saver" }
                 else if mem_mb > 450.0 { "healthy" }
-                else if mem_mb > 0.0 { "light" } else { "—" };
+                else if mem_mb > 0.0 { "light" } else { "–" };
             let disp_word = playing
                 .map(|n| if n.monitors.is_empty() { "no screens".to_string() }
                     else { format!("{} screen{}", n.monitors.len(), if n.monitors.len()==1 {""} else {"s"}) })
-                .unwrap_or_else(|| "—".into());
+                .unwrap_or_else(|| "–".into());
             let rows = vec![
                 Self::perf_row(&p, "Wallpaper", state_word.to_string()),
                 Self::perf_row(&p, "Motion", format!("{fps_now:.0} fps · {smooth_word}")),
                 Self::perf_row(&p, "Memory", format!("{mem_mb:.0} MB · {mem_word}")),
                 Self::perf_row(&p, "Screens", disp_word),
             ];
-            body = body.child(Self::perf_group(&p, "At a glance", "The short version — full numbers below if you want them.", rows));
+            body = body.child(Self::perf_group(&p, "At a glance", "The short version. Full numbers are below.", rows));
         }
 
         // ---- Technical details (raw groups, collapsed) --------------
@@ -724,7 +724,7 @@ impl Studio {
                 v_flex().w_full().gap(px(2.)).px_1()
                     .child(div().text_sm().text_color(p.text_secondary).child("CPU load"))
                     .child(Self::perf_bar(&p, cpu_pct / 100.0))
-                    .child(div().text_xs().text_color(p.text).child(format!("{cpu_pct:.0}% — lower is calmer")))
+                    .child(div().text_xs().text_color(p.text).child(format!("{cpu_pct:.0}%")))
                     .into_any_element(),
             );
             gov_rows.push(
@@ -779,7 +779,7 @@ impl Studio {
                                 div()
                                     .text_sm()
                                     .truncate()
-                                    .child(format!("{} {}×{} — {}", i + 1, w, h, short)),
+                                    .child(format!("{} {}×{} · {}", i + 1, w, h, short)),
                             )
                             .child(
                                 div()
@@ -808,7 +808,7 @@ impl Studio {
                     .items_center()
                     .text_sm()
                     .text_color(muted)
-                    .child("Engine not running — displays appear here once it starts")
+                    .child("Engine not running. Displays appear here once it starts.")
                     .into_any_element(),
             ),
         }
@@ -822,7 +822,7 @@ impl Studio {
         // switch shows the settings fallback.
         let startup_on = self.startup_known.unwrap_or(self.settings.start_with_windows);
         let startup_note = match self.startup_known {
-            Some(true) => "Registered — the tray stub and engine start with Windows.",
+            Some(true) => "Registered. The tray stub and engine start with Windows.",
             Some(false) => "Not registered.",
             None => "Asking the engine…",
         };
@@ -858,7 +858,7 @@ impl Studio {
                 &p,
                 Some('\u{E946}'),
                 &format!("RustyWallpaper {} · engine {}", env!("CARGO_PKG_VERSION"), "3.0.1"),
-                "Open-source live wallpapers: video, GIF and (soon) web, with live transitions and one shared decoder across monitors.",
+                "Open-source live wallpapers: video and GIF today, web later. Live transitions, one shared decoder across monitors.",
                 div().into_any_element(),
             ));
 
@@ -990,7 +990,7 @@ impl Studio {
                                                 div()
                                                     .text_sm()
                                                     .text_color(p.text_secondary)
-                                                    .child("What the engine is doing right now, and the dials behind it."),
+                                                    .child("What the engine is doing now, and the controls behind it."),
                                             ),
                                     )
                                     .child(hero_strip)

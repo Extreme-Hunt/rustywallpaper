@@ -462,11 +462,11 @@ impl Studio {
                 .map(|v| crate::state::light_copy_exists(v))
                 .unwrap_or(false);
             if !has {
-                format!("No lighter copy yet for {selected_name} — make one below, or right-click any wallpaper.")
+                format!("No lighter copy for {selected_name} yet. Make one below, or right-click any wallpaper.")
             } else if self.settings.use_light_copies {
-                format!("{selected_name} plays its lighter copy (screen-sized, one reference frame).")
+                format!("{selected_name} plays its lighter copy (screen-sized, lighter encode).")
             } else {
-                format!("{selected_name} has a lighter copy — turn on to play it instead. The original is never touched.")
+                format!("{selected_name} has a lighter copy. Turn on to play it instead; the original file is never changed.")
             }
         };
         let light_selected = self
@@ -524,7 +524,7 @@ impl Studio {
             &p,
             Some(IC[11]),
             "Wallpaper audio",
-            "Mute the wallpaper's own sound, quiet it under other audio, or mute it on fullscreen. Volume follows the slider.",
+            "Mutes the wallpaper's own sound, quiets it under other audio, or mutes it in fullscreen. Volume follows the slider.",
             audio_card_body,
         );
 
@@ -534,7 +534,7 @@ impl Studio {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("No apps — the wallpaper never pauses for an app.")
+                    .child("No apps yet, so the wallpaper never pauses for one.")
                     .into_any_element(),
             );
         }
@@ -578,7 +578,7 @@ impl Studio {
             &p,
             IC[13],
             "Pause while running",
-            "Apps that hold the wallpaper paused while they are in front. Type a process name and press Enter (or Add).",
+            "Apps that keep the wallpaper paused while they are in front. Type a process name, then press Enter or Add.",
             vec![
                 h_flex()
                     .w_full()
@@ -686,7 +686,7 @@ impl Studio {
         // shows the stored setting so the page never blanks on it.
         let startup_on = self.startup_known.unwrap_or(self.settings.start_with_windows);
         let startup_note = match self.startup_known {
-            Some(true) => "Registered — the tray stub and engine start with Windows.",
+            Some(true) => "Registered. The tray stub and engine start with Windows.",
             Some(false) => "Not registered.",
             None => "Asking the engine…",
         };
@@ -743,7 +743,7 @@ impl Studio {
             &p,
             IC[15],
             "Day / night auto-switch",
-            "Swap the wallpaper at your day and night hours, or follow the Windows theme. Pick a library video per slot, or leave it following the shared wallpaper.",
+            "Swaps the wallpaper at your day and night hours, or follows the Windows theme. Pick a library video for each slot, or leave it on the shared wallpaper.",
             vec![
                 h_flex()
                     .w_full()
@@ -837,7 +837,7 @@ impl Studio {
             IC[14],
             "Hotkeys",
             &format!(
-                "{} · Selector: {}. Enter applies; an invalid combo keeps the old one.",
+                "{} · Selector: {}. Enter applies. An unknown combo keeps the old one.",
                 automation_summary(&self.settings),
                 crate::hotkey::label()
             ),
@@ -847,7 +847,7 @@ impl Studio {
                     save_settings(&this.settings);
                     cx.notify();
                 }),
-                hk_field_row("Wallpaper selector (Win+T restores)", "pref-selector-hk", self.selector_hotkey_state.clone()),
+                hk_field_row("Wallpaper selector (Win+T always works)", "pref-selector-hk", self.selector_hotkey_state.clone()),
                 hk_field_row("Pause / resume", "pref-hk-pause", self.hotkey_states[0].clone()),
                 hk_field_row("Mute toggle", "pref-hk-mute", self.hotkey_states[1].clone()),
                 hk_field_row("Next wallpaper", "pref-hk-next", self.hotkey_states[2].clone()),
@@ -1103,7 +1103,7 @@ impl Studio {
                     &p,
                     Some(IC[0]),
                     "Frame rate, size and memory",
-                    "Quality preset, frame-rate caps, render size, waiting frames and when to pause live on Performance, with the live numbers.",
+                    "Quality presets, frame rate, render size, waiting frames and pause rules live on Performance, next to the live numbers.",
                     Self::card_button(&p, "pref-go-performance", "Open Performance".into(), cx, |this, cx| {
                         this.page = crate::layout::PAGE_PERFORMANCE;
                         cx.notify();
@@ -1114,7 +1114,7 @@ impl Studio {
                     &p,
                     Some(IC[5]),
                     "Transition",
-                    "Fade or a circle reveal between wallpapers; the reveal length below.",
+                    "Fade or a circle reveal between wallpapers. Reveal length is below.",
                     v_flex().w_full().gap_2().children([
                         transition_row,
                         transition_time_row,

@@ -254,7 +254,7 @@ impl Studio {
             // state, the description carries whichever caution applies
             // (specific layout exists / not live / none).
             let mut layout_desc =
-                "Edit the layout every wallpaper uses, or a per-wallpaper one.".to_string();
+                "Edit the shared layout every wallpaper uses, or give this wallpaper its own.".to_string();
             if matches!(self.widget_edit, WidgetLayoutKey::General)
                 && playing_path.is_empty()
             {
@@ -347,7 +347,7 @@ impl Studio {
                             .text_xs()
                             .text_color(muted)
                             .child(format!(
-                                "{pname} has its own layout — General edits do not affect it."
+                                "{pname} has its own layout. Edits to General don't affect it."
                             ))
                             .into_any_element(),
                     );
@@ -358,7 +358,7 @@ impl Studio {
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child("Saved to this wallpaper's layout; it goes live when that wallpaper plays.")
+                        .child("Saved to this wallpaper's layout. It goes live when this wallpaper plays.")
                         .into_any_element(),
                 );
             }
@@ -369,7 +369,7 @@ impl Studio {
                 &p,
                 Some('\u{E74C}'),
                 "Desktop widgets",
-                "Widgets on the desktop, on or off.",
+                "Turns every widget on or off.",
                 self.switch_control(&p, "wgt-master", self.settings.show_widgets, cx, |this, cx| {
                     this.settings.show_widgets = !this.settings.show_widgets;
                     save_settings(&this.settings);
@@ -384,7 +384,7 @@ impl Studio {
                 &p,
                 Some('\u{E72E}'),
                 "Lock all widgets",
-                "Locked widgets can't be dragged on the desktop.",
+                "Stops widgets from being dragged on the desktop.",
                 self.switch_control(&p, "wgt-lock", cfg.global_locked, cx, |this, cx| {
                     if let Some(c) = this.widgets_cfg.as_mut() { c.global_locked = !c.global_locked; }
                     this.send_widgets_config(cx);
@@ -614,7 +614,7 @@ impl Studio {
                     .p_3()
                     .text_sm()
                     .text_color(muted)
-                    .child("No widgets yet — add from the catalog above")
+                    .child("No widgets yet. Add one from the catalog below.")
                     .into_any_element(),
             );
         }
@@ -667,7 +667,7 @@ impl Studio {
             }),
         );
 
-        left_kids.push(Self::wgt_caption(&p, "CATALOG — CLICK TO ADD"));
+        left_kids.push(Self::wgt_caption(&p, "CATALOG · CLICK TO ADD"));
         let mut cat_rows: Vec<AnyElement> = Vec::new();
         // Render any missing catalog previews once, then insert them into the
         // cache so later renders are pure map lookups.
@@ -826,7 +826,7 @@ impl Studio {
                             if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|x| x.uid == uid).cloned()) {
                                 this.widget_sync_fields(&inst, window, cx);
                             }
-                            this.toast("Widget added — drag it on the desktop to place it", cx);
+                            this.toast("Widget added. Drag it on the desktop to place it.", cx);
                         }
                         this.send_widgets_config(cx);
                         cx.notify();
@@ -913,7 +913,7 @@ impl Studio {
                     }
                     pk.push(Self::wgt_heading(&p, "Your widgets"));
                     if board.is_empty() {
-                        pk.push(div().text_sm().text_color(muted).child("Nothing placed yet — add from the catalog below ACTIVE, or hit Add starter pack.").into_any_element());
+                        pk.push(div().text_sm().text_color(muted).child("Nothing placed yet. Add a widget from the catalog on the left, or press Add starter pack.").into_any_element());
                     } else {
                         pk.push(v_flex().w_full().gap_2().children(board).into_any_element());
                     }
@@ -964,7 +964,7 @@ impl Studio {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child("Fitted to this pane — scroll for the full native size, or drag it on the desktop to place it.")
+                            .child("Fitted to this pane. Scroll to see the full size, or drag it on the desktop to place it.")
                             .into_any_element(),
                     );
                     // A delete here too, same one-click as the row X.
@@ -1080,7 +1080,7 @@ impl Studio {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Click an active widget to edit it here. Its preview shows beside the editor at full size.")
+                    .child("Pick a widget on the left to edit it here. Its preview shows in the middle.")
                     .into_any_element(),
             ),
             Some(w) => {
@@ -1099,21 +1099,11 @@ impl Studio {
                                 .child(format!(
                                     "{} · {} · @{},{}",
                                     if w.enabled { "shown" } else { "hidden" },
-                                    if eff_locked { "locked" } else { "unlocked — drag on desktop" },
+                                    if eff_locked { "locked" } else { "unlocked · drag on desktop" },
                                     w.x,
                                     w.y
                                 )),
                         )
-                        .into_any_element(),
-                );
-                // No thumb here: the middle pane is the preview now.
-                // This pane is edit-only, so a second copy of the same
-                // image was dead weight on every drag of a slider.
-                rk.push(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("Preview beside the editor (middle pane) updates as you edit.")
                         .into_any_element(),
                 );
                 // Position: numeric X/Y (Enter to save) + snap presets below.
@@ -1121,9 +1111,9 @@ impl Studio {
                 // drag hint stays as the card description's second line
                 // by appending it under the hint div below the card.
                 let pos_desc: String = if eff_locked {
-                    "Type X/Y and press Enter. Unlock (padlock in the list) to drag it on the desktop instead.".to_string()
+                    "Type X and Y, then press Enter. Unlock it (padlock in the list) to drag it on the desktop instead.".to_string()
                 } else {
-                    "Drag it on the desktop, or type X/Y and press Enter.".to_string()
+                    "Drag it on the desktop, or type X and Y and press Enter.".to_string()
                 };
                 let axis_field = |state: &gpui::Entity<InputState>, letter: &'static str| {
                     h_flex()
@@ -1216,7 +1206,7 @@ impl Studio {
                     &p,
                     None,
                     "Monitor",
-                    "Which display this widget lives on.",
+                    "The display this widget sits on.",
                     h_flex().flex_wrap().gap_1().children(mon_btns).into_any_element(),
                 ));
                 let mut surf_row: Vec<AnyElement> = Vec::new();
@@ -1258,7 +1248,7 @@ impl Studio {
                     &p,
                     None,
                     "Surface",
-                    "Glass, solid or plain.",
+                    "Auto matches the wallpaper. Glass, Nothing, Clear and Obsidian set the backing.",
                     h_flex().flex_1().min_w_0().flex_wrap().gap_1().children(surf_row).into_any_element(),
                 ));
 
@@ -1305,7 +1295,7 @@ impl Studio {
                     &p,
                     None,
                     "Accent",
-                    &format!("Preset colour — now #{:06X}.", w.accent_rgb),
+                    &format!("Current colour #{:06X}. Pick a preset, or type a hex code.", w.accent_rgb),
                     h_flex()
                         .flex_1().min_w_0().flex_wrap()
                         .gap_1()
@@ -1366,7 +1356,7 @@ impl Studio {
                     &p,
                     None,
                     "Text ink",
-                    "Auto follows the surface.",
+                    "Auto picks ink that reads on the surface.",
                     h_flex().flex_1().min_w_0().flex_wrap().gap_1().children(ink_row).into_any_element(),
                 ));
 
@@ -1431,7 +1421,7 @@ impl Studio {
                     &p,
                     None,
                     "Snap position",
-                    "Place it in a corner or edge of its monitor.",
+                    "Jump it to a corner or edge of its monitor.",
                     h_flex().flex_wrap().gap_1().children(snap_row).into_any_element(),
                 ));
 
@@ -1699,12 +1689,12 @@ impl Studio {
                 );
                 let param_desc: String = if param_is_text {
                     if param_default.is_empty() {
-                        "Type, then Enter or click away to save.".to_string()
+                        "Type, then press Enter or click away to save.".to_string()
                     } else {
-                        format!("Type, then Enter or click away to save. Default: {param_default}")
+                        format!("Type, then press Enter or click away to save. Default: {param_default}")
                     }
                 } else if w.kind == "world_clock" {
-                    "Pick up to 3 cities. LOCAL always shows first.".to_string()
+                    "Pick up to 3 cities. LOCAL always comes first.".to_string()
                 } else {
                     "Applies immediately.".to_string()
                 };

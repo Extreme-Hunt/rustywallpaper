@@ -78,7 +78,7 @@ impl Studio {
                 .bg(hover)
                 .text_sm()
                 .text_color(muted)
-                .child("No playlists yet — create one below")
+                .child("No playlists yet. Create one below.")
                 .into_any_element()
         } else {
             let label = sel_pl
@@ -213,7 +213,7 @@ impl Studio {
                     .p_3()
                     .text_sm()
                     .text_color(muted)
-                    .child("Empty — add a wallpaper from the library (Wallpaper page, then Add selected)")
+                    .child("Empty. Select a wallpaper on the Installed page, then press Add selected.")
                     .into_any_element(),
             ),
             None => item_rows.push(

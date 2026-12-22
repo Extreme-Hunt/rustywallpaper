@@ -302,7 +302,7 @@ impl Now {
 
     pub fn status_text(&self) -> String {
         match self.state.as_str() {
-            "video" if self.paused => format!("Paused — {}", self.blocker_text),
+            "video" if self.paused => format!("Paused · {}", self.blocker_text),
             "video" => format!("Playing {} · fit {}", crate::file_name(&self.path), self.fit),
             "static-fallback" => {
                 if self.blocker_text.is_empty() {
@@ -311,7 +311,7 @@ impl Now {
                     self.blocker_text.clone()
                 }
             }
-            "" | "not-running" => "Nothing playing — the static wallpaper shows".to_string(),
+            "" | "not-running" => "Nothing playing · static wallpaper showing".to_string(),
             other => other.to_string(),
         }
     }
@@ -429,7 +429,7 @@ fn widgets_note(v: &Value) -> String {
     let enabled = w.get("enabled").and_then(Value::as_bool).unwrap_or(false);
     let visible = w.get("visible_count").and_then(Value::as_u64).unwrap_or(0);
     if enabled {
-        format!("{visible} widget(s) visible")
+        if visible == 1 { "1 widget visible".to_string() } else { format!("{visible} widgets visible") }
     } else {
         "Widgets off".to_string()
     }

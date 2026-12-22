@@ -191,7 +191,7 @@ pub fn encode_light_tmp(src: &Path, max_width: u32) -> Result<PathBuf, String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .map_err(|e| format!("ffmpeg not found ({e}) — install it or put it on PATH"))?;
+        .map_err(|e| format!("ffmpeg not found ({e}). Install it, or add it to PATH."))?;
     if status.success() && tmp.is_file() {
         Ok(tmp)
     } else {
@@ -212,7 +212,7 @@ pub fn publish_light_tmp(tmp: &Path, dst: &Path) -> Result<PathBuf, String> {
         }
     }
     Err(format!(
-        "could not install the new light copy ({}) — is the wallpaper still playing it?",
+        "Couldn't install the new light copy ({}). Is the wallpaper still playing it?",
         last_err.map(|e| e.to_string()).unwrap_or_default()
     ))
 }
@@ -454,7 +454,7 @@ pub const QUALITY_PRESETS: &[QualityPreset] = &[
         battery_fps_cap: 0,
         buffered_frames: 4,
         preload_neighbors: true,
-        blurb: "Uncapped · richest picture the engine can show",
+        blurb: "Uncapped · boosted colour and sharpness",
     },
 ];
 

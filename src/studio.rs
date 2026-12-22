@@ -775,9 +775,9 @@ impl Studio {
         let widget_param_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("Widget option"));
         let widget_city_query =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search city..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search city…"));
         let font_query_state =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search font..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search font…"));
         let query_subs: Vec<Subscription> = [&widget_city_query, &font_query_state]
             .into_iter()
             .map(|st| {
@@ -950,7 +950,7 @@ impl Studio {
                     let _ = this.update_in(cx, |this, _, cx| {
                         this.toast(
                             format!(
-                                "Shortcut not registered (taken by another app?): {}",
+                                "Couldn't register {}. Another app is using it.",
                                 failed.join(", ")
                             ),
                             cx,
@@ -974,7 +974,7 @@ impl Studio {
             .unwrap_or((60, false, true));
         let selected = (!videos.is_empty()).then_some(0);
         // Library search field: every keystroke re-filters the list.
-        let search_state = cx.new(|cx| InputState::new(window, cx).placeholder("Search..."));
+        let search_state = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let search_sub = cx.subscribe(
             &search_state,
             |_, _, ev: &InputEvent, cx| {
@@ -1602,11 +1602,11 @@ impl Studio {
             save_settings(&self.settings);
             if crate::hotkey::parse(&eff).is_none() {
                 self.toast(
-                    &format!("Shortcut not understood — kept {}", crate::hotkey::LABEL),
+                    &format!("Couldn't read that shortcut. Still using {}.", crate::hotkey::LABEL),
                     cx,
                 );
             } else if eff != crate::hotkey::DEFAULT_LABEL {
-                self.toast(&format!("Selector shortcut: {eff}"), cx);
+                self.toast(&format!("Selector shortcut set to {eff}"), cx);
             }
             cx.notify();
             return;
@@ -2374,9 +2374,9 @@ impl Studio {
                                 this.selected = Some(idx);
                                 this.toast(
                                     if on {
-                                        "Lighter copies on — playing the light copy"
+                                        "Lighter copies on. Playing the light copy."
                                     } else {
-                                        "Lighter copies off — playing the original"
+                                        "Lighter copies off. Playing the original."
                                     },
                                     cx,
                                 );
@@ -2413,7 +2413,7 @@ impl Studio {
             .border_color(p.border)
             .bg(p.card_bg)
             .shadow_lg()
-            .child(row("ctx-apply", "Apply Wallpaper".into(), false, "apply", cx))
+            .child(row("ctx-apply", "Apply wallpaper".into(), false, "apply", cx))
             .child(row(
                 "ctx-fav",
                 if fav {
@@ -2472,7 +2472,7 @@ impl Studio {
                 if armed {
                     format!("Click again to delete {name}")
                 } else {
-                    format!("Remove {name} from Library")
+                    format!("Remove {name} from library")
                 },
                 true,
                 "remove",
@@ -2536,7 +2536,7 @@ impl Studio {
                         div()
                             .text_xs()
                             .text_color(p.text_secondary)
-                            .child("Copies media into the library and generates posters"),
+                            .child("Copies the files into the library and makes posters."),
                     ),
             )
             .into_any_element()
@@ -2778,7 +2778,7 @@ impl Studio {
             .map(|n| n.monitors.iter().map(|m| m.1).max().unwrap_or(2560))
             .unwrap_or(2560);
         self.busy = Some("lighten");
-        self.toast("Making a lighter copy - this can take a minute...", cx);
+        self.toast("Making a lighter copy. This can take a minute…", cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -3238,7 +3238,7 @@ impl Studio {
             state::save_favorite_paths(&self.favorites);
         }
         self.refresh(cx);
-        self.toast("Removed from Library", cx);
+        self.toast("Removed from library", cx);
         cx.notify();
     }
 
@@ -3272,7 +3272,7 @@ impl Studio {
                 })
                 .unwrap_or(false);
         self.busy = Some("lighten");
-        self.toast("Making a lighter copy — this can take a minute…", cx);
+        self.toast("Making a lighter copy. This can take a minute…", cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -4425,7 +4425,7 @@ impl Render for Studio {
                         d.bg(hover).text_color(fg).hover(|st| st.bg(sel))
                     })
                     .child(glyph('\u{E72B}', 13., if drawer_open_now || filter_active { accent } else { muted }))
-                    .child("Filter Results")
+                    .child("Filter results")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.settings.filter_drawer_open = !this.settings.filter_drawer_open;
                         save_settings(&this.settings);
@@ -4557,7 +4557,7 @@ impl Render for Studio {
                         .bg(accent)
                         .cursor_pointer()
                         .hover(|st| st.opacity(0.9))
-                        .child("Reset Filters")
+                        .child("Reset filters")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.filter_audio_only = false;
                             this.filter_media_only = false;
@@ -4599,7 +4599,7 @@ impl Render for Studio {
                             div()
                                 .text_sm()
                                 .text_color(muted)
-                                .child("Video — the library's only kind today; images land with animated previews."),
+                                .child("Video is the only kind for now. Images arrive with animated previews."),
                         ),
                 )
                 .into_any_element()
@@ -5079,7 +5079,7 @@ impl Render for Studio {
                                                 .justify_center()
                                                 .text_color(muted)
                                                 .hover(|s| s.bg(hover).text_color(fg))
-                                                .tooltip(crate::ui::tip::tip(&p, "Previous library wallpaper"))
+                                                .tooltip(crate::ui::tip::tip(&p, "Previous in library"))
                                                 .child(glyph('\u{E70E}', 12., muted))
                                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                                     this.step_selection(-1, cx);
@@ -5103,7 +5103,7 @@ impl Render for Studio {
                                                 .justify_center()
                                                 .text_color(muted)
                                                 .hover(|s| s.bg(hover).text_color(fg))
-                                                .tooltip(crate::ui::tip::tip(&p, "Next wallpaper (playback)"))
+                                                .tooltip(crate::ui::tip::tip(&p, "Next wallpaper"))
                                                 .child(glyph('\u{E893}', 12., muted))
                                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                                     this.next_wallpaper(cx);
@@ -5184,7 +5184,7 @@ impl Render for Studio {
                                                     .shadow_lg()
                                                     .child(row("hdr-m-restore", "Restore (stop wallpaper)".into(), false, "restore", cx))
                                                     .child(row("hdr-m-refresh", "Refresh library".into(), false, "refresh", cx))
-                                                    .child(row("hdr-m-nextlib", "Next library wallpaper".into(), false, "nextlib", cx))
+                                                    .child(row("hdr-m-nextlib", "Next in library".into(), false, "nextlib", cx))
                                                     .child(div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(border))
                                                     .child(row("hdr-m-mute", if self.settings.audio_muted { "Unmute wallpaper".into() } else { "Mute wallpaper".into() }, !self.settings.audio_muted, "mute", cx))
                                                     .into_any_element(),

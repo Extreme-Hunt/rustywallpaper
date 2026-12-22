@@ -156,7 +156,7 @@ unsafe fn fill_nid(nid: &mut windows::Win32::UI::Shell::NOTIFYICONDATAW, hwnd: w
     nid.uCallbackMessage = CALLBACK_MSG;
     nid.hIcon = tray_icon();
     let tip = wide(&format!(
-        "RustyWallpaper — {}: wallpaper selector",
+        "RustyWallpaper · {}: wallpaper selector",
         crate::hotkey::LABEL
     ));
     let n = tip.len().min(127);

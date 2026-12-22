@@ -324,7 +324,7 @@ impl Studio {
                         .into_any_element(),
                 );
             }
-            kids.push(Self::desk_caption(&p, &format!("{} — {}", label, label_txt)));
+            kids.push(Self::desk_caption(&p, &format!("{} · {}", label, label_txt)));
             kids.push(h_flex().w_full().gap_1().children(row).into_any_element());
         }
         kids.push(Self::desk_caption(&p, "REFRESH & LAYOUT"));
@@ -747,7 +747,7 @@ impl Studio {
             );
         }
         if item_rows.is_empty() {
-            item_rows.push(div().text_xs().text_color(muted).child("No items — add one below").into_any_element());
+            item_rows.push(div().text_xs().text_color(muted).child("No items yet. Add one below.").into_any_element());
         }
         kids.push(v_flex().w_full().gap_1().children(item_rows).into_any_element());
         // Editor fields for the selected item (Enter commits into the cfg + sends).
@@ -768,7 +768,7 @@ impl Studio {
                 .child(div().id(id.to_string()).flex_1().child(Input::new(state).appearance(false).px_0()))
                 .into_any_element()
         };
-        kids.push(Self::desk_caption(&p, "SELECTED ITEM (ENTER TO SAVE)"));
+        kids.push(Self::desk_caption(&p, "SELECTED ITEM · ENTER TO SAVE"));
         kids.push(h_flex().w_full().gap_1().child(field("desk-rad-f-label", &self.radial_label_state)).child(field("desk-rad-f-target", &self.radial_target_state)).into_any_element());
         kids.push(field("desk-rad-f-args", &self.radial_args_state));
         kids.push(

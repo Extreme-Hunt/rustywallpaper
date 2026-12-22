@@ -241,7 +241,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
         out.push(Self::settings_card(
             p,
             "Playback speed",
-            "How fast the wallpaper plays (1× = normal).",
+            "How fast the wallpaper plays. 1× is normal speed.",
             h_flex()
                 .w_full()
                 .items_center()
@@ -290,7 +290,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
             "Difference between dark and light areas.",
             "How vivid the colours are.",
             "Shifts all colours around the wheel.",
-            "Edges: higher is crisper, lower is softer.",
+            "Higher looks crisper, lower softer.",
         ];
         for i in 0..5usize {
             let v = self.settings.visual[i];

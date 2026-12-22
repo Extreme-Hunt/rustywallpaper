@@ -133,7 +133,7 @@ unsafe fn add_icon(hwnd: windows::Win32::Foundation::HWND) {
     nid.uCallbackMessage = WM_TRAY;
     nid.hIcon = tray_icon_handle();
     let tip = wide(&format!(
-        "RustyWallpaper — {}: wallpaper selector",
+        "RustyWallpaper · {}: wallpaper selector",
         crate::hotkey::LABEL
     ));
     let n = tip.len().min(127);
