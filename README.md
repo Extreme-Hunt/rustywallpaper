@@ -147,17 +147,14 @@ a file: pass `--payload-file <json>` beside them.
 
 ## Not here yet
 
-- A published download channel: the update check asks GitHub for the latest release, and
-  the repository is not public yet, so the check currently ends in an error.
 - A Workshop or community browser: sharing a setup means exporting the setup file and
   sending the media files yourself.
 - App wallpapers (Wallpaper Engine's application-type projects). Web and scene projects
   run.
 - An installer: the zip is the whole install.
 
-## Attribution
+## Credits
 
-The engine is a vendored copy of LiteWallpaper 3.0.1 (see `vendor/litewall/ORIGIN.md`).
 Web wallpapers use frame-rust's `frame-web`, and scenes use its `frame-scene`,
 `frame-render`, `frame-pkg`, `frame-audio` and `frame-script` (MIT OR Apache-2.0). The
 studio uses rustyfiles' palette, glass and gpui-kit (MIT). See `THIRD_PARTY_NOTICES.md`

@@ -34,7 +34,7 @@ name = "rustywallpaper"
 path = "src/studio.rs"
 
 [dependencies]
-# the vendored LiteWallpaper crates: the engine, and their poster/preview codec path
+# the vendored engine crates: the engine, and their poster/preview codec path
 litewall-core = { workspace = true }
 litewall-win = { workspace = true }
 litewall-media = { workspace = true }

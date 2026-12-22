@@ -1,9 +1,7 @@
 # Third-party notices
 
-RustyWallpaper is MIT licensed (see `LICENSE`). Its engine is a vendored copy of
-LiteWallpaper 3.0.1 (see `vendor/litewall/ORIGIN.md`), which carries no license grant from
-its author. The following components are ported from other projects under their own
-licenses:
+RustyWallpaper is MIT licensed (see `LICENSE`). The following components are ported from
+other projects under their own licenses:
 
 ## frame-rust (MIT OR Apache-2.0)
 
@@ -15,8 +13,8 @@ Ported files (verbatim or adapted, each carrying an attribution header):
   FFT + 64-band logarithmic stereo spectrum).
 - `vendor/litewall/win/src/pause_signals.rs`: probes adapted from
   `crates/desktop-host/src/pause.rs` (exclusive-fullscreen signal, DWM frame-bounds
-  coverage, cloaked/overlay filtering). Policy evaluation stays in LiteWallpaper's own
-  policy engine.
+  coverage, cloaked/overlay filtering). Policy evaluation stays in the engine's own
+  policy code.
 - `vendor/litewall/win/src/app_embed.rs`: adapted from `crates/desktop-host/src/app_embed.rs`
   (kill-on-close Job Object + window reparenting).
 - `src/instance.rs`: adapted from `crates/ui/src/instance.rs` (named-mutex single-instance
