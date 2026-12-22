@@ -420,8 +420,11 @@ pub(crate) struct Studio {
     /// while the engine window is already gone.
     pub(crate) widget_dying: std::collections::HashMap<String, (u64, usize, StdInstant)>,
     pub(crate) widget_param_state: Entity<InputState>,
+    /// Widget editor "Name" field: writes the studio-only label map.
+    pub(crate) widget_label_state: Entity<InputState>,
     pub(crate) widget_accent_state: Entity<InputState>,
     _widget_param_sub: Subscription,
+    _widget_label_sub: Subscription,
     _widget_accent_sub: Subscription,
 }
 
@@ -456,6 +459,10 @@ pub(crate) enum WidgetLayoutKey {
 pub(crate) struct WidgetProfiles {
     pub general: litewall_core::widgets::WidgetsSettings,
     pub wallpapers: std::collections::BTreeMap<String, litewall_core::widgets::WidgetsSettings>,
+    /// Studio-only display names for widget instances, keyed by uid. The
+    /// engine's WidgetInstance has a fixed key set (strict parse), so the
+    /// name lives here and never enters widgets.json.
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 
 /// Canonical key for a wallpaper path: `\\?\` stripped, backslashes,
@@ -485,6 +492,15 @@ pub(crate) fn parse_widget_profiles(doc: &litewall_core::Json) -> WidgetProfiles
             }
         }
     }
+    if let Some(lm) = doc.get("labels").and_then(|l| l.as_object()) {
+        for (k, v) in lm {
+            if let Some(s) = v.as_str() {
+                if !s.is_empty() {
+                    out.labels.insert(k.clone(), s.to_string());
+                }
+            }
+        }
+    }
     out
 }
 
@@ -502,12 +518,14 @@ pub(crate) fn load_widget_profiles() -> WidgetProfiles {
         return WidgetProfiles {
             general: migrate(),
             wallpapers: Default::default(),
+            labels: Default::default(),
         };
     };
     let Ok(doc) = litewall_core::Json::parse(&text) else {
         return WidgetProfiles {
             general: migrate(),
             wallpapers: Default::default(),
+            labels: Default::default(),
         };
     };
     let mut out = parse_widget_profiles(&doc);
@@ -527,6 +545,11 @@ pub(crate) fn save_widget_profiles(p: &WidgetProfiles) {
         wm.set(k.clone(), v.json());
     }
     doc.set("wallpapers", wm);
+    let mut lm = litewall_core::Json::object();
+    for (k, v) in &p.labels {
+        lm.set(k.clone(), litewall_core::Json::String(v.clone()));
+    }
+    doc.set("labels", lm);
     let dir = state::dir();
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(dir.join("widget-profiles.json"), doc.dump());
@@ -782,6 +805,8 @@ impl Studio {
         );
         let widget_param_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("Widget option"));
+        let widget_label_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Widget name"));
         let widget_city_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search city…"));
         let font_query_state =
@@ -824,6 +849,14 @@ impl Studio {
         let radial_has_items = !radial_cfg.items.is_empty();
         let widget_param_sub = cx.subscribe(
             &widget_param_state,
+            |this, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_state(&input, cx);
+                }
+            },
+        );
+        let widget_label_sub = cx.subscribe(
+            &widget_label_state,
             |this, input, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     this.commit_state(&input, cx);
@@ -1299,8 +1332,10 @@ impl Studio {
             widget_birth_gen: 0,
             widget_dying: std::collections::HashMap::new(),
             widget_param_state,
+            widget_label_state,
             widget_accent_state,
             _widget_param_sub: widget_param_sub,
+            _widget_label_sub: widget_label_sub,
             _widget_accent_sub: widget_accent_sub,
         };
         let mut this = this;
@@ -1575,6 +1610,7 @@ impl Studio {
             self.widget_y_state.clone(),
             self.widget_accent_state.clone(),
             self.widget_param_state.clone(),
+            self.widget_label_state.clone(),
             self.widget_city_query.clone(),
             self.font_query_state.clone(),
             self.palette_input.clone(),
@@ -1788,6 +1824,21 @@ impl Studio {
                     }
                 }
             }
+            return;
+        }
+        if id == self.widget_label_state.entity_id() {
+            let Some(uid) = self.widget_sel.clone() else { return };
+            let cur = self.widget_profiles.labels.get(&uid).cloned().unwrap_or_default();
+            if typed == cur {
+                return;
+            }
+            if typed.is_empty() {
+                self.widget_profiles.labels.remove(&uid);
+            } else {
+                self.widget_profiles.labels.insert(uid, typed);
+            }
+            save_widget_profiles(&self.widget_profiles);
+            cx.notify();
             return;
         }
         if id == self.widget_param_state.entity_id() {
@@ -2141,6 +2192,14 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let label = self
+            .widget_profiles
+            .labels
+            .get(&inst.uid)
+            .cloned()
+            .unwrap_or_default();
+        self.widget_label_state
+            .update(cx, |st, cx| st.set_value(&label, window, cx));
         self.widget_param_state
             .update(cx, |st, cx| st.set_value(&inst.param, window, cx));
         self.widget_accent_state

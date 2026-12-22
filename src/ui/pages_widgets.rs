@@ -413,9 +413,17 @@ impl Studio {
             let uid_lock = uid.clone();
             let uid_del = uid.clone();
             let kind = w.kind.clone();
-            let name = litewall_core::widgets::find_catalog(&kind)
-                .map(|e| e.name.to_string())
-                .unwrap_or_else(|| kind.clone());
+            let name = self
+                .widget_profiles
+                .labels
+                .get(&uid)
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| {
+                    litewall_core::widgets::find_catalog(&kind)
+                        .map(|e| e.name.to_string())
+                        .unwrap_or_else(|| kind.clone())
+                });
             let on = self.widget_sel.as_deref() == Some(uid.as_str());
             let anim_id = self.widget_anim_id(&uid);
             // the widget's own render at its current look, as the row thumb
@@ -563,6 +571,8 @@ impl Studio {
                                 if this.widget_sel.as_deref() == Some(uid_del.as_str()) {
                                     this.widget_sel = None;
                                 }
+                                this.widget_profiles.labels.remove(&uid_del);
+                                crate::save_widget_profiles(&this.widget_profiles);
                                 this.send_widgets_config(cx);
                                 this.toast("Widget deleted", cx);
                                 cx.notify();
@@ -666,7 +676,15 @@ impl Studio {
                             return;
                         }
                         this.widget_clear_armed = None;
-                        if let Some(c) = this.widgets_cfg.as_mut() { c.widgets.clear(); }
+                        let mut removed: Vec<String> = Vec::new();
+                        if let Some(c) = this.widgets_cfg.as_mut() {
+                            removed = c.widgets.iter().map(|w| w.uid.clone()).collect();
+                            c.widgets.clear();
+                        }
+                        for uid in removed {
+                            this.widget_profiles.labels.remove(&uid);
+                        }
+                        crate::save_widget_profiles(&this.widget_profiles);
                         this.widget_sel = None;
                         this.widget_delete_armed = None;
                         this.send_widgets_config(cx);
@@ -959,9 +977,16 @@ impl Studio {
                             .text_color(p.text)
                             .child(format!(
                                 "{} · {} · native {}x{} px",
-                                litewall_core::widgets::find_catalog(&w.kind)
-                                    .map(|e| e.name.to_string())
-                                    .unwrap_or_else(|| w.kind.clone()),
+                                self.widget_profiles
+                                    .labels
+                                    .get(&w.uid)
+                                    .filter(|s| !s.is_empty())
+                                    .cloned()
+                                    .unwrap_or_else(|| {
+                                        litewall_core::widgets::find_catalog(&w.kind)
+                                            .map(|e| e.name.to_string())
+                                            .unwrap_or_else(|| w.kind.clone())
+                                    }),
                                 w.uid,
                                 nw,
                                 nh
@@ -1112,30 +1137,66 @@ impl Studio {
                     .child("Pick a widget on the left to edit it here. Its preview shows in the middle.")
                     .into_any_element(),
             ),
-            Some(w) => {
-                let name = litewall_core::widgets::find_catalog(&w.kind)
-                    .map(|e| e.name.to_string())
-                    .unwrap_or_else(|| w.kind.clone());
-                let eff_locked = w.locked || cfg.global_locked;
-                rk.push(
-                    v_flex()
-                        .gap_0p5()
-                        .child(div().text_sm().child(format!("{name} ({})", w.uid)))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(format!(
-                                    "{} · {} · @{},{}",
-                                    if w.enabled { "shown" } else { "hidden" },
-                                    if eff_locked { "locked" } else { "unlocked · drag on desktop" },
-                                    w.x,
-                                    w.y
-                                )),
-                        )
-                        .into_any_element(),
-                );
-                // Position: numeric X/Y (Enter to save) + snap presets below.
+                        Some(w) => {
+                    let name = self
+                        .widget_profiles
+                        .labels
+                        .get(&w.uid)
+                        .filter(|s| !s.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            litewall_core::widgets::find_catalog(&w.kind)
+                                .map(|e| e.name.to_string())
+                                .unwrap_or_else(|| w.kind.clone())
+                        });
+                    let eff_locked = w.locked || cfg.global_locked;
+                    rk.push(
+                        v_flex()
+                            .gap_0p5()
+                            .child(div().text_sm().child(format!("{name} ({})", w.uid)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(format!(
+                                        "{} · {} · @{},{}{}",
+                                        if w.enabled { "shown" } else { "hidden" },
+                                        if eff_locked { "locked" } else { "unlocked · drag on desktop" },
+                                        w.x,
+                                        w.y,
+                                        if self.widget_profiles.labels.get(&w.uid).map(|s| !s.is_empty()).unwrap_or(false) {
+                                            format!(
+                                                " · {}",
+                                                litewall_core::widgets::find_catalog(&w.kind)
+                                                    .map(|e| e.name)
+                                                    .unwrap_or(w.kind.as_str())
+                                            )
+                                        } else {
+                                            String::new()
+                                        }
+                                    )),
+                            )
+                            .into_any_element(),
+                    );
+                    rk.push(Self::card_block(
+                        &p,
+                        "Name",
+                        "Shown in the widget list. Type, then press Enter or click away to save.",
+                        div()
+                            .w_full()
+                            .h(px(28.))
+                            .px_2()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(p.tile_bg)
+                            .flex()
+                            .items_center()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(Input::new(&self.widget_label_state).appearance(false).px_0())
+                            .into_any_element(),
+                    ));
+                            // Position: numeric X/Y (Enter to save) + snap presets below.
                 // One card: title/desc left, the two fields right; the
                 // drag hint stays as the card description's second line
                 // by appending it under the hint div below the card.
