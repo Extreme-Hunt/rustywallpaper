@@ -249,7 +249,9 @@ pub fn encode_light_tmp(
     };
     let _ = std::fs::remove_file(&tmp);
     progress.store(0, Ordering::Relaxed);
-    let (total_secs, source_fps) = probe_media(src);
+    let probe = probe_media(src);
+    let total_secs = probe.duration;
+    let source_fps = probe.fps;
     let mut filters: Vec<String> = Vec::new();
     if opts.denoise {
         filters.push("hqdn3d=2:1.5:4:3".into());
@@ -403,11 +405,132 @@ pub fn encode_light_tmp(
     }
 }
 
-/// Video duration (seconds) and source frame rate via `ffprobe`, for the
-/// encode progress bar and the fps-cap check. Each half is `None` when
-/// ffprobe is missing or the file does not report it — the bar then sits
-/// at 0 until ffmpeg finishes, and no fps filter is added.
-fn probe_media(path: &Path) -> (Option<f64>, Option<f64>) {
+/// What `probe_media` could read from the file.
+struct MediaProbe {
+    duration: Option<f64>,
+    fps: Option<f64>,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+/// Everything the Lighter copies estimate needs from the source file.
+#[derive(Clone, Copy, Debug)]
+pub struct LightMeta {
+    pub duration: f64,
+    pub fps: f64,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Probes a video for the estimate shown above the Lighten controls.
+/// `None` when ffprobe is missing or the file does not report all four.
+pub fn probe_light_meta(path: &Path) -> Option<LightMeta> {
+    let m = probe_media(path);
+    Some(LightMeta {
+        duration: m.duration?,
+        fps: m.fps?,
+        width: m.width?,
+        height: m.height?,
+    })
+}
+
+/// Rough predicted result of a Lighten encode: size, output frame and a
+/// time guess. Not a promise — it is calibrated from the library
+/// benchmarks (H.264 slow CRF 20 tune animation measured 0.044-0.136
+/// bits per pixel per frame at 1080p; 0.075 is the middle).
+#[derive(Clone, Copy, Debug)]
+pub struct LightEstimate {
+    pub bytes: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub encode_secs: f64,
+}
+
+pub fn estimate_light_copy(opts: &LightenOpts, meta: &LightMeta) -> LightEstimate {
+    let out_w = if opts.max_width == 0 {
+        meta.width
+    } else {
+        meta.width.min(opts.max_width)
+    };
+    let scale = f64::from(out_w) / f64::from(meta.width.max(1));
+    let out_h = (((f64::from(meta.height) * scale) / 2.0).round() * 2.0).max(2.0) as u32;
+    let out_fps = match opts.fps_cap {
+        Some(cap) if cap > 0 && meta.fps > f64::from(cap) + 0.5 => f64::from(cap),
+        _ => meta.fps.max(1.0),
+    };
+    let mut bpp = 0.075_f64;
+    let (default_crf, crf_step) = match opts.codec {
+        LightenCodec::H264 => (20_i32, 0.88_f64),
+        LightenCodec::Hevc => {
+            bpp *= 0.50;
+            (24, 0.90)
+        }
+        LightenCodec::Av1 => {
+            bpp *= 0.40;
+            (34, 0.92)
+        }
+    };
+    let crf = opts.crf.clamp(14, 50) as i32;
+    bpp *= crf_step.powi(crf - default_crf);
+    bpp *= match opts.speed {
+        LightenSpeed::Fast => 1.20,
+        LightenSpeed::Balanced => 1.0,
+        LightenSpeed::Smaller => 0.95,
+    };
+    if opts.codec == LightenCodec::H264 && !opts.tune_animation {
+        bpp *= 1.10;
+    }
+    if opts.denoise {
+        bpp *= 0.94;
+    }
+    if opts.ten_bit {
+        bpp *= 0.98;
+    }
+    if out_fps < meta.fps {
+        bpp *= (out_fps / meta.fps).powf(0.25);
+    }
+    if opts.drop_audio {
+        bpp *= 0.97;
+    }
+    let bytes = bpp * f64::from(out_w) * f64::from(out_h) * out_fps * meta.duration / 8.0;
+    // Encode speed in pixels per second (measured around 1080p on this
+    // machine: x264 slow ~55 Mpx/s, x265 medium ~50, x265 slow ~15,
+    // SVT-AV1 preset 6 ~45; the rest are extrapolated).
+    let mpx_per_s = match (opts.codec, opts.speed) {
+        (LightenCodec::H264, LightenSpeed::Fast) => 70.0,
+        (LightenCodec::H264, LightenSpeed::Balanced) => 55.0,
+        (LightenCodec::H264, LightenSpeed::Smaller) => 38.0,
+        (LightenCodec::Hevc, LightenSpeed::Fast) => 55.0,
+        (LightenCodec::Hevc, LightenSpeed::Balanced) => 48.0,
+        (LightenCodec::Hevc, LightenSpeed::Smaller) => 15.0,
+        (LightenCodec::Av1, LightenSpeed::Fast) => 60.0,
+        (LightenCodec::Av1, LightenSpeed::Balanced) => 40.0,
+        (LightenCodec::Av1, LightenSpeed::Smaller) => 8.0,
+    };
+    let frames = meta.duration * out_fps;
+    let encode_secs = 1.5 + f64::from(out_w) * f64::from(out_h) * frames / (mpx_per_s * 1_000_000.0);
+    LightEstimate {
+        bytes,
+        width: out_w,
+        height: out_h,
+        fps: out_fps,
+        encode_secs,
+    }
+}
+
+/// Video duration (seconds), source frame rate, width and height via
+/// `ffprobe`, for the encode progress bar, the fps-cap check and the
+/// size estimate. Each field is `None` when ffprobe is missing or the
+/// file does not report it — the bar then sits at 0 until ffmpeg
+/// finishes, and no fps filter is added.
+fn probe_media(path: &Path) -> MediaProbe {
+    let mut out = MediaProbe {
+        duration: None,
+        fps: None,
+        width: None,
+        height: None,
+    };
     let mut cmd = std::process::Command::new("ffprobe");
     cmd.args([
         "-v",
@@ -415,7 +538,7 @@ fn probe_media(path: &Path) -> (Option<f64>, Option<f64>) {
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=r_frame_rate:format=duration",
+        "stream=r_frame_rate,width,height:format=duration",
         "-of",
         "default=noprint_wrappers=1",
     ])
@@ -424,31 +547,35 @@ fn probe_media(path: &Path) -> (Option<f64>, Option<f64>) {
     .stdout(std::process::Stdio::piped())
     .stderr(std::process::Stdio::null());
     hide_console(&mut cmd);
-    let Ok(out) = cmd.output() else {
-        return (None, None);
+    let Ok(raw) = cmd.output() else {
+        return out;
     };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut duration = None;
-    let mut fps = None;
+    let text = String::from_utf8_lossy(&raw.stdout);
     for line in text.lines() {
         let Some((key, value)) = line.trim().split_once('=') else {
             continue;
         };
-        if key == "duration" {
-            duration = value
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|d| d.is_finite() && *d > 0.0);
-        } else if key == "r_frame_rate" {
-            fps = value.trim().split_once('/').and_then(|(num, den)| {
-                let num = num.parse::<f64>().ok()?;
-                let den = den.parse::<f64>().ok()?;
-                (num > 0.0 && den > 0.0).then_some(num / den)
-            });
+        let value = value.trim();
+        match key {
+            "duration" => {
+                out.duration = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|d| d.is_finite() && *d > 0.0);
+            }
+            "r_frame_rate" => {
+                out.fps = value.split_once('/').and_then(|(num, den)| {
+                    let num = num.parse::<f64>().ok()?;
+                    let den = den.parse::<f64>().ok()?;
+                    (num > 0.0 && den > 0.0).then_some(num / den)
+                });
+            }
+            "width" => out.width = value.parse::<u32>().ok().filter(|w| *w > 0),
+            "height" => out.height = value.parse::<u32>().ok().filter(|h| *h > 0),
+            _ => {}
         }
     }
-    (duration, fps)
+    out
 }
 
 /// A console child of this GUI app would flash its own terminal window;
@@ -1257,6 +1384,29 @@ impl Settings {
             // H.264 High 10 has no hardware decode path; the UI hides the
             // toggle there, and this keeps a stale value harmless.
             ten_bit: self.lighten_ten_bit && codec != LightenCodec::H264,
+        }
+    }
+
+    /// Which named Lighten preset the stored options match, or "custom"
+    /// when any knob has been moved off a preset.
+    pub fn lighten_preset(&self) -> &'static str {
+        let common = self.lighten_width == "screen"
+            && self.lighten_audio == "keep"
+            && !self.lighten_denoise
+            && !self.lighten_ten_bit
+            && self.lighten_tune_animation;
+        if !common {
+            return "custom";
+        }
+        match (
+            self.lighten_codec.as_str(),
+            self.lighten_speed.as_str(),
+            self.lighten_fps.as_str(),
+        ) {
+            ("h264", "balanced", "source") if self.lighten_crf_h264 == 20 => "compatible",
+            ("hevc", "balanced", "source") if self.lighten_crf_hevc == 24 => "small",
+            ("hevc", "smaller", "30") if self.lighten_crf_hevc == 26 => "smallest",
+            _ => "custom",
         }
     }
 }

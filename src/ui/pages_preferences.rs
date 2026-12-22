@@ -489,6 +489,119 @@ impl Studio {
             .as_ref()
             .map(|v| crate::state::light_copy_exists(v))
             .unwrap_or(false);
+        let light_preset = self.settings.lighten_preset();
+        let screen_w = self
+            .playing
+            .as_ref()
+            .map(|n| n.monitors.iter().map(|m| m.1).max().unwrap_or(2560))
+            .unwrap_or(2560);
+        let light_video = light_selected
+            .as_ref()
+            .filter(|v| crate::state::media_kind(v) == "video")
+            .cloned();
+        // One ffprobe per video feeds the size/time estimate. Inserting into
+        // `asked` first means a failed probe is not retried every render.
+        if let Some(v) = &light_video {
+            let have = self.lighten_meta.borrow().contains_key(v);
+            if !have && self.lighten_meta_asked.borrow_mut().insert(v.clone()) {
+                let src = v.clone();
+                let probe_src = src.clone();
+                cx.spawn(async move |this, cx| {
+                    let meta = cx
+                        .background_executor()
+                        .spawn(async move { crate::state::probe_light_meta(&probe_src) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(m) = meta {
+                            this.lighten_meta.borrow_mut().insert(src, m);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        let light_meta = light_video
+            .as_ref()
+            .and_then(|v| self.lighten_meta.borrow().get(v).copied());
+        let orig_bytes = light_video
+            .as_ref()
+            .and_then(|v| std::fs::metadata(v).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let estimate_opts = self.settings.lighten_opts(screen_w);
+        let estimate_row: AnyElement = match (light_video.is_some(), light_meta) {
+            (true, Some(m)) => {
+                let est = crate::state::estimate_light_copy(&estimate_opts, &m);
+                let mb = est.bytes / 1_048_576.0;
+                let size_txt = if mb >= 1.0 {
+                    format!("≈ {mb:.1} MB")
+                } else {
+                    format!("≈ {:.0} KB", est.bytes / 1024.0)
+                };
+                let pct_txt = if orig_bytes > 0 {
+                    format!(
+                        "{}% of the {:.1} MB original",
+                        (est.bytes / orig_bytes as f64 * 100.0).clamp(1.0, 999.0).round(),
+                        orig_bytes as f64 / 1_048_576.0
+                    )
+                } else {
+                    String::new()
+                };
+                let time_txt = if est.encode_secs < 60.0 {
+                    format!("~{:.0} s to encode", est.encode_secs.max(1.0))
+                } else {
+                    format!("~{:.1} min to encode", est.encode_secs / 60.0)
+                };
+                let decode = match estimate_opts.codec {
+                    crate::state::LightenCodec::H264 => "plays on any PC",
+                    crate::state::LightenCodec::Hevc => "needs HEVC hardware decode",
+                    crate::state::LightenCodec::Av1 => "needs AV1 hardware decode",
+                };
+                v_flex()
+                    .w_full()
+                    .gap_0p5()
+                    .px_2()
+                    .py_1p5()
+                    .rounded(px(6.))
+                    .bg(p.tile_bg)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .items_baseline()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(format!("Estimated copy: {size_txt}")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text_secondary)
+                                    .child(pct_txt),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child(format!(
+                                "{}×{} · {:.0} fps · {time_txt} · {decode}",
+                                est.width, est.height, est.fps
+                            )),
+                    )
+                    .into_any_element()
+            }
+            (true, None) => div()
+                .text_xs()
+                .text_color(p.text_secondary)
+                .child("Estimating copy size…")
+                .into_any_element(),
+            _ => div().into_any_element(),
+        };
         let codec_cur = self.settings.lighten_codec.clone();
         let (crf_idx, crf_cur) = match codec_cur.as_str() {
             "hevc" => (1usize, self.settings.lighten_crf_hevc),
@@ -713,52 +826,127 @@ impl Studio {
                 ))
                 .into_any_element(),
         );
+        let preset_row = v_flex()
+            .w_full()
+            .gap_1()
+            .child(opt_label("Preset · how small the copy should be".into()))
+            .child(Self::pref_segment(
+                &p,
+                "pref-light-preset",
+                &[
+                    ("compatible", "Plays anywhere"),
+                    ("small", "Small"),
+                    ("smallest", "Smallest"),
+                    ("custom", "Custom"),
+                ],
+                light_preset,
+                cx,
+                |this, v| {
+                    // "custom" is a computed state; clicking it changes nothing.
+                    if v != "custom" {
+                        this.apply_lighten_preset(v);
+                    }
+                },
+            ))
+            .child(opt_label(match light_preset {
+                "compatible" => {
+                    "H.264 · plays on any PC, still smaller than the original.".into()
+                }
+                "small" => {
+                    "HEVC · about half the H.264 size. Needs a GPU that decodes HEVC.".into()
+                }
+                "smallest" => {
+                    "HEVC, lower quality and 30 fps · smallest preset, slowest to encode.".into()
+                }
+                _ => "Your own mix, using the settings below.".into(),
+            }));
+        let adv_open = self.lighten_advanced_open;
+        let adv_toggle = h_flex()
+            .id("pref-light-adv")
+            .w_full()
+            .gap_1()
+            .items_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(p.hover))
+            .child(glyph(
+                if adv_open { '\u{E70E}' } else { '\u{E70D}' },
+                10.,
+                p.text_secondary,
+            ))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(p.text)
+                    .child("Advanced settings"),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.lighten_advanced_open = !this.lighten_advanced_open;
+                cx.notify();
+            }));
+        let light_switch = h_flex()
+            .w_full()
+            .gap_2()
+            .items_center()
+            .child(
+                self.switch_control(
+                    &p,
+                    "pref-light-copies",
+                    self.settings.use_light_copies,
+                    cx,
+                    |this, cx| {
+                        this.settings.use_light_copies = !this.settings.use_light_copies;
+                        save_settings(&this.settings);
+                        this.send_engine_settings_pending = true;
+                        this.replay_selected(cx);
+                        cx.notify();
+                    },
+                )
+                .into_any_element(),
+            )
+            .child(div().flex_1().min_w_0().into_any_element())
+            .child(
+                Self::card_button(
+                    &p,
+                    "pref-light-make",
+                    if light_has {
+                        "Re-make lighter copy…".into()
+                    } else {
+                        "Make lighter copy…".into()
+                    },
+                    cx,
+                    move |this, cx| {
+                        if let Some(v) = light_selected.clone() {
+                            if crate::state::media_kind(&v) == "video" {
+                                this.make_light_for(&v, cx);
+                            } else {
+                                this.toast("Lighter copies are for video files only", cx);
+                            }
+                        } else {
+                            this.toast("Pick a wallpaper in the library first", cx);
+                        }
+                    },
+                )
+                .into_any_element(),
+            )
+            .into_any_element();
+        let lighten_body = v_flex()
+            .w_full()
+            .gap_3()
+            .child(light_switch)
+            .child(preset_row)
+            .child(estimate_row)
+            .child(adv_toggle);
+        let lighten_body = if adv_open {
+            lighten_body.children(lighten_opts)
+        } else {
+            lighten_body
+        };
         let lighten_card = Self::card_block(
             &p,
             "Lighter copies",
             &light_desc,
-            v_flex().w_full().gap_3().children([
-                h_flex().w_full().gap_2().items_center().children([
-                    self.switch_control(
-                        &p,
-                        "pref-light-copies",
-                        self.settings.use_light_copies,
-                        cx,
-                        |this, cx| {
-                            this.settings.use_light_copies =
-                                !this.settings.use_light_copies;
-                            save_settings(&this.settings);
-                            this.send_engine_settings_pending = true;
-                            this.replay_selected(cx);
-                            cx.notify();
-                        },
-                    ).into_any_element(),
-                    div().flex_1().min_w_0().into_any_element(),
-                    Self::card_button(
-                        &p,
-                        "pref-light-make",
-                        if light_has {
-                            "Re-make lighter copy…".into()
-                        } else {
-                            "Make lighter copy…".into()
-                        },
-                        cx,
-                        move |this, cx| {
-                            if let Some(v) = light_selected.clone() {
-                                if crate::state::media_kind(&v) == "video" {
-                                    this.make_light_for(&v, cx);
-                                } else {
-                                    this.toast("Lighter copies are for video files only", cx);
-                                }
-                            } else {
-                                this.toast("Pick a wallpaper in the library first", cx);
-                            }
-                        },
-                    ).into_any_element(),
-                ]).into_any_element(),
-            ])
-            .children(lighten_opts)
-            .into_any_element(),
+            lighten_body.into_any_element(),
         );
 
         let audio_card = Self::card(

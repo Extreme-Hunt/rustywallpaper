@@ -381,6 +381,16 @@ pub(crate) struct Studio {
     pub(crate) light_pct: Option<u32>,
     /// The encode's progress counter; the ticker copies it into light_pct.
     pub(crate) light_atom: Arc<std::sync::atomic::AtomicU32>,
+    /// Preferences > Lighter copies: source metadata for the size/time
+    /// estimate (one ffprobe per video); asked = already probed or in flight.
+    pub(crate) lighten_meta: std::cell::RefCell<
+        std::collections::HashMap<PathBuf, crate::state::LightMeta>,
+    >,
+    pub(crate) lighten_meta_asked: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
+    /// Advanced encode controls expanded.
+    pub(crate) lighten_advanced_open: bool,
+    /// A preset click changed the CRF values; render pushes them to the sliders.
+    pub(crate) lighten_sliders_sync: bool,
     /// Preferences > Updates: a check is running off the UI thread.
     /// Displays page: a per-monitor fit changed since the last assign
     /// send; sync_monitor_assignments must send even when the monitor ->
@@ -1384,6 +1394,10 @@ impl Studio {
             busy: None,
             light_pct: None,
             light_atom: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            lighten_meta: std::cell::RefCell::new(std::collections::HashMap::new()),
+            lighten_meta_asked: std::cell::RefCell::new(std::collections::HashSet::new()),
+            lighten_advanced_open: false,
+            lighten_sliders_sync: false,
             monitor_fits_dirty: false,
             wallpaper_props: crate::state::load_wallpaper_props(),
             wp_props_seen: None,
@@ -3583,6 +3597,42 @@ impl Studio {
         }
     }
 
+    /// One of the simple Lighten presets: sets every encoder knob so the
+    /// user does not have to pick codec/CRF/width by hand. The advanced
+    /// controls then show the values the preset chose and can still be
+    /// adjusted ("custom").
+    pub(crate) fn apply_lighten_preset(&mut self, preset: &str) {
+        let s = &mut self.settings;
+        s.lighten_audio = "keep".into();
+        s.lighten_denoise = false;
+        s.lighten_ten_bit = false;
+        s.lighten_tune_animation = true;
+        s.lighten_width = "screen".into();
+        match preset {
+            "compatible" => {
+                s.lighten_codec = "h264".into();
+                s.lighten_crf_h264 = 20;
+                s.lighten_speed = "balanced".into();
+                s.lighten_fps = "source".into();
+            }
+            "small" => {
+                s.lighten_codec = "hevc".into();
+                s.lighten_crf_hevc = 24;
+                s.lighten_speed = "balanced".into();
+                s.lighten_fps = "source".into();
+            }
+            "smallest" => {
+                s.lighten_codec = "hevc".into();
+                s.lighten_crf_hevc = 26;
+                s.lighten_speed = "smaller".into();
+                s.lighten_fps = "30".into();
+            }
+            // "custom" is a display state, not a click target.
+            _ => return,
+        }
+        self.lighten_sliders_sync = true;
+    }
+
     /// Keeps the Lighten progress bar live: ffmpeg runs on a background
     /// thread and this copies its percent into the window every 150 ms
     /// while the job is running (busy == "lighten").
@@ -4194,6 +4244,20 @@ impl Render for Studio {
             if self.widget_y_state.read(cx).value() == oy.to_string() {
                 self.widget_y_state
                     .update(cx, |st, cx| st.set_value(&ny.to_string(), window, cx));
+            }
+        }
+        if self.lighten_sliders_sync {
+            self.lighten_sliders_sync = false;
+            let crfs = [
+                self.settings.lighten_crf_h264,
+                self.settings.lighten_crf_hevc,
+                self.settings.lighten_crf_av1,
+            ];
+            for (i, st) in self.lighten_crf_sliders.iter().enumerate() {
+                let v = crfs[i] as f32;
+                st.update(cx, |st, cx| {
+                    let _ = st.set_value(SliderValue::Single(v), window, cx);
+                });
             }
         }
         if self.props_slider_sync {
