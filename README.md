@@ -31,7 +31,8 @@ cargo build --release
 Binaries: `rustywallpaper.exe` (studio) and `rustywallpaper-engine.exe` beside it (usually set
 `CARGO_TARGET_DIR` to keep the build off the system drive). Run the studio; it starts the resident
 stub and the engine when needed. Studio flags: `--selector` opens the wallpaper picker straight
-away, `--resident` runs the tray and hotkey stub without a window.
+away, `--resident` runs the tray and hotkey stub without a window, `--export-setup` writes the
+setup file (`Documents\RustyWallpaper-setup.json`) and exits, and `--import-setup` reads it back.
 
 ## Engine verbs
 

@@ -3432,63 +3432,22 @@ impl Studio {
     /// Writes the studio setup (settings, widget layouts, playlists,
     /// favorites, library file names) to the setup file. Media stays put.
     pub(crate) fn export_setup(&self) -> Result<String, String> {
-        use serde_json::json;
-        let dir = state::dir();
-        let read_json = |name: &str| -> serde_json::Value {
-            std::fs::read_to_string(dir.join(name))
-                .ok()
-                .and_then(|t| serde_json::from_str(&t).ok())
-                .unwrap_or(serde_json::Value::Null)
-        };
         let files: Vec<String> = self
             .videos
             .iter()
             .filter_map(|v| v.file_name().map(|n| n.to_string_lossy().into_owned()))
             .collect();
-        let bundle = json!({
-            "app": "RustyWallpaper",
-            "schema": 1,
-            "settings": self.settings,
-            "widget_profiles": read_json("widget-profiles.json"),
-            "playlists": read_json("playlists.json"),
-            "favorites": read_json("favorites.json"),
-            "library_files": files,
-        });
-        let path = setup_export_path();
-        std::fs::write(
-            &path,
-            serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
-        Ok(path.to_string_lossy().into_owned())
+        write_setup_file(&self.settings, &files)
     }
 
-    /// Reads the setup file back: settings replace the current ones, widget
-    /// layouts, playlists and favorites are restored, and the count of
-    /// library files the backup names that are missing here is reported.
+    /// Reads the setup file back and applies it to the live studio: settings
+    /// replace the current ones (the look takes effect at once through the
+    /// same setters the Preferences controls use), widget layouts, playlists
+    /// and favorites are reloaded, and the count of library files the backup
+    /// names that are missing here is reported.
     pub(crate) fn import_setup(&mut self, cx: &mut Context<Self>) -> Result<String, String> {
-        let path = setup_export_path();
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-        let bundle: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("Not a setup file: {e}"))?;
-        if bundle.get("app").and_then(|v| v.as_str()) != Some("RustyWallpaper") {
-            return Err("That file is not a RustyWallpaper setup file".into());
-        }
-        let dir = state::dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let settings: Settings = serde_json::from_value(
-            bundle
-                .get("settings")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        )
-        .unwrap_or_default();
+        let (settings, missing) = read_setup_file()?;
         self.settings = settings;
-        save_settings(&self.settings);
-        // The restored look takes effect now, not on the next launch: accent,
-        // font family and text size go through the same setters the
-        // Preferences controls use.
         if let Some(rgb) = crate::state::parse_hex_color(&self.settings.accent_color) {
             if self.look.accent_base != rgb {
                 self.set_accent_color(rgb, cx);
@@ -3502,50 +3461,16 @@ impl Studio {
         if self.look.text_px != crate::state::rem_for_percent(pct) {
             self.set_text_percent(pct, cx);
         }
-        if let Some(v) = bundle.get("widget_profiles").filter(|v| v.is_object()) {
-            if let Ok(t) = serde_json::to_string_pretty(v) {
-                let _ = std::fs::write(dir.join("widget-profiles.json"), t);
-            }
-            self.widget_profiles = load_widget_profiles();
-            self.widget_edit = WidgetLayoutKey::General;
-            self.widgets_cfg = Some(self.widget_profiles.general.clone());
-            self.widget_sel = None;
-            self.last_engine_doc = None;
-        }
-        if let Some(v) = bundle.get("playlists").filter(|v| v.is_array()) {
-            if let Ok(t) = serde_json::to_string_pretty(v) {
-                let _ = std::fs::write(dir.join("playlists.json"), t);
-            }
-            self.playlists = load_playlists();
-            self.playlist_sel = None;
-        }
-        if let Some(v) = bundle.get("favorites").filter(|v| v.is_array()) {
-            if let Ok(t) = serde_json::to_string_pretty(v) {
-                let _ = std::fs::write(dir.join("favorites.json"), t);
-            }
-            self.favorites = state::favorite_paths();
-        }
-        let missing = bundle
-            .get("library_files")
-            .and_then(|v| v.as_array())
-            .map(|files| {
-                files
-                    .iter()
-                    .filter_map(|f| f.as_str())
-                    .filter(|name| !state::library_dir().join(name).is_file())
-                    .count()
-            })
-            .unwrap_or(0);
+        self.widget_profiles = load_widget_profiles();
+        self.widget_edit = WidgetLayoutKey::General;
+        self.widgets_cfg = Some(self.widget_profiles.general.clone());
+        self.widget_sel = None;
+        self.last_engine_doc = None;
+        self.playlists = load_playlists();
+        self.playlist_sel = None;
+        self.favorites = state::favorite_paths();
         self.props_slider_sync = true;
-        Ok(if missing > 0 {
-            format!(
-                "Setup imported. {missing} {} in the backup {} not on this PC.",
-                if missing == 1 { "library file" } else { "library files" },
-                if missing == 1 { "is" } else { "are" }
-            )
-        } else {
-            "Setup imported".to_string()
-        })
+        Ok(setup_summary(missing))
     }
 
     /// Frame-rust's "Reset Properties": drops the selected wallpaper's
@@ -5813,6 +5738,99 @@ pub(crate) fn setup_export_path() -> std::path::PathBuf {
     base.join("RustyWallpaper-setup.json")
 }
 
+/// Builds the setup bundle and writes it to the setup file. `library_files`
+/// are the library file names; the media files themselves are not copied.
+pub(crate) fn write_setup_file(settings: &Settings, library_files: &[String]) -> Result<String, String> {
+    use serde_json::json;
+    let dir = state::dir();
+    let read_json = |name: &str| -> serde_json::Value {
+        std::fs::read_to_string(dir.join(name))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(serde_json::Value::Null)
+    };
+    let bundle = json!({
+        "app": "RustyWallpaper",
+        "schema": 1,
+        "settings": settings,
+        "widget_profiles": read_json("widget-profiles.json"),
+        "playlists": read_json("playlists.json"),
+        "favorites": read_json("favorites.json"),
+        "library_files": library_files,
+    });
+    let path = setup_export_path();
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Reads the setup file back, replaces settings.json and the widget layout,
+/// playlist and favorite files, and returns the restored settings plus the
+/// number of library files the backup names that are missing on this PC.
+pub(crate) fn read_setup_file() -> Result<(Settings, usize), String> {
+    let path = setup_export_path();
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let bundle: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("Not a setup file: {e}"))?;
+    if bundle.get("app").and_then(|v| v.as_str()) != Some("RustyWallpaper") {
+        return Err("That file is not a RustyWallpaper setup file".into());
+    }
+    let dir = state::dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let settings: Settings = serde_json::from_value(
+        bundle
+            .get("settings")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+    )
+    .unwrap_or_default();
+    save_settings(&settings);
+    if let Some(v) = bundle.get("widget_profiles").filter(|v| v.is_object()) {
+        if let Ok(t) = serde_json::to_string_pretty(v) {
+            let _ = std::fs::write(dir.join("widget-profiles.json"), t);
+        }
+    }
+    if let Some(v) = bundle.get("playlists").filter(|v| v.is_array()) {
+        if let Ok(t) = serde_json::to_string_pretty(v) {
+            let _ = std::fs::write(dir.join("playlists.json"), t);
+        }
+    }
+    if let Some(v) = bundle.get("favorites").filter(|v| v.is_array()) {
+        if let Ok(t) = serde_json::to_string_pretty(v) {
+            let _ = std::fs::write(dir.join("favorites.json"), t);
+        }
+    }
+    let missing = bundle
+        .get("library_files")
+        .and_then(|v| v.as_array())
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|f| f.as_str())
+                .filter(|name| !state::library_dir().join(name).is_file())
+                .count()
+        })
+        .unwrap_or(0);
+    Ok((settings, missing))
+}
+
+/// The toast and CLI line that follows a setup import.
+pub(crate) fn setup_summary(missing: usize) -> String {
+    if missing > 0 {
+        format!(
+            "Setup imported. {missing} {} in the backup {} not on this PC.",
+            if missing == 1 { "library file" } else { "library files" },
+            if missing == 1 { "is" } else { "are" }
+        )
+    } else {
+        "Setup imported".to_string()
+    }
+}
+
 /// The window frame the studio opens with: the remembered one if it still
 /// overlaps a connected display and clears the 1100x660 minimum, else the
 /// centred 1280x780 default.
@@ -5856,6 +5874,36 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--resident") {
         std::process::exit(resident::run());
+    }
+    // Setup backup without a window: same files and format as the Links tab.
+    if args.iter().any(|a| a == "--export-setup") {
+        let settings = state::load_settings();
+        let files: Vec<String> = state::scan_library()
+            .iter()
+            .filter_map(|v| v.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        match write_setup_file(&settings, &files) {
+            Ok(path) => {
+                println!("{path}");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if args.iter().any(|a| a == "--import-setup") {
+        match read_setup_file() {
+            Ok((_, missing)) => {
+                println!("{}", setup_summary(missing));
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
     }
     SELECTOR_AT_BOOT.store(args.iter().any(|a| a == "--selector"), std::sync::atomic::Ordering::Relaxed);
     // The tray/hotkey stub outlives this process; spawn it now so
