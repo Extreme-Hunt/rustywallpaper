@@ -172,9 +172,9 @@ pub(crate) struct Studio {
     fit: Fit,
     playing: Option<engine::Now>,
     note: Option<String>,
-    /// LiteWallpaper's inspector tab: INSPECTOR_TAB_PLAYBACK or INSPECTOR_TAB_ADJUST
+    /// The inspector tab: INSPECTOR_TAB_PLAYBACK or INSPECTOR_TAB_ADJUST
     inspector_tab: i32,
-    /// Current LiteWallpaper page: PAGE_WALLPAPER or PAGE_PREFERENCES (the rest stay disabled)
+    /// Current page: PAGE_WALLPAPER or PAGE_PREFERENCES (the rest stay disabled)
     page: i32,
     /// Library search text (the sidebar search field)
     search_state: Entity<InputState>,
@@ -4590,7 +4590,7 @@ impl Render for Studio {
         let hover = p.hover;
         let sel = p.selection;
 
-        // Flex shell (2026-12-21): the vendored LiteWallpaper rect table
+        // Flex shell (2026-12-21): the vendored rect table
         // (`layout::layout`) no longer places the studio's chrome — the
         // sidebar and columns are flex panes that breathe with
         // the window instead of clipping at one size. `sc` survives only

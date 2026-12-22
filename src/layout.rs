@@ -1,5 +1,5 @@
-//! Vendored from LiteWallpaper (HM-dev3/lite-wallpaper, crates/litewall-ui/src/layout.rs) — the
-//! layout geometry the RustyWallpaper studio draws with, unmodified.
+//! The layout geometry the RustyWallpaper studio draws with, kept unmodified from the
+//! vendored engine source (`crates/litewall-ui/src/layout.rs`).
 //! Pure DIP geometry: no HWND, settings, IPC or library operations.
 
 use crate::social_links::{SocialLinks, WallpaperSources};

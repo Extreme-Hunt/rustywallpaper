@@ -1039,7 +1039,7 @@ pub fn middle_truncate(name: &str, max: usize) -> String {
 }
 
 /// The studio's own settings (`%LOCALAPPDATA%\RustyWallpaper\settings.json`), handed to the
-/// engine on Apply: LiteWallpaper's speed, transition, fps cap and pause rules.
+/// engine on Apply: speed, transition, fps cap and pause rules.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     #[serde(default = "one")]
@@ -1055,7 +1055,7 @@ pub struct Settings {
     pub pause_apps: Vec<String>,
     #[serde(default = "yes")]
     pub pause_fullscreen: bool,
-    /// LiteWallpaper's Adjust tab: brightness, contrast, saturation, hue, sharpness (-100..=100)
+    /// The Adjust tab: brightness, contrast, saturation, hue, sharpness (-100..=100)
     #[serde(default)]
     pub visual: [f64; 5],
     /// Inspector TARGET combo: "all" displays or "primary" only (studio-side, persisted)
@@ -1190,7 +1190,7 @@ pub struct Settings {
     #[serde(default = "yes")]
     pub audio_muted: bool,
     /// Library presentation (WE-shaped studio): `false` = list rows
-    /// (LiteWallpaper default), `true` = 2-column thumbnail grid.
+    /// (the default), `true` = 2-column thumbnail grid.
     #[serde(default)]
     pub library_grid: bool,
     /// Library tile density (frame-rust's S/M/L): 0 compact (158px),
@@ -1667,8 +1667,8 @@ pub fn engine_settings(s: &Settings) -> serde_json::Value {
     })
 }
 
-/// The frame-0 poster the runtime requires for a video, made with the vendored LiteWallpaper
-/// codec path (`make_preview`: Media Foundation frame 0 → PNG, at most 1280×720).
+/// The frame-0 poster the runtime requires for a video, made with the engine's codec path
+/// (`make_preview`: Media Foundation frame 0 → PNG, at most 1280×720).
 pub fn poster_path(video: &Path) -> PathBuf {
     if matches!(media_kind(video), "web" | "scene") {
         // The project folder's own preview image is the best tile art; a

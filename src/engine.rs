@@ -1,4 +1,4 @@
-//! The engine link. `rustywallpaper-engine.exe` is the vendored LiteWallpaper runtime
+//! The engine link. `rustywallpaper-engine.exe` is the engine runtime
 //! (`vendor/litewall/runtime`). The studio talks to the resident runtime over its command
 //! pipe directly (`litewall_win::ipc::send_command`) — no process spawn per action; only
 //! when nothing is running does it start the exe (the CLI becomes the resident runtime).

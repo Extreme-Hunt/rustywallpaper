@@ -25,7 +25,7 @@ jobs:
         run: cargo build --release -p rustywallpaper -p litewall-runtime
 
       # playback_settings_validation_and_round_trip is a known failure in the
-      # vendored LiteWallpaper tests: the defaults and the Balanced preset
+      # vendored engine tests: the defaults and the Balanced preset
       # disagree on battery_fps_cap (0 vs 24) and buffered_frames (4 vs 2).
       - name: Core tests
         run: cargo test -p litewall-core -- --skip playback_settings_validation_and_round_trip

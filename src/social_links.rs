@@ -1,6 +1,6 @@
-//! Creator links + wallpaper sources (shape vendored from LiteWallpaper).
+//! Creator links + wallpaper sources.
 //! Central, immutable registry. Creator links are Noah's (@pham-noah +
-//! his community Discord); the old HM-dev3/@hasib_on profiles are gone.
+//! his community Discord); the earlier profiles are gone.
 //!
 //! This is the single source of truth for profile names, handles and URLs.
 //! The UI maps `platform` to a monochrome icon; the registry stores no icons.

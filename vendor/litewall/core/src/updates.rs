@@ -368,16 +368,16 @@ mod tests {
 
     #[test]
     fn cloudflare_and_github_manifests_parse_safely() {
-        let cf = r####"{"version":"2.2.0","url":"https://github.com/HM-dev3/lite-wallpaper/releases/latest","notes":"### Performance update\nFaster shader load"}"####;
+        let cf = r####"{"version":"2.2.0","url":"https://github.com/pham-noah/rustywallpaper/releases/latest","notes":"### Performance update\nFaster shader load"}"####;
         let info = parse_release_manifest(cf).expect("cf manifest");
         assert_eq!(info.version, "2.2.0");
         assert_eq!(
             info.url,
-            "https://github.com/HM-dev3/lite-wallpaper/releases/latest"
+            "https://github.com/pham-noah/rustywallpaper/releases/latest"
         );
         assert_eq!(info.notes, "Performance update");
 
-        let gh = r#"{"tag_name":"v3.0.0","html_url":"https://github.com/HM-dev3/lite-wallpaper/releases/tag/v3.0.0","body":"\uFEFF## RustyWallpaper 3.0.0\nAdaptive CPU Engine, Glass Taskbar, 31 Widgets & Smooth Crossfade!\n\n### Highlights\n- **Adaptive Engine:** Auto-scales GPU/CPU budget on older laptops.\n- **Smooth Crossfade:** Hardware transition between wallpapers (#9).\n- `RustyWallpaper-3.0.0-Setup.exe` — Windows installer\n- See [CHANGELOG.md](https://github.com/HM-dev3/lite-wallpaper/blob/main/CHANGELOG.md) for more.","draft":false,"prerelease":false}"#;
+        let gh = r#"{"tag_name":"v3.0.0","html_url":"https://github.com/pham-noah/rustywallpaper/releases/tag/v3.0.0","body":"\uFEFF## RustyWallpaper 3.0.0\nAdaptive CPU Engine, Glass Taskbar, 31 Widgets & Smooth Crossfade!\n\n### Highlights\n- **Adaptive Engine:** Auto-scales GPU/CPU budget on older laptops.\n- **Smooth Crossfade:** Hardware transition between wallpapers (#9).\n- `RustyWallpaper-3.0.0-Setup.exe` — Windows installer\n- See [CHANGELOG.md](https://github.com/pham-noah/rustywallpaper/blob/main/CHANGELOG.md) for more.","draft":false,"prerelease":false}"#;
         let info_gh = parse_release_manifest(gh).expect("gh manifest");
         assert_eq!(info_gh.version, "3.0.0");
         assert_eq!(
@@ -397,7 +397,7 @@ mod tests {
         let unsafe_url = r#"{"version":"2.9.0","url":"http://127.0.0.1/evil.exe"}"#;
         assert!(parse_release_manifest(unsafe_url).is_none());
 
-        let draft = r#"{"tag_name":"v2.9.0","html_url":"https://github.com/HM-dev3/lite-wallpaper/releases","draft":true}"#;
+        let draft = r#"{"tag_name":"v2.9.0","html_url":"https://github.com/pham-noah/rustywallpaper/releases","draft":true}"#;
         assert!(parse_release_manifest(draft).is_none());
     }
 
@@ -408,7 +408,7 @@ mod tests {
             last_notified_version: "2.2.0".into(),
             available: Some(UpdateInfo {
                 version: "2.2.0".into(),
-                url: "https://github.com/HM-dev3/lite-wallpaper/releases/latest".into(),
+                url: "https://github.com/pham-noah/rustywallpaper/releases/latest".into(),
                 notes: "New release".into(),
                 details: vec![
                     "Smooth crossfade transitions".into(),
@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn v301_release_notes_parse_cleanly_for_v300_and_v210_clients() {
-        let manifest = r###"{"tag_name":"v3.0.1","html_url":"https://github.com/HM-dev3/lite-wallpaper/releases/tag/v3.0.1","body":"## Bug-Fix Update: Start Menu & Phone Link Clipping, Multi-Monitor HUD & Stability\n\n### Fixes in 3.0.1\n- Start Menu & Phone Link (#17): Fixed left/right/bottom clipping across DPIs and companion panels.\n- Multi-Monitor HUD (#17): Live taskbar bounds prevent overlapping Start, Search, and Widgets.\n- Smart App Control (#17): Clean policy-block fallback, tray notice, and unblocked installs.\n- Single-Instance Activation: Reliable Studio window focus when runtime is already running.\n- Recent Fixes (#10-#12): RustyFiles compatibility, radial wheel auto-hide, and portrait displays.\n\n### Downloads\n| File | Platform / Purpose |\n| --- | --- |\n| `RustyWallpaper-3.0.1-Setup.exe` | Windows x64 installer |","draft":false,"prerelease":false}"###;
+        let manifest = r###"{"tag_name":"v3.0.1","html_url":"https://github.com/pham-noah/rustywallpaper/releases/tag/v3.0.1","body":"## Bug-Fix Update: Start Menu & Phone Link Clipping, Multi-Monitor HUD & Stability\n\n### Fixes in 3.0.1\n- Start Menu & Phone Link (#17): Fixed left/right/bottom clipping across DPIs and companion panels.\n- Multi-Monitor HUD (#17): Live taskbar bounds prevent overlapping Start, Search, and Widgets.\n- Smart App Control (#17): Clean policy-block fallback, tray notice, and unblocked installs.\n- Single-Instance Activation: Reliable Studio window focus when runtime is already running.\n- Recent Fixes (#10-#12): RustyFiles compatibility, radial wheel auto-hide, and portrait displays.\n\n### Downloads\n| File | Platform / Purpose |\n| --- | --- |\n| `RustyWallpaper-3.0.1-Setup.exe` | Windows x64 installer |","draft":false,"prerelease":false}"###;
         let info = parse_release_manifest(manifest).expect("v3.0.1 manifest");
         assert_eq!(info.version, "3.0.1");
         assert!(is_newer("3.0.0", &info.version));

@@ -4,8 +4,8 @@
 //! fullscreen via `SHQueryUserNotificationState`, power flags via
 //! `GetSystemPowerStatus`, foreground window geometry via DWM extended
 //! frame bounds, and maximized-monitor enumeration with cloaked/overlay
-//! filtering. What the signals *mean* stays LiteWallpaper's own policy
-//! engine (`litewall_core::policy` gates + the controller's flush logic);
+//! filtering. What the signals *mean* stays the engine's own policy
+//! (`litewall_core::policy` gates + the controller's flush logic);
 //! frame-rust's `PausePolicy`/`evaluate_pause_states` are deliberately
 //! not taken over.
 //!

@@ -11,7 +11,7 @@
 //! icons.
 //!
 //! Adaptations vs. frame-rust: the host is a raw `HWND` + explicit size
-//! (LiteWallpaper's `desktop.rs` owns host windows, there is no
+//! (the runtime's `desktop.rs` owns host windows, there is no
 //! `WallpaperWindow` type), and errors ride `litewall_core::Error`.
 //! This module is library-ready; wiring an `application` wallpaper kind
 //! into the runtime is a separate product decision.
