@@ -1695,6 +1695,171 @@ impl Studio {
                         }
                         v_flex().w_full().gap_2().children(rows).into_any_element()
                     }
+                    // weather / summary city: Auto follows this PC, or a city from the list
+                    "nothing_weather" | "smart_summary" => {
+                        let cur = w.param.trim().to_string();
+                        let is_auto = cur.is_empty() || cur.eq_ignore_ascii_case("auto");
+                        let query = self.widget_city_query.read(cx).value().trim().to_lowercase();
+                        let menu_open = self.widget_wx_menu == Some(0);
+                        let btn = div()
+                            .id("wgt-wc-city-btn")
+                            .h(px(28.))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .rounded(px(6.))
+                            .bg(p.tile_bg)
+                            .border_1()
+                            .border_color(border)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.tile_hover))
+                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(if is_auto { "Auto".to_string() } else { cur.clone() }))
+                            .child(glyph('\u{E70D}', 10., muted))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                let open = this.widget_wx_menu != Some(0);
+                                this.widget_wx_menu = if open { Some(0) } else { None };
+                                if open {
+                                    this.widget_city_query.update(cx, |st, cx| st.set_value("", window, cx));
+                                }
+                                cx.notify();
+                            }));
+                        let mut col = v_flex().w_full().gap_1().child(btn);
+                        if menu_open {
+                            let mut items: Vec<AnyElement> = Vec::new();
+                            items.push(
+                                div()
+                                    .id("wgt-wc-auto")
+                                    .h(px(24.))
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .when(is_auto, |d| d.bg(p.selection).text_color(p.text))
+                                    .when(!is_auto, |d| d.text_color(muted).hover(|s| s.bg(p.hover)))
+                                    .child("Auto (this PC)")
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                        if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                            if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                                                inst.param = "auto".to_string();
+                                            }
+                                        }
+                                        this.widget_wx_menu = None;
+                                        this.widget_city_query.update(cx, |st, cx| st.set_value("", window, cx));
+                                        this.send_widgets_config(cx);
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            );
+                            let mut shown = 0usize;
+                            for k in litewall_core::widgets::WORLD_CITY_NAMES.iter() {
+                                if !query.is_empty() && !k.to_lowercase().contains(&query) {
+                                    continue;
+                                }
+                                shown += 1;
+                                let sel = !is_auto && cur.eq_ignore_ascii_case(k);
+                                let name = (*k).to_string();
+                                items.push(
+                                    div()
+                                        .id(format!("wgt-wc-{}", k.replace(' ', "_")))
+                                        .h(px(24.))
+                                        .px_2()
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(4.))
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .when(sel, |d| d.bg(p.selection).text_color(p.text))
+                                        .when(!sel, |d| d.text_color(muted).hover(|s| s.bg(p.hover)))
+                                        .child(name.clone())
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                            if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                                if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                                                    inst.param = name.clone();
+                                                }
+                                            }
+                                            this.widget_wx_menu = None;
+                                            this.widget_city_query.update(cx, |st, cx| st.set_value("", window, cx));
+                                            this.send_widgets_config(cx);
+                                            cx.notify();
+                                        }))
+                                        .into_any_element(),
+                                );
+                            }
+                            if shown == 0 {
+                                items.push(div().h(px(24.)).px_2().flex().items_center().text_xs().text_color(muted).child("No city matches").into_any_element());
+                            }
+                            let list = div()
+                                .id("wgt-wc-list")
+                                .w_full()
+                                .max_h(px(160.))
+                                .overflow_y_scroll()
+                                .child(v_flex().gap_0p5().children(items));
+                            col = col.child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(p.card_bg)
+                                    .p(px(2.))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h(px(26.))
+                                            .px_2()
+                                            .rounded(px(4.))
+                                            .bg(p.tile_bg)
+                                            .flex()
+                                            .items_center()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                            .child(Input::new(&self.widget_city_query).appearance(false).px_0()),
+                                    )
+                                    .child(list),
+                            );
+                        }
+                        col.into_any_element()
+                    }
+                    // photo frame: path field plus a one-click library folder
+                    "photo_frame" => {
+                        let lib = crate::state::library_dir().to_string_lossy().into_owned();
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(p.tile_bg)
+                                    .flex()
+                                    .items_center()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .child(Input::new(&self.widget_param_state).appearance(false).px_0()),
+                            )
+                            .child(Self::card_button(
+                                &p,
+                                "wgt-photo-lib",
+                                "Use library folder".into(),
+                                cx,
+                                move |this, cx| {
+                                    if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
+                                        if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
+                                            inst.param = lib.clone();
+                                        }
+                                    }
+                                    this.send_widgets_config(cx);
+                                    cx.notify();
+                                },
+                            ))
+                            .into_any_element()
+                    }
                     // default_param empty (free labels etc.) and everything else: text field
                     _ => div()
                         .w_full()
@@ -1715,19 +1880,48 @@ impl Studio {
                     "mond_clock" | "valli_clock" | "glass_pill_clock" | "flip_clock"
                         | "nothing_clock" | "nothing_twin_dials" | "sparkline_graph"
                         | "month_calendar" | "nothing_uptime" | "world_clock"
+                        | "nothing_weather" | "smart_summary" | "photo_frame"
                 );
-                let param_desc: String = if param_is_text {
-                    if param_default.is_empty() {
-                        "Type, then press Enter or click away to save.".to_string()
-                    } else {
-                        format!("Type, then press Enter or click away to save. Default: {param_default}")
+                let param_desc: String = match w.kind.as_str() {
+                    "world_clock" => "Pick up to 3 cities. LOCAL always comes first.".to_string(),
+                    "nothing_weather" | "smart_summary" => {
+                        "Auto follows this PC's weather. Or pick a city.".to_string()
                     }
-                } else if w.kind == "world_clock" {
-                    "Pick up to 3 cities. LOCAL always comes first.".to_string()
-                } else {
-                    "Applies immediately.".to_string()
+                    "photo_frame" => {
+                        "Image file or folder path for the slide show. Type, then press Enter or click away to save.".to_string()
+                    }
+                    "net_speed_ping" => {
+                        "IPv4 address the card pings, for example 1.1.1.1. Saved on Enter or click away.".to_string()
+                    }
+                    "nothing_ticker" => {
+                        "Two market symbols, comma separated, like BTC,NVDA. Saved on Enter or click away.".to_string()
+                    }
+                    "drive_vaults" => {
+                        "Drive letters, comma separated, like C,D. Empty shows every drive.".to_string()
+                    }
+                    "app_dock" => {
+                        "Entries as Name=Path or Name=URL, separated by |. Saved on Enter or click away.".to_string()
+                    }
+                    _ if param_is_text => {
+                        if param_default.is_empty() {
+                            "Type, then press Enter or click away to save.".to_string()
+                        } else {
+                            format!("Type, then press Enter or click away to save. Default: {param_default}")
+                        }
+                    }
+                    _ => "Applies immediately.".to_string(),
                 };
-                rk.push(Self::card_block(&p, param_label, &param_desc, param_control));
+                // Kinds whose renderer never reads `param` (checked in
+                // widget_render.rs / widgets.rs): an Option field there was
+                // a dead input, so the card is skipped.
+                let param_dead = matches!(
+                    w.kind.as_str(),
+                    "word_clock" | "nothing_toggles" | "control_center" | "hw_spec_card"
+                        | "thermal_power_pill" | "display_fps_badge" | "monstercat_eq"
+                );
+                if !param_dead {
+                    rk.push(Self::card_block(&p, param_label, &param_desc, param_control));
+                }
 
                 rk.push(Self::card_block(
                     &p,
