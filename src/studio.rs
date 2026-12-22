@@ -68,6 +68,10 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue}
 use palette::Palette;
 
 const FITS: [Fit; 4] = [Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center];
+/// Lighter copies ON: how long the user must stay on one wallpaper before
+/// the background copy starts, so flipping through the library does not
+/// launch a burst of encodes.
+const LIGHTEN_SETTLE_MS: u64 = 1800;
 
 
 /// A Segoe Fluent glyph at `size` px (the font Windows ships; crisp at every size, no
@@ -387,6 +391,12 @@ pub(crate) struct Studio {
         std::collections::HashMap<PathBuf, crate::state::LightMeta>,
     >,
     pub(crate) lighten_meta_asked: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
+    /// Lighter copies ON: the wallpaper waiting for a quiet beat before its
+    /// copy is encoded, and the instant that beat ends. Re-targeting (the
+    /// user flipping through wallpapers) replaces both, so only the
+    /// wallpaper the user settles on gets encoded.
+    pub(crate) lighten_pending: Option<PathBuf>,
+    pub(crate) lighten_due: Option<std::time::Instant>,
     /// Advanced encode controls expanded.
     pub(crate) lighten_advanced_open: bool,
     /// A preset click changed the CRF values; render pushes them to the sliders.
@@ -463,6 +473,20 @@ pub(crate) struct Studio {
     /// Widget editor "Name" field: writes the studio-only label map.
     pub(crate) widget_label_state: Entity<InputState>,
     pub(crate) widget_accent_state: Entity<InputState>,
+    /// Web wallpaper user-property overrides (web-props.json), keyed by
+    /// canonical project folder path.
+    pub(crate) web_props: std::collections::BTreeMap<
+        String,
+        serde_json::Map<String, serde_json::Value>,
+    >,
+    /// Inspector > Properties: the single inline value field and the
+    /// property name it is editing.
+    pub(crate) web_prop_state: Entity<InputState>,
+    pub(crate) web_prop_editing: Option<String>,
+    /// Web property changed via a segment pick (whose pick closure has no
+    /// context); render sends it to the engine on the next frame.
+    pub(crate) web_prop_send: Option<PathBuf>,
+    _web_prop_sub: Subscription,
     _widget_param_sub: Subscription,
     _widget_label_sub: Subscription,
     /// Window move/resize observer; dropping the Subscription unsubscribes,
@@ -924,6 +948,16 @@ impl Studio {
                 }
             },
         );
+        let web_prop_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Property value"));
+        let web_prop_sub = cx.subscribe(
+            &web_prop_state,
+            |this, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_state(&input, cx);
+                }
+            },
+        );
         // library.json sync off the boot path (first paint already
         // listed the names): stat every video in the background.
         cx.spawn(async move |this, cx| {
@@ -983,6 +1017,7 @@ impl Studio {
                         cx.notify();
                     }
                     this.widget_on_poll(cx);
+                    this.lighten_on_poll(cx);
                     if changed {
                         this.refresh(cx);
                     }
@@ -1396,6 +1431,8 @@ impl Studio {
             light_atom: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             lighten_meta: std::cell::RefCell::new(std::collections::HashMap::new()),
             lighten_meta_asked: std::cell::RefCell::new(std::collections::HashSet::new()),
+            lighten_pending: None,
+            lighten_due: None,
             lighten_advanced_open: false,
             lighten_sliders_sync: false,
             monitor_fits_dirty: false,
@@ -1426,6 +1463,11 @@ impl Studio {
             widget_preview_drag: None,
             widget_preview_bounds: Default::default(),
             widget_accent_state,
+            web_props: crate::state::load_web_props(),
+            web_prop_state,
+            web_prop_editing: None,
+            web_prop_send: None,
+            _web_prop_sub: web_prop_sub,
             _widget_param_sub: widget_param_sub,
             _widget_label_sub: widget_label_sub,
             _bounds_sub: cx.observe_window_bounds(window, move |this, window, cx| {
@@ -1956,6 +1998,96 @@ impl Studio {
             }
             return;
         }
+        if id == self.web_prop_state.entity_id() {
+            self.commit_web_prop(&typed, cx);
+            return;
+        }
+    }
+
+    /// Saves the inline Web property edit for the selected web wallpaper
+    /// into `web-props.json` and pushes the full property map to the
+    /// running web session.
+    pub(crate) fn commit_web_prop(&mut self, typed: &str, cx: &mut Context<Self>) {
+        let Some(name) = self.web_prop_editing.clone() else {
+            return;
+        };
+        let Some(dir) = self.selected.and_then(|i| self.videos.get(i)).cloned() else {
+            return;
+        };
+        if !dir.is_dir() {
+            return;
+        }
+        let key = std::fs::canonicalize(&dir)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| dir.to_string_lossy().into_owned());
+        let def = crate::state::web_property_defs(&dir)
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, d)| d);
+        let kind = def
+            .as_ref()
+            .and_then(|d| d.get("type"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("");
+        let value = match kind {
+            "bool" => serde_json::Value::Bool(matches!(
+                typed.to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on"
+            )),
+            "slider" => {
+                let v = typed.parse::<f64>().unwrap_or(0.0);
+                let min = def
+                    .as_ref()
+                    .and_then(|d| d.get("min"))
+                    .and_then(|m| m.as_f64())
+                    .unwrap_or(f64::MIN);
+                let max = def
+                    .as_ref()
+                    .and_then(|d| d.get("max"))
+                    .and_then(|m| m.as_f64())
+                    .unwrap_or(f64::MAX);
+                serde_json::json!(v.clamp(min, max))
+            }
+            _ => serde_json::Value::String(typed.to_string()),
+        };
+        self.web_props.entry(key).or_default().insert(name, value);
+        crate::state::save_web_props(&self.web_props);
+        self.web_prop_editing = None;
+        self.send_web_props(&dir, cx);
+        self.toast("Web property saved", cx);
+        cx.notify();
+    }
+
+    /// Sends the selected web wallpaper's property map (project defaults
+    /// overlaid with the user's edits) to the engine's web session.
+    pub(crate) fn send_web_props(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        let key = std::fs::canonicalize(dir)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| dir.to_string_lossy().into_owned());
+        let mut map = crate::state::web_property_defaults(dir);
+        if let Some(over) = self.web_props.get(&key) {
+            for (k, v) in over {
+                map.insert(k.clone(), v.clone());
+            }
+        }
+        if map.is_empty() {
+            return;
+        }
+        let payload = serde_json::Value::Object(map);
+        let verb = "web-properties".to_string();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { engine::send_config(&verb, Some(&payload)) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = res {
+                    this.note = Some(format!("Web properties failed: {e}"));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Wallpaper changed: the new live layout goes to the engine, and the
@@ -3034,16 +3166,72 @@ impl Studio {
     }
 
     /// Lighten means "always play the light copy": when the wallpaper the
-    /// user just chose has no copy yet, encode one in the background and
-    /// replay the selection once it lands, so flipping the switch needs no
-    /// second press. No-op when the switch is off or the copy exists.
+    /// user just chose has no copy yet, schedule a copy and start the
+    /// encode only after the user has stopped switching wallpapers for
+    /// `LIGHTEN_SETTLE`. Flipping through several wallpapers therefore
+    /// encodes at most the one they land on, never a burst of encodes.
     pub(crate) fn auto_light_copy(&mut self, video: &Path, cx: &mut Context<Self>) {
-        if !self.settings.use_light_copies
-            || crate::state::light_copy_exists(video)
-            || self.busy.as_deref() == Some("lighten")
-        {
+        if !self.settings.use_light_copies || crate::state::light_copy_exists(video) {
+            self.lighten_pending = None;
+            self.lighten_due = None;
             return;
         }
+        self.lighten_pending = Some(video.to_path_buf());
+        self.lighten_due = Some(
+            std::time::Instant::now() + std::time::Duration::from_millis(LIGHTEN_SETTLE_MS),
+        );
+        cx.notify();
+    }
+
+    /// Called from the status poll: once the user has settled for
+    /// `LIGHTEN_SETTLE_MS` on one wallpaper and no encode is running,
+    /// start the background copy for it. A pending item that no longer
+    /// matches what is playing/selected is dropped (user moved on).
+    pub(crate) fn lighten_on_poll(&mut self, cx: &mut Context<Self>) {
+        let Some(due) = self.lighten_due else {
+            return;
+        };
+        if std::time::Instant::now() < due {
+            return;
+        }
+        if self.busy.as_deref() == Some("lighten") {
+            // One encode at a time; look again on the next poll.
+            self.lighten_due =
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(600));
+            return;
+        }
+        self.lighten_due = None;
+        let Some(src) = self.lighten_pending.clone() else {
+            return;
+        };
+        let playing_this = self
+            .playing
+            .as_ref()
+            .map(|n| {
+                let p = std::path::Path::new(&n.path);
+                p == src.as_path() || p == crate::state::light_path_for(&src).as_path()
+            })
+            .unwrap_or(false);
+        let selected_this = self
+            .selected
+            .and_then(|i| self.videos.get(i))
+            .map(|v| v == &src)
+            .unwrap_or(false);
+        if !(playing_this || selected_this)
+            || !self.settings.use_light_copies
+            || crate::state::light_copy_exists(&src)
+            || crate::state::media_kind(&src) != "video"
+        {
+            self.lighten_pending = None;
+            return;
+        }
+        self.lighten_pending = None;
+        self.start_light_copy(&src, cx);
+    }
+
+    /// Starts the background encode for `video` now (the settled
+    /// auto-copy, after the quiet beat has passed).
+    pub(crate) fn start_light_copy(&mut self, video: &Path, cx: &mut Context<Self>) {
         let src = video.to_path_buf();
         let max_w = self
             .playing
@@ -3058,6 +3246,7 @@ impl Studio {
         self.light_ticker(cx, atom.clone());
         self.toast("Making a lighter copy. This can take a minute…", cx);
         cx.notify();
+        let replay_src = src.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -3076,7 +3265,23 @@ impl Studio {
                 match result {
                     Ok(_) => {
                         this.toast("Lighter copy ready", cx);
-                        this.replay_selected(cx);
+                        // Only switch to the copy if the user is still on
+                        // this wallpaper; switching them back to something
+                        // they already left would undo their pick.
+                        let still_playing = this
+                            .playing
+                            .as_ref()
+                            .map(|n| {
+                                let p = std::path::Path::new(&n.path);
+                                p == replay_src.as_path()
+                                    || p == crate::state::light_path_for(&replay_src).as_path()
+                            })
+                            .unwrap_or(false);
+                        if still_playing {
+                            this.replay_selected(cx);
+                        } else {
+                            cx.notify();
+                        }
                     }
                     Err(e) => {
                         this.note = Some(format!("Lighter copy failed: {e}"));
@@ -3168,6 +3373,13 @@ impl Studio {
         self.note = None;
         self.busy = Some("apply");
         cx.notify();
+        // Re-apply edited user properties after the web view starts (the
+        // engine also keeps the last sent map, this covers a fresh start).
+        let web_dir = if crate::state::media_kind(&video) == "web" && video.is_dir() {
+            Some(video.clone())
+        } else {
+            None
+        };
         // Poster decode and the engine call block for seconds: keep them off the UI thread.
         cx.spawn(async move |this, cx| {
             let (result, now) = cx
@@ -3188,6 +3400,9 @@ impl Studio {
                 this.playing = now;
                 cx.notify();
                 this.sync_monitor_assignments(cx);
+                if let Some(dir) = &web_dir {
+                    this.send_web_props(dir, cx);
+                }
             });
         })
         .detach();
@@ -4253,6 +4468,9 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(dir) = self.web_prop_send.take() {
+            self.send_web_props(&dir, cx);
+        }
         if let Some((ox, oy, nx, ny)) = self.widget_field_sync.take() {
             // Only overwrite a field the user is not mid-typing in: its
             // text still equals the value adoption replaced.

@@ -251,6 +251,214 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
                     .into_any_element(),
             ));
         }
+        // ---- Web user properties ----
+        if let Some(dir) = self
+            .selected
+            .and_then(|i| self.videos.get(i))
+            .cloned()
+            .filter(|v| crate::state::media_kind(v) == "web" && v.is_dir())
+        {
+            let defs = crate::state::web_property_defs(&dir);
+            if !defs.is_empty() {
+                let key = std::fs::canonicalize(&dir)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| dir.to_string_lossy().into_owned());
+                let overrides = self.web_props.get(&key).cloned().unwrap_or_default();
+                let mut rows: Vec<AnyElement> = Vec::new();
+                if let Some(editing) = self.web_prop_editing.clone() {
+                    let label = defs
+                        .iter()
+                        .find(|(n, _)| *n == editing)
+                        .and_then(|(_, d)| d.get("text").and_then(|t| t.as_str()))
+                        .unwrap_or(&editing)
+                        .to_string();
+                    rows.push(
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text_secondary)
+                                    .child(format!("Editing {label} · press Enter to save")),
+                            )
+                            .child(self.pref_field(
+                                p,
+                                "web-prop-field",
+                                self.web_prop_state.clone(),
+                            ))
+                            .into_any_element(),
+                    );
+                }
+                for (name, def) in &defs {
+                    let label = def
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or(name)
+                        .to_string();
+                    let kind = def
+                        .get("type")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let cur = overrides
+                        .get(name)
+                        .or_else(|| def.get("value"))
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    if kind == "bool" {
+                        let on = cur.as_bool().unwrap_or(false);
+                        let key_c = key.clone();
+                        let name_c = name.clone();
+                        let dir_c = dir.clone();
+                        rows.push(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(p.text)
+                                        .child(label),
+                                )
+                                .child(
+                                    self.switch_control(
+                                        p,
+                                        ElementId::Name(format!("webprop-bool-{name}").into()),
+                                        on,
+                                        cx,
+                                        move |this, cx| {
+                                            this.web_props
+                                                .entry(key_c.clone())
+                                                .or_default()
+                                                .insert(
+                                                    name_c.clone(),
+                                                    serde_json::Value::Bool(!on),
+                                                );
+                                            crate::state::save_web_props(&this.web_props);
+                                            this.send_web_props(&dir_c, cx);
+                                            cx.notify();
+                                        },
+                                    )
+                                    .into_any_element(),
+                                )
+                                .into_any_element(),
+                        );
+                    } else if kind == "combo" {
+                        let opts: Vec<(String, String)> = def
+                            .get("options")
+                            .and_then(|o| o.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|o| {
+                                        let v = o.get("value")?.as_str()?.to_string();
+                                        let l = o
+                                            .get("label")
+                                            .and_then(|l| l.as_str())
+                                            .unwrap_or(&v)
+                                            .to_string();
+                                        Some((v, l))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if opts.is_empty() {
+                            continue;
+                        }
+                        let cur_str = cur.as_str().map(|s| s.to_string()).unwrap_or_default();
+                        let refs: Vec<(&str, &str)> =
+                            opts.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
+                        let key_c = key.clone();
+                        let name_c = name.clone();
+                        let dir_c = dir.clone();
+                        let seg = Self::pref_segment(
+                            p,
+                            &format!("webprop-combo-{name}"),
+                            &refs,
+                            &cur_str,
+                            cx,
+                            move |this, v| {
+                                this.web_props.entry(key_c.clone()).or_default().insert(
+                                    name_c.clone(),
+                                    serde_json::Value::String(v.to_string()),
+                                );
+                                crate::state::save_web_props(&this.web_props);
+                                this.web_prop_send = Some(dir_c.clone());
+                            },
+                        );
+                        rows.push(
+                            v_flex()
+                                .w_full()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_secondary)
+                                        .child(label),
+                                )
+                                .child(seg)
+                                .into_any_element(),
+                        );
+                    } else {
+                        let value_txt = match &cur {
+                            serde_json::Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        let editing_this = self.web_prop_editing.as_deref() == Some(name.as_str());
+                        let name_c = name.clone();
+                        let value_init = value_txt.clone();
+                        rows.push(
+                            h_flex()
+                                .id(format!("webprop-{name}"))
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .px(px(2.))
+                                .py(px(1.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .when(editing_this, |d| d.bg(p.content_bg))
+                                .hover(|s| s.bg(p.hover))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(p.text)
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.text_secondary)
+                                        .child(value_txt),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _: &ClickEvent, window, cx| {
+                                        this.web_prop_editing = Some(name_c.clone());
+                                        let v = value_init.clone();
+                                        this.web_prop_state
+                                            .update(cx, |st, cx| st.set_value(&v, window, cx));
+                                        cx.notify();
+                                    },
+                                ))
+                                .into_any_element(),
+                        );
+                    }
+                }
+                out.push(Self::settings_card(
+                    p,
+                    "Properties",
+                    "Wallpaper Engine user properties for this web wallpaper. Changes are sent to the running wallpaper.",
+                    v_flex().w_full().gap_2().children(rows).into_any_element(),
+                ));
+            }
+        }
         // ---- Motion ----
         out.push(Self::settings_section(p, "Motion"));
         out.push(Self::settings_card(

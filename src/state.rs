@@ -1696,6 +1696,62 @@ fn animated_thumb_claimed(video: &Path) -> Option<PathBuf> {
     thumb.exists().then_some(thumb)
 }
 
+/// Per-web-wallpaper user-property edits made in the inspector:
+/// `web-props.json` maps the canonical project folder path to
+/// `{ propertyName: value }`. Keyed by canonical path so a moved folder
+/// simply loses its overrides.
+pub fn load_web_props() -> std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>> {
+    std::fs::read_to_string(dir().join("web-props.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_web_props(
+    props: &std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+) {
+    if let Ok(text) = serde_json::to_string_pretty(props) {
+        let _ = std::fs::write(dir().join("web-props.json"), text);
+    }
+}
+
+/// The editable property definitions of a Wallpaper Engine web project:
+/// `properties` in project.json, sorted by their `order` field (or name),
+/// returned as (name, definition object).
+pub fn web_property_defs(project_dir: &Path) -> Vec<(String, serde_json::Value)> {
+    if !project_dir.is_dir() {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read_to_string(project_dir.join("project.json")) else {
+        return Vec::new();
+    };
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(props) = doc.get("properties").and_then(|p| p.as_object()) else {
+        return Vec::new();
+    };
+    let mut list: Vec<(i64, String, serde_json::Value)> = props
+        .iter()
+        .map(|(name, def)| {
+            let order = def.get("order").and_then(|o| o.as_i64()).unwrap_or(0);
+            (order, name.clone(), def.clone())
+        })
+        .collect();
+    list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    list.into_iter().map(|(_, name, def)| (name, def)).collect()
+}
+
+/// A WE project file's user properties as string keys for the engine
+/// (`web-properties` verb): the map is the value-only shape the shim puts
+/// straight into `applyUserProperties`.
+pub fn web_property_defaults(project_dir: &Path) -> serde_json::Map<String, serde_json::Value> {
+    web_property_defs(project_dir)
+        .into_iter()
+        .filter_map(|(name, def)| def.get("value").cloned().map(|v| (name, v)))
+        .collect()
+}
+
 pub fn poster_for(video: &Path) -> Result<String, String> {
     if media_kind(video) == "web" {
         if !video.exists() {
