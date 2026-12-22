@@ -146,8 +146,12 @@ fn truncate_clean(text: &str, max_chars: usize) -> String {
 
 fn is_version_only_heading(cleaned: &str) -> bool {
     let lower = cleaned.trim().to_ascii_lowercase();
+    // Both the upstream name and our rebrand head their release notes;
+    // without the second prefix a "RustyWallpaper 3.0.0" heading was
+    // reported as the headline instead of the line under it.
     let rest = lower
         .strip_prefix("lite wallpaper")
+        .or_else(|| lower.strip_prefix("rustywallpaper"))
         .unwrap_or(lower.as_str())
         .trim_start_matches([' ', '-', '—', ':', 'v']);
     !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.')

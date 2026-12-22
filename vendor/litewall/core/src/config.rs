@@ -731,4 +731,50 @@ mod tests {
         .unwrap();
         assert_eq!(wgt_cap.verb, "widgets-capture");
     }
+
+    #[test]
+    fn web_paths_and_media_kinds() {
+        assert_eq!(media_kind_for_path("C:\\w\\a.html"), "web");
+        assert_eq!(media_kind_for_path("C:\\w\\a.HTM"), "web");
+        assert_eq!(media_kind_for_path("C:\\w\\clip.mp4"), "video");
+        assert_eq!(media_kind_for_path("C:\\w\\shot.png"), "image");
+        assert_eq!(media_kind_for_path("C:\\w\\loop.gif"), "gif");
+        assert_eq!(infer_media_kind("C:\\w\\a.html"), "video");
+        assert!(is_media_kind("web"));
+        assert!(!is_media_kind("none"));
+
+        let base = std::env::temp_dir().join(format!("rw-web-test-{}", std::process::id()));
+        let plain = base.join("plain");
+        let index = plain.join("index.html");
+        let project_dir = base.join("we-web");
+        let scene_dir = base.join("we-scene");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(&index, "<html></html>").unwrap();
+        assert!(is_web_path(&plain.to_string_lossy()));
+        assert_eq!(media_kind_for_path(&plain.to_string_lossy()), "web");
+
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::write(
+            project_dir.join("project.json"),
+            r#"{"type":"web","file":"index.html"}"#,
+        )
+        .unwrap();
+        assert!(is_web_path(&project_dir.to_string_lossy()));
+
+        std::fs::create_dir_all(&scene_dir).unwrap();
+        std::fs::write(
+            scene_dir.join("project.json"),
+            r#"{"type":"scene","file":"scene.json"}"#,
+        )
+        .unwrap();
+        std::fs::write(scene_dir.join("scene.json"), "{}").unwrap();
+        assert!(!is_web_path(&scene_dir.to_string_lossy()));
+        assert_eq!(media_kind_for_path(&scene_dir.to_string_lossy()), "video");
+
+        let empty = base.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(!is_web_path(&empty.to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
