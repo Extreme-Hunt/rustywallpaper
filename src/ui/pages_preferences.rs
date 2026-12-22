@@ -1025,6 +1025,83 @@ impl Studio {
             }),
         );
 
+        // ---- Updates (Behavior tab) ----------------------------------
+        let update_card = {
+            let version = crate::updater::CURRENT_VERSION;
+            let mut desc = format!(
+                "This build is version {version}. Nothing downloads or installs on its own."
+            );
+            let mut buttons: Vec<AnyElement> = Vec::new();
+            let mut release_url: Option<String> = None;
+            match self.update_result.clone() {
+                None => {}
+                Some(crate::updater::UpdateCheck::NotConfigured) => {
+                    desc = format!(
+                        "This build is version {version}. No update channel is configured yet, so there is nothing to check against."
+                    );
+                }
+                Some(crate::updater::UpdateCheck::UpToDate { current }) => {
+                    desc = format!("Version {current} is the latest on the channel.");
+                }
+                Some(crate::updater::UpdateCheck::Available { current, latest, url, notes }) => {
+                    desc = if notes.is_empty() {
+                        format!("Version {latest} is out. This build is {current}.")
+                    } else {
+                        format!("Version {latest} is out (this build is {current}). {notes}")
+                    };
+                    release_url = Some(url);
+                }
+                Some(crate::updater::UpdateCheck::Failed { error, .. }) => {
+                    desc = format!("Could not check for updates: {error}");
+                }
+            }
+            buttons.push(Self::card_button(
+                &p,
+                "pref-update-check",
+                if self.update_checking { "Checking…".into() } else { "Check now".into() },
+                cx,
+                |this, cx| {
+                    if this.update_checking {
+                        return;
+                    }
+                    this.update_checking = true;
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async { crate::updater::check_now() })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.update_checking = false;
+                            this.update_result = Some(result);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                },
+            ));
+            if let Some(url) = release_url {
+                buttons.push(Self::card_button(
+                    &p,
+                    "pref-update-open",
+                    "Open release page".into(),
+                    cx,
+                    move |this, cx| {
+                        Self::open_url(&url);
+                        cx.notify();
+                        let _ = this;
+                    },
+                ));
+            }
+            Self::card(
+                &p,
+                Some(IC[22]),
+                "Updates",
+                &desc,
+                h_flex().w_full().gap_1().children(buttons).into_any_element(),
+            )
+        };
+
         // ---- Creator Links + sources (Links tab) ---------------------
         let mut link_rows: Vec<AnyElement> = Vec::new();
         for link in crate::social_links::SocialLinks::all {
@@ -1125,6 +1202,8 @@ impl Studio {
                 body.extend(vis_cards);
                 body.push(Self::section(&p, "Startup"));
                 body.push(startup_card);
+                body.push(Self::section(&p, "Updates"));
+                body.push(update_card);
                 body.push(reset_card);
             }
         }

@@ -375,6 +375,10 @@ pub(crate) struct Studio {
     pub(crate) widget_send_pending: bool,
     /// Apply shimmer/pending feedback: the id of the command in flight.
     pub(crate) busy: Option<&'static str>,
+    /// Preferences > Updates: a check is running off the UI thread.
+    pub(crate) update_checking: bool,
+    /// Last update check result (None = not checked this session).
+    pub(crate) update_result: Option<crate::updater::UpdateCheck>,
     /// Command palette (Ctrl+Shift+P / F1): overlay up + query + highlight.
     pub(crate) palette_open: bool,
     pub(crate) palette_query: String,
@@ -1276,6 +1280,8 @@ impl Studio {
             _query_subs: query_subs,
             widget_send_pending: false,
             busy: None,
+            update_checking: false,
+            update_result: None,
             palette_open: false,
             palette_query: String::new(),
             palette_cursor: 0,
