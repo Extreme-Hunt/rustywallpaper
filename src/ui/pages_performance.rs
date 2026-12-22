@@ -142,7 +142,7 @@ impl Studio {
     fn perf_trend(&self, p: &Palette) -> AnyElement {
         let n = self.playing.as_ref();
         let verdict = match n {
-            Some(n) if n.error.is_empty() && (n.state == "video" || n.state == "playing") => {
+            Some(n) if n.error.is_empty() && (n.state == "video" || n.state == "playing" || n.state == "static-gpu") => {
                 "Playing smoothly"
             }
             Some(n) if !n.error.is_empty() => "Engine error",
@@ -611,7 +611,7 @@ impl Studio {
         {
             let playing = self.playing.as_ref();
             let state_word = if err_txt.is_empty() {
-                if state_txt == "video" || state_txt == "playing" { "Playing" }
+                if state_txt == "video" || state_txt == "playing" || state_txt == "static-gpu" { "Playing" }
                 else if state_txt == "not running" { "Stopped" }
                 else { "Running" }
             } else { "Attention needed" };
@@ -896,7 +896,7 @@ impl Studio {
         };
         let state_dot = if !err_txt.is_empty() {
             p.danger
-        } else if state_txt == "video" || state_txt == "playing" {
+        } else if state_txt == "video" || state_txt == "playing" || state_txt == "static-gpu" {
             p.accent
         } else {
             p.text_secondary

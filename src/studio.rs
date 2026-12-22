@@ -67,7 +67,6 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use palette::Palette;
 
-const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv"];
 const FITS: [Fit; 4] = [Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center];
 
 
@@ -2950,7 +2949,9 @@ impl Studio {
         // Lighten on: a wallpaper without a copy gets one made in the
         // background (see auto_light_copy); the play below starts on the
         // original and the copy is picked up on the next replay.
-        self.auto_light_copy(&video, cx);
+        if crate::state::media_kind(&video) == "video" {
+            self.auto_light_copy(&video, cx);
+        }
         // Lighter copy when opted in: play the re-encode, keep the
         // original file untouched on disk either way.
         let video = crate::state::playable_path(&video, self.settings.use_light_copies);
@@ -3335,9 +3336,11 @@ impl Studio {
     /// (context menu) confirms first — this is the destructive verb.
     pub(crate) fn remove_from_library(&mut self, path: &Path, cx: &mut Context<Self>) {
         let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(poster_path(path));
-        // The light copy belongs to this wallpaper; it goes with it.
-        let _ = std::fs::remove_file(crate::state::light_path_for(path));
+        if crate::state::media_kind(path) == "video" {
+            let _ = std::fs::remove_file(poster_path(path));
+            // The light copy belongs to this wallpaper; it goes with it.
+            let _ = std::fs::remove_file(crate::state::light_path_for(path));
+        }
         if let Some(pos) = self.favorites.iter().position(|p| p == path) {
             self.favorites.remove(pos);
             state::save_favorite_paths(&self.favorites);
@@ -3468,20 +3471,12 @@ impl Studio {
                 if let Ok(rd) = std::fs::read_dir(p) {
                     for e in rd.flatten() {
                         let path = e.path();
-                        if path
-                            .extension()
-                            .and_then(|x| x.to_str())
-                            .is_some_and(|x| VIDEO_EXTS.contains(&x.to_ascii_lowercase().as_str()))
-                        {
+                        if state::is_library_media(&path) {
                             files.push(path);
                         }
                     }
                 }
-            } else if p
-                .extension()
-                .and_then(|x| x.to_str())
-                .is_some_and(|x| VIDEO_EXTS.contains(&x.to_ascii_lowercase().as_str()))
-            {
+            } else if state::is_library_media(p) {
                 files.push(p.clone());
             }
         }
@@ -4704,7 +4699,7 @@ impl Render for Studio {
                             div()
                                 .text_sm()
                                 .text_color(muted)
-                                .child("Video is the only kind for now. Images arrive with animated previews."),
+                                .child("Videos, images and GIFs from the library folder, or dropped on the window."),
                         ),
                 )
                 .into_any_element()

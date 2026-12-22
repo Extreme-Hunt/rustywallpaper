@@ -21,6 +21,23 @@ pub struct State {
 }
 
 pub(crate) const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi", "wmv"];
+pub(crate) const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff", "gif"];
+
+/// What the engine calls this file: "video", "image" or "gif".
+pub fn media_kind(path: &Path) -> &'static str {
+    crate::media_jobs::media_kind_for_path(path)
+}
+
+/// A file the studio offers as a wallpaper: video, still image or GIF.
+pub fn is_library_media(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            let e = e.to_ascii_lowercase();
+            VIDEO_EXTS.contains(&e.as_str()) || IMAGE_EXTS.contains(&e.as_str())
+        })
+        .unwrap_or(false)
+}
 
 pub fn dir() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("RustyWallpaper")
@@ -76,11 +93,7 @@ fn scan_library_inner(sync: bool) -> Vec<PathBuf> {
             entries
                 .filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| {
-                    p.is_file()
-                        && p.extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
-                            .unwrap_or(false)
+                    p.is_file() && is_library_media(p)
                 })
                 .collect()
         })
@@ -226,6 +239,9 @@ pub fn make_light_copy(src: &Path, max_width: u32) -> Result<PathBuf, String> {
 /// The poster the engine should use for `video`: the generated PNG beside the
 /// library when present, else the video path itself (always a real file).
 pub fn poster_path_for(video: &Path) -> String {
+    if media_kind(video) != "video" {
+        return video.to_string_lossy().into_owned();
+    }
     let poster = dir().join("posters").join(format!(
         "{}.png",
         video.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default()
@@ -255,7 +271,7 @@ pub fn sync_library_json(videos: &[PathBuf]) {
             "path": p.to_string_lossy(),
             "bytes": meta.len(),
             "revision": revision,
-            "kind": "video",
+            "kind": media_kind(p),
             // validate_assignment absolutizes the poster unconditionally, so it
             // must be a real path: the generated poster when we have one, else the video
             "poster": poster_path_for(p),
@@ -388,7 +404,8 @@ pub fn library_kind(path: &Path) -> &'static str {
         .as_deref()
     {
         Some("mp4" | "webm" | "mkv" | "mov" | "m4v" | "avi" | "wmv") => "Video",
-        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") => "Image",
+        Some("gif") => "GIF",
+        Some("png" | "jpg" | "jpeg" | "webp" | "bmp") => "Image",
         _ => "Video",
     }
 }
@@ -996,6 +1013,9 @@ pub fn engine_settings(s: &Settings) -> serde_json::Value {
 /// The frame-0 poster the runtime requires for a video, made with the vendored LiteWallpaper
 /// codec path (`make_preview`: Media Foundation frame 0 → PNG, at most 1280×720).
 pub fn poster_path(video: &Path) -> PathBuf {
+    if media_kind(video) != "video" {
+        return video.to_path_buf();
+    }
     let stem = video
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -1049,6 +1069,9 @@ pub fn animated_thumb(video: &Path) -> Option<PathBuf> {
 }
 
 fn animated_thumb_claimed(video: &Path) -> Option<PathBuf> {
+    if media_kind(video) != "video" {
+        return None;
+    }
     let dirp = dir().join("posters");
     std::fs::create_dir_all(&dirp).ok()?;
     let thumb = animated_thumb_path(video);
@@ -1063,6 +1086,12 @@ fn animated_thumb_claimed(video: &Path) -> Option<PathBuf> {
 }
 
 pub fn poster_for(video: &Path) -> Result<String, String> {
+    if media_kind(video) != "video" {
+        if !video.is_file() {
+            return Err(format!("{} is not in the library any more", video.display()));
+        }
+        return Ok(video.to_string_lossy().into_owned());
+    }
     let dir = dir().join("posters");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let poster = poster_path(video);

@@ -510,7 +510,11 @@ impl Studio {
                         cx,
                         move |this, cx| {
                             if let Some(v) = light_selected.clone() {
-                                this.make_light_for(&v, cx);
+                                if crate::state::media_kind(&v) == "video" {
+                                    this.make_light_for(&v, cx);
+                                } else {
+                                    this.toast("Lighter copies are for video files only", cx);
+                                }
                             } else {
                                 this.toast("Pick a wallpaper in the library first", cx);
                             }

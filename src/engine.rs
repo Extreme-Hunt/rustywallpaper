@@ -92,12 +92,8 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                 return None;
             }
         }
-        "--settings" | "--set-video" => {
-            cmd.verb = if args[0] == "--settings" {
-                "settings".into()
-            } else {
-                "set-video".into()
-            };
+        "--settings" | "--set-video" | "--set-image" | "--set-gif" => {
+            cmd.verb = args[0].trim_start_matches('-').to_string();
             let mut i = 1;
             while i < args.len() {
                 match args[i] {
@@ -121,7 +117,7 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                     }
                     other
                         if !other.starts_with("--")
-                            && cmd.verb == "set-video"
+                            && matches!(cmd.verb.as_str(), "set-video" | "set-image" | "set-gif")
                             && cmd.path.is_empty() =>
                     {
                         cmd.path = other.to_string();
@@ -130,7 +126,9 @@ fn command_for(args: &[&str]) -> Option<litewall_core::config::Command> {
                     _ => return None,
                 }
             }
-            if cmd.verb == "set-video" && cmd.path.is_empty() {
+            if matches!(cmd.verb.as_str(), "set-video" | "set-image" | "set-gif")
+                && cmd.path.is_empty()
+            {
                 return None;
             }
         }
@@ -304,6 +302,7 @@ impl Now {
         match self.state.as_str() {
             "video" if self.paused => format!("Paused · {}", self.blocker_text),
             "video" => format!("Playing {} · fit {}", crate::file_name(&self.path), self.fit),
+            "static-gpu" => format!("Showing {} · image", crate::file_name(&self.path)),
             "static-fallback" => {
                 if self.blocker_text.is_empty() {
                     "Static fallback".to_string()
@@ -494,16 +493,20 @@ pub fn play_to(
 ) -> Result<Value, String> {
     let file = write_settings(settings)?;
     let file = file.to_string_lossy().into_owned();
-    let mut args = vec![
-        "--set-video",
-        video,
-        "--poster",
-        poster,
-        "--fit",
-        fit,
-        "--settings-file",
-        &file,
-    ];
+    // The engine has one verb per media kind: videos take a poster,
+    // images and GIFs are their own poster.
+    let kind = crate::media_jobs::media_kind_for_path(std::path::Path::new(video));
+    let verb = match kind {
+        "image" => "--set-image",
+        "gif" => "--set-gif",
+        _ => "--set-video",
+    };
+    let mut args = vec![verb, video];
+    if kind == "video" {
+        args.push("--poster");
+        args.push(poster);
+    }
+    args.extend(["--fit", fit, "--settings-file", &file]);
     if !output.is_empty() {
         args.push("--output");
         args.push(output);
