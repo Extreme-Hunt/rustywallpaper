@@ -307,6 +307,10 @@ pub fn encode_light_tmp(
             filters.push(format!("fps={cap}"));
         }
     }
+    // Odd sources (4096x2730 scaled to 1920x1280) keep a non-1:1 SAR when
+    // only one side is scaled, and the engine decoder refuses non-square
+    // pixels; force square pixels so a light copy always plays.
+    filters.push("setsar=1".into());
     let vf = filters.join(",");
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args([
