@@ -267,6 +267,8 @@ pub(crate) struct Controller {
     /// Folder bindings for `directory` web properties (name -> folder path),
     /// re-applied when a web session starts.
     pub(crate) web_dirs: BTreeMap<String, String>,
+    /// Last time the bound folders were re-listed for file-change notifications.
+    pub(crate) web_dirs_at: Option<Instant>,
     /// GSMTC media-session worker feeding web media listeners, and the last
     /// snapshot pushed to the page.
     pub(crate) web_media: litewall_win::widget_providers::MediaSessionWorker,
@@ -443,6 +445,7 @@ impl Controller {
             web_audio: litewall_win::widget_providers::StereoSpectrumWorker::new(),
             web_audio_pushed: None,
             web_dirs: BTreeMap::new(),
+            web_dirs_at: None,
             web_media: litewall_win::widget_providers::MediaSessionWorker::new(),
             web_media_last: None,
             web_mouse_last: None,
@@ -1616,6 +1619,27 @@ impl Controller {
                 return;
             }
         };
+        // Page-side media buttons (`window.wallpaperRequestMediaAction`) go
+        // to the GSMTC worker; it stays enabled until its queue drains so a
+        // wallpaper without media listeners can still drive playback.
+        let actions = self
+            .web
+            .as_mut()
+            .map(|web| web.take_media_actions())
+            .unwrap_or_default();
+        for action in &actions {
+            let mapped = match action.as_str() {
+                "playpause" => Some(litewall_win::widget_providers::MediaAction::PlayPause),
+                "next" => Some(litewall_win::widget_providers::MediaAction::Next),
+                "previous" => Some(litewall_win::widget_providers::MediaAction::Prev),
+                _ => None,
+            };
+            if let Some(media_action) = mapped {
+                self.web_media.set_enabled(true);
+                self.web_media.send_action(media_action);
+            }
+        }
+        let wants = wants || !actions.is_empty() || self.web_media.has_pending();
         self.web_media.set_enabled(wants);
         if !wants {
             self.web_media_last = None;
@@ -1642,6 +1666,40 @@ impl Controller {
                 title: info.title.clone(),
                 artist: info.artist.clone(),
                 ..Default::default()
+            });
+        }
+        let thumbnail_changed = resync
+            || prev
+                .as_ref()
+                .map(|p| {
+                    p.thumbnail != info.thumbnail
+                        || p.primary_color != info.primary_color
+                        || p.secondary_color != info.secondary_color
+                        || p.tertiary_color != info.tertiary_color
+                        || p.text_color != info.text_color
+                        || p.high_contrast_color != info.high_contrast_color
+                })
+                .unwrap_or(true);
+        if thumbnail_changed {
+            let has_thumb = !info.thumbnail.is_empty();
+            let pick = |value: &str| -> String {
+                if has_thumb {
+                    value.to_string()
+                } else {
+                    "#000000".to_string()
+                }
+            };
+            web.push_media_thumbnail(&frame_web::MediaThumbnailEvent {
+                thumbnail: if has_thumb {
+                    info.thumbnail.clone()
+                } else {
+                    "data:image/png;base64,".to_string()
+                },
+                primary_color: pick(&info.primary_color),
+                secondary_color: pick(&info.secondary_color),
+                tertiary_color: pick(&info.tertiary_color),
+                text_color: pick(&info.text_color),
+                high_contrast_color: pick(&info.high_contrast_color),
             });
         }
         let state = if !info.active {
@@ -1697,6 +1755,26 @@ impl Controller {
             web.forward_mouse_button(x, y, down);
         }
         web.forward_mouse_move(x, y, u8::from(down));
+    }
+
+    /// Re-lists bound web folders every couple of seconds so pages hear
+    /// about files added or removed after the initial listing.
+    pub(crate) fn service_web_dirs(&mut self) {
+        if self.web.is_none() {
+            self.web_dirs_at = None;
+            return;
+        }
+        let due = self
+            .web_dirs_at
+            .map(|at| at.elapsed() >= Duration::from_secs(2))
+            .unwrap_or(true);
+        if !due {
+            return;
+        }
+        self.web_dirs_at = Some(Instant::now());
+        if let Some(web) = &mut self.web {
+            web.poll_directories();
+        }
     }
 
     pub(crate) fn publish_policy(&mut self, acknowledge: bool) {
@@ -2821,6 +2899,7 @@ impl Controller {
         self.web_media.set_enabled(false);
         self.web_media_last = None;
         self.web_mouse_last = None;
+        self.web_dirs_at = None;
         self.targets.clear();
         self.shell_process = None;
         self.rotations.clear();

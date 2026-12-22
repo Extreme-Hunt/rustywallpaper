@@ -713,6 +713,7 @@ impl Controller {
             self.service_web_audio();
             self.service_web_media();
             self.service_web_mouse();
+            self.service_web_dirs();
             if self
                 .run_deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)

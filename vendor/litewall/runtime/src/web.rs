@@ -35,6 +35,13 @@ pub(crate) struct WebSession {
     /// Set by `pump` when a view reports DomReady; the cursor is re-sent once
     /// so a page that loads under a still cursor still gets its first hover.
     dom_ready: bool,
+    /// Page-side media button requests (`window.wallpaperRequestMediaAction`),
+    /// drained by the controller and forwarded to the GSMTC worker.
+    media_actions: Vec<String>,
+    /// Folder bindings with the file list last sent to the pages, for
+    /// file-change notifications (`userDirectoryFilesAddedOrChanged` /
+    /// `userDirectoryFilesRemoved`).
+    dirs: std::collections::BTreeMap<String, (std::path::PathBuf, Vec<String>)>,
 }
 
 impl WebSession {
@@ -98,6 +105,8 @@ impl WebSession {
             paused: false,
             muted,
             dom_ready: false,
+            media_actions: Vec::new(),
+            dirs: std::collections::BTreeMap::new(),
         })
     }
 
@@ -136,17 +145,25 @@ impl WebSession {
     pub(crate) fn pump(&mut self) {
         for view in &mut self.views {
             let messages = view.pump_ipc();
-            if messages
-                .iter()
-                .any(|m| matches!(m, frame_web::WebIpcMessage::DomReady))
-            {
-                self.dom_ready = true;
+            for message in &messages {
+                match message {
+                    frame_web::WebIpcMessage::DomReady => self.dom_ready = true,
+                    frame_web::WebIpcMessage::MediaAction { action } => {
+                        self.media_actions.push(action.clone());
+                    }
+                    _ => {}
+                }
             }
         }
     }
 
     pub(crate) fn take_dom_ready(&mut self) -> bool {
         std::mem::take(&mut self.dom_ready)
+    }
+
+    /// Drains page-side media button requests.
+    pub(crate) fn take_media_actions(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.media_actions)
     }
 
     /// True once any view's page registered an audio listener.
@@ -205,6 +222,12 @@ impl WebSession {
         }
     }
 
+    pub(crate) fn push_media_thumbnail(&self, ev: &frame_web::MediaThumbnailEvent) {
+        for view in &self.views {
+            let _ = view.push_media_thumbnail(ev);
+        }
+    }
+
     /// Binds `directory` user properties to local folders and lists their
     /// files to the page (`directoryFiles` / `directoryFilesRemoved` events).
     pub(crate) fn bind_directories(&mut self, dirs: &std::collections::BTreeMap<String, String>) {
@@ -215,10 +238,53 @@ impl WebSession {
         }
         for (name, dir) in dirs {
             let files = list_directory_files(Path::new(dir));
+            self.dirs.insert(
+                name.clone(),
+                (Path::new(dir).to_path_buf(), files.clone()),
+            );
             for view in &self.views {
                 let _ = view.notify_directory_files(name, &files, false);
             }
         }
+    }
+
+    /// Re-lists the bound folders and notifies the pages of files added
+    /// since the last listing (`userDirectoryFilesAddedOrChanged`) and files
+    /// that disappeared (`userDirectoryFilesRemoved`). Called periodically
+    /// while a web session lives.
+    pub(crate) fn poll_directories(&mut self) -> bool {
+        let mut updates: Vec<(String, Vec<String>, bool)> = Vec::new();
+        for (name, (dir, last)) in self.dirs.iter_mut() {
+            let files = list_directory_files(dir);
+            if files == *last {
+                continue;
+            }
+            let added: Vec<String> = files
+                .iter()
+                .filter(|file| !last.contains(file))
+                .cloned()
+                .collect();
+            let removed: Vec<String> = last
+                .iter()
+                .filter(|file| !files.contains(file))
+                .cloned()
+                .collect();
+            *last = files;
+            if !added.is_empty() {
+                updates.push((name.clone(), added, false));
+            }
+            if !removed.is_empty() {
+                updates.push((name.clone(), removed, true));
+            }
+        }
+        let mut sent = false;
+        for (name, files, removed) in updates {
+            for view in &self.views {
+                let _ = view.notify_directory_files(&name, &files, removed);
+            }
+            sent = true;
+        }
+        sent
     }
 
     /// Forwards the desktop cursor to the web view on its monitor. Returns

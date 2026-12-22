@@ -1785,6 +1785,7 @@ pub fn render_widget_preview_still(
         progress: 0.42,
         position_sec: 42.0,
         duration_sec: 100.0,
+        ..Default::default()
     };
     let demo_spec = [
         0.24, 0.38, 0.56, 0.72, 0.64, 0.84, 0.76, 0.52, 0.48, 0.68, 0.88, 0.74, 0.58, 0.71, 0.82,

@@ -2759,6 +2759,185 @@ pub struct MediaSessionInfo {
     pub progress: f32,
     pub position_sec: f32,
     pub duration_sec: f32,
+    /// Album art as a `data:image/png;base64,...` URI, empty when the
+    /// current session has no thumbnail.
+    pub thumbnail: String,
+    /// Accent colors sampled from the artwork (`#RRGGBB`), all `#000000`
+    /// when there is no thumbnail.
+    pub primary_color: String,
+    pub secondary_color: String,
+    pub tertiary_color: String,
+    pub text_color: String,
+    pub high_contrast_color: String,
+}
+
+/// Album art read from a GSMTC session, with the accent colors sampled from
+/// it. `uri` is a small PNG data URI so it can be pushed over web IPC on
+/// every track change.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct MediaThumbnail {
+    uri: String,
+    primary_color: String,
+    secondary_color: String,
+    tertiary_color: String,
+    text_color: String,
+    high_contrast_color: String,
+}
+
+fn hex_color(c: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+}
+
+/// Relative luminance per WCAG 2.x, used for the text contrast colors.
+fn relative_luminance(c: [u8; 3]) -> f32 {
+    fn channel(v: u8) -> f32 {
+        let s = f32::from(v) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2])
+}
+
+fn contrast_ratio(a: f32, b: f32) -> f32 {
+    let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Picks the three most distinct dominant colors of a small image. Colors
+/// closer than a channel-difference sum of 120 count as the same family.
+fn dominant_colors(img: &image::RgbaImage) -> ([u8; 3], [u8; 3], [u8; 3]) {
+    let mut buckets: std::collections::BTreeMap<(u8, u8, u8), (u32, u32, u32, u32, u32)> =
+        std::collections::BTreeMap::new();
+    for p in img.pixels() {
+        if p[3] < 32 {
+            continue;
+        }
+        let key = (p[0] >> 4, p[1] >> 4, p[2] >> 4);
+        let entry = buckets.entry(key).or_insert((0, 0, 0, 0, 0));
+        entry.0 += 1;
+        entry.1 += u32::from(p[0]);
+        entry.2 += u32::from(p[1]);
+        entry.3 += u32::from(p[2]);
+        entry.4 += u32::from(p[3]);
+    }
+    let mut list: Vec<(u32, [u8; 3])> = buckets
+        .values()
+        .map(|&(n, r, g, b, _a)| {
+            (
+                n,
+                [
+                    (r / n.max(1)) as u8,
+                    (g / n.max(1)) as u8,
+                    (b / n.max(1)) as u8,
+                ],
+            )
+        })
+        .collect();
+    list.sort_by(|a, b| b.0.cmp(&a.0));
+    let primary = list.first().map(|x| x.1).unwrap_or([0, 0, 0]);
+    let distinct = |a: [u8; 3], b: [u8; 3]| -> bool {
+        let d = (i32::from(a[0]) - i32::from(b[0])).abs()
+            + (i32::from(a[1]) - i32::from(b[1])).abs()
+            + (i32::from(a[2]) - i32::from(b[2])).abs();
+        d >= 120
+    };
+    let secondary = list
+        .iter()
+        .find(|x| distinct(x.1, primary))
+        .map(|x| x.1)
+        .unwrap_or(primary);
+    let tertiary = list
+        .iter()
+        .find(|x| distinct(x.1, primary) && distinct(x.1, secondary))
+        .map(|x| x.1)
+        .unwrap_or(secondary);
+    (primary, secondary, tertiary)
+}
+
+/// `textColor` (a readable secondary/tertiary when contrast allows, else
+/// black/white) and `highContrastColor` (whichever of black/white reads
+/// better on the primary color).
+fn text_colors(primary: [u8; 3], secondary: [u8; 3], tertiary: [u8; 3]) -> (String, String) {
+    let pl = relative_luminance(primary);
+    let black = contrast_ratio(pl, 0.0);
+    let white = contrast_ratio(pl, 1.0);
+    let high_contrast = if black >= white { [0, 0, 0] } else { [255, 255, 255] };
+    for candidate in [secondary, tertiary] {
+        if contrast_ratio(relative_luminance(candidate), pl) >= 4.5 {
+            return (hex_color(candidate), hex_color(high_contrast));
+        }
+    }
+    (hex_color(high_contrast), hex_color(high_contrast))
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[usize::from(b0 >> 2)] as char);
+        out.push(TABLE[usize::from(((b0 & 0x03) << 4) | (b1 >> 4))] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[usize::from(((b1 & 0x0f) << 2) | (b2 >> 6))] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[usize::from(b2 & 0x3f)] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Reads the session's album art and turns it into a small PNG data URI plus
+/// accent colors. Returns `None` when the session has no artwork or it
+/// cannot be decoded.
+fn media_thumbnail_from_props(
+    props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+) -> Option<MediaThumbnail> {
+    use windows::core::Interface;
+    let stream_ref = props.Thumbnail().ok()?;
+    let stream = stream_ref.OpenReadAsync().ok()?.join().ok()?;
+    let size = stream.Size().ok()?;
+    if !(1..=8 * 1024 * 1024).contains(&size) {
+        return None;
+    }
+    let input: windows::Storage::Streams::IInputStream = stream.cast().ok()?;
+    let reader = windows::Storage::Streams::DataReader::CreateDataReader(&input).ok()?;
+    reader
+        .SetInputStreamOptions(windows::Storage::Streams::InputStreamOptions::None)
+        .ok()?;
+    let _ = reader.LoadAsync(size as u32).ok()?.join().ok()?;
+    let mut bytes = vec![0u8; size as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    let decoded = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let small = decoded.thumbnail(96, 96).to_rgba8();
+    let (primary, secondary, tertiary) = dominant_colors(&small);
+    let (text_color, high_contrast_color) = text_colors(primary, secondary, tertiary);
+    let mut png = Vec::new();
+    decoded
+        .thumbnail(96, 96)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(MediaThumbnail {
+        uri: format!("data:image/png;base64,{}", base64_encode(&png)),
+        primary_color: hex_color(primary),
+        secondary_color: hex_color(secondary),
+        tertiary_color: hex_color(tertiary),
+        text_color,
+        high_contrast_color,
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2828,6 +3007,12 @@ impl MediaSessionWorker {
         self.shared.1.notify_one();
     }
 
+    /// True while a queued action has not been picked up by the worker. The
+    /// caller keeps the worker enabled until the queue drains.
+    pub fn has_pending(&self) -> bool {
+        !self.shared.0.lock().unwrap().pending.is_empty()
+    }
+
     pub fn info(&self) -> MediaSessionInfo {
         self.shared.0.lock().unwrap().info.clone()
     }
@@ -2849,6 +3034,10 @@ impl Drop for MediaSessionWorker {
 fn media_session_loop(shared: Arc<(Mutex<MediaShared>, Condvar)>, gen: Arc<AtomicU64>) {
     let _com = MtaComGuard::enter();
     let mut manager: Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager> = None;
+    // Album art only changes with the track, so it is read once per
+    // (app, title, artist, album) and reused while that key matches.
+    let mut thumb_key: Option<(String, String, String, String)> = None;
+    let mut thumb: Option<MediaThumbnail> = None;
 
     loop {
         let (enabled, action) = {
@@ -2912,6 +3101,27 @@ fn media_session_loop(shared: Arc<(Mutex<MediaShared>, Condvar)>, gen: Arc<Atomi
                     if let Ok(props) = props_op.join() {
                         next_info.title = props.Title().map(|h| h.to_string_lossy()).unwrap_or_default();
                         next_info.artist = props.Artist().map(|h| h.to_string_lossy()).unwrap_or_default();
+                        let key = (
+                            session
+                                .SourceAppUserModelId()
+                                .map(|h| h.to_string_lossy())
+                                .unwrap_or_default(),
+                            next_info.title.clone(),
+                            next_info.artist.clone(),
+                            props.AlbumTitle().map(|h| h.to_string_lossy()).unwrap_or_default(),
+                        );
+                        if thumb_key.as_ref() != Some(&key) {
+                            thumb_key = Some(key);
+                            thumb = media_thumbnail_from_props(&props);
+                        }
+                        if let Some(t) = &thumb {
+                            next_info.thumbnail = t.uri.clone();
+                            next_info.primary_color = t.primary_color.clone();
+                            next_info.secondary_color = t.secondary_color.clone();
+                            next_info.tertiary_color = t.tertiary_color.clone();
+                            next_info.text_color = t.text_color.clone();
+                            next_info.high_contrast_color = t.high_contrast_color.clone();
+                        }
                     }
                 }
                 if let Ok(tl) = session.GetTimelineProperties() {
@@ -2925,6 +3135,11 @@ fn media_session_loop(shared: Arc<(Mutex<MediaShared>, Condvar)>, gen: Arc<Atomi
                     }
                 }
             }
+        }
+
+        if !next_info.active {
+            thumb_key = None;
+            thumb = None;
         }
 
         {
@@ -3325,5 +3540,29 @@ mod tests {
         compute_32_bands(&ring, 0, &mut smoothed);
         assert!(smoothed.iter().all(|v| (0.0..=1.0).contains(v)));
         assert!(smoothed.iter().any(|&v| v > 0.25));
+    }
+
+    #[test]
+    fn media_thumbnail_colors_pick_distinct_dominants_and_contrast_text() {
+        let mut img = image::RgbaImage::new(4, 4);
+        for (x, _y, p) in img.enumerate_pixels_mut() {
+            *p = if x < 3 {
+                image::Rgba([20, 140, 130, 255])
+            } else {
+                image::Rgba([230, 120, 40, 255])
+            };
+        }
+        let (primary, secondary, tertiary) = dominant_colors(&img);
+        assert_eq!(hex_color(primary), "#148C82");
+        assert_eq!(hex_color(secondary), "#E67828");
+        assert_eq!(tertiary, secondary);
+        // Teal needs black text; the orange second color cannot be read on it.
+        let (text, high) = text_colors(primary, secondary, tertiary);
+        assert_eq!((text.as_str(), high.as_str()), ("#000000", "#000000"));
+        // A near-white secondary is readable on a dark primary.
+        let (text, high) = text_colors([16, 32, 48], [235, 235, 235], [235, 235, 235]);
+        assert_eq!((text.as_str(), high.as_str()), ("#EBEBEB", "#FFFFFF"));
+        assert_eq!(base64_encode(b"hi"), "aGk=");
+        assert_eq!(base64_encode(b"abc"), "YWJj");
     }
 }

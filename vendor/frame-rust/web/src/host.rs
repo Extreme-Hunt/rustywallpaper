@@ -47,6 +47,13 @@ pub enum WebIpcMessage {
         /// Directory property key from `project.json`.
         property_name: String,
     },
+    /// Wallpaper called `window.wallpaperRequestMediaAction(action)`: a
+    /// page-side media button asking the host to drive the system media
+    /// session (`playpause`, `next`, `previous`).
+    MediaAction {
+        /// Action name, already lowercased by the shim.
+        action: String,
+    },
 }
 
 /// Configuration for creating a [`WebWallpaperView`].
@@ -212,6 +219,13 @@ impl WebWallpaperView {
                                 id: val.get("id").and_then(Value::as_u64).unwrap_or(0),
                                 property_name: val
                                     .get("propertyName")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                            }),
+                            "mediaAction" => Some(WebIpcMessage::MediaAction {
+                                action: val
+                                    .get("action")
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_string(),
@@ -389,6 +403,7 @@ impl WebWallpaperView {
                         let _ = self.webview.evaluate_script(&js);
                     }
                 }
+                WebIpcMessage::MediaAction { .. } => {}
             }
         }
         messages

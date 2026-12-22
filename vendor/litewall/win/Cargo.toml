@@ -10,6 +10,7 @@ path = "src/lib.rs"
 [dependencies]
 litewall-core = { workspace = true, features = ["windows-errors"] }
 windows-numerics = "0.3.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 windows = { workspace = true, features = [
   "std",
   "Win32_System_StationsAndDesktops",

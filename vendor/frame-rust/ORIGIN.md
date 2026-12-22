@@ -5,9 +5,12 @@
 <https://github.com/aliumutidiz/frame-rust>, licensed MIT OR Apache-2.0
 (`LICENSE-MIT`, `LICENSE-APACHE` beside this file).
 
-What was taken, with two local changes: the crate manifests, and
+What was taken, with three local changes: the crate manifests,
 `web_wallpaper_data_dir()` points at `%LOCALAPPDATA%\RustyWallpaper\webview-wallpaper`
-instead of frame-rust's own folder.
+instead of frame-rust's own folder, and the shim adds
+`window.wallpaperRequestMediaAction(action)` (`playpause`, `next`, `previous`),
+which is not a Wallpaper Engine API: page-side media buttons that the engine
+forwards to the system media session.
 
 - `web/src/host.rs`: `WebWallpaperView::build_for_window`: one WebView2 child
   window per monitor through `wry` (`build_as_child`), the `wallpaper://`
@@ -32,4 +35,5 @@ instead of frame-rust's own folder.
   is not vendored.
 
 The workspace root lists both crates as members and `cargo check -p frame-web`
-passes in this tree. The engine does not call them yet.
+passes in this tree. The engine's web session (`litewall-runtime/src/web.rs`)
+uses `frame-web`; nothing calls `frame-scene` yet.

@@ -465,6 +465,18 @@ pub fn build_preload_shim_js_with_options(
     }}
   }};
 
+  // Not a Wallpaper Engine API: page-side media buttons (play/pause, next,
+  // previous) that the host forwards to the system media session.
+  window.wallpaperRequestMediaAction = function(action) {{
+    const a = String(action || "").toLowerCase();
+    if (a !== "playpause" && a !== "next" && a !== "previous") return;
+    if (window.ipc && typeof window.ipc.postMessage === "function") {{
+      try {{
+        window.ipc.postMessage(JSON.stringify({{ type: "mediaAction", action: a }}));
+      }} catch (_) {{}}
+    }}
+  }};
+
   // Match WE security behavior: block live microphone/camera access via getUserMedia.
   if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function") {{
     navigator.mediaDevices.getUserMedia = function() {{
@@ -934,6 +946,8 @@ mod tests {
     fn generates_valid_we_api_preload_and_dispatch_scripts() {
         let shim = build_preload_shim_js(r#"{"speed":{"value":2}}"#, r#"{"fps":30}"#);
         assert!(shim.contains("wallpaperRegisterAudioListener"));
+        assert!(shim.contains("wallpaperRequestMediaAction"));
+        assert!(shim.contains("mediaAction"));
         assert!(shim.contains("wallpaperRegisterMediaPropertiesListener"));
         assert!(shim.contains("wallpaperRegisterMediaTimelineListener"));
         assert!(shim.contains("lastMediaProperties"));

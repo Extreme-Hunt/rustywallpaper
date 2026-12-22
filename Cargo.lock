@@ -4160,6 +4160,7 @@ dependencies = [
 name = "litewall-win"
 version = "3.0.1"
 dependencies = [
+ "image",
  "litewall-core",
  "windows",
  "windows-numerics",
