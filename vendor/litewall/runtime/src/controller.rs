@@ -199,6 +199,75 @@ fn json_to_serde(value: &Json) -> serde_json::Value {
     }
 }
 
+/// The web property edits saved by the studio (`web-props.json`) and the
+/// `directory` properties of the first web project, for a cold start with no
+/// studio running to push them.
+fn saved_web_state(
+    targets: &[Target],
+) -> (
+    BTreeMap<String, serde_json::Value>,
+    BTreeMap<String, String>,
+) {
+    let mut props = BTreeMap::new();
+    let mut dirs = BTreeMap::new();
+    let Some(dir) = targets
+        .iter()
+        .find(|t| media_kind_for_path(&t.assignment.path) == "web")
+        .map(|t| std::path::PathBuf::from(&t.assignment.path))
+    else {
+        return (props, dirs);
+    };
+    let key = std::fs::canonicalize(&dir)
+        .unwrap_or_else(|_| dir.clone())
+        .to_string_lossy()
+        .into_owned();
+    if let Ok(directory) = paths::data_directory() {
+        if let Ok(text) = std::fs::read_to_string(directory.join("web-props.json")) {
+            if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(over) = doc.get(&key).and_then(|v| v.as_object()) {
+                    for (name, value) in over {
+                        props.insert(name.clone(), value.clone());
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string(dir.join("project.json")) {
+        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(properties) = doc.get("properties").and_then(|v| v.as_object()) {
+                for (name, def) in properties {
+                    if def.get("type").and_then(|t| t.as_str()) != Some("directory") {
+                        continue;
+                    }
+                    let value = props
+                        .get(name)
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .or_else(|| {
+                            def.get("value")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                        })
+                        .unwrap_or_default();
+                    if value.is_empty() {
+                        continue;
+                    }
+                    let path = std::path::Path::new(&value);
+                    let resolved = if path.is_absolute() {
+                        path.to_path_buf()
+                    } else {
+                        dir.join(path)
+                    };
+                    if resolved.is_dir() {
+                        dirs.insert(name.clone(), resolved.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+    }
+    (props, dirs)
+}
+
 pub(crate) struct Target {
     pub(crate) mapping: OutputMapping,
     pub(crate) assignment: OutputAssignment,
@@ -3183,6 +3252,14 @@ impl Controller {
             .iter()
             .any(|t| t.dynamic && media_kind_for_path(&t.assignment.path) == "web");
         if any_web_target {
+            // A cold start has no studio to push the saved property edits:
+            // the overrides in web-props.json and the directory properties
+            // of the project folder come back here.
+            if self.web_props.is_empty() && self.web_dirs.is_empty() {
+                let (props, dirs) = saved_web_state(&self.targets);
+                self.web_props = props;
+                self.web_dirs = dirs;
+            }
             match crate::web::WebSession::start(&self.config, &self.targets, &self.web_props) {
                 Ok(mut web) => {
                     web.bind_directories(&self.web_dirs);
