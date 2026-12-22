@@ -254,12 +254,7 @@ impl Studio {
         let (state_txt, dec_txt, fps_txt, mem_txt, up_txt, out_txt, err_txt) =
             match &self.playing {
                 Some(n) => {
-                    let dt = self.perf_prev_at.elapsed().as_secs_f64().max(0.001);
-                    let per_sec = if n.presents >= self.perf_prev_presents {
-                        (n.presents - self.perf_prev_presents) as f64 / dt
-                    } else {
-                        0.0
-                    };
+                    let per_sec = f64::from(self.perf_last_fps);
                     (
                         if n.state.is_empty() { "not running".into() } else { n.state.clone() },
                         format!("{}", n.decoders),
@@ -881,12 +876,7 @@ impl Studio {
         // bordered shell with dividers — not four floating boxes.
         let (state_txt, fps_txt, mem_txt, dec_txt, up_txt, err_txt) = match &self.playing {
             Some(n) => {
-                let dt = self.perf_prev_at.elapsed().as_secs_f64().max(0.001);
-                let per_sec = if n.presents >= self.perf_prev_presents {
-                    (n.presents - self.perf_prev_presents) as f64 / dt
-                } else {
-                    0.0
-                };
+                let per_sec = f64::from(self.perf_last_fps);
                 (
                     if n.state.is_empty() { "not running".to_string() } else { n.state.clone() },
                     format!("{per_sec:.1}"),
