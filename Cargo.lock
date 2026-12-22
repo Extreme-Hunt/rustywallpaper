@@ -4332,6 +4332,7 @@ dependencies = [
 name = "litewall-runtime"
 version = "3.0.1"
 dependencies = [
+ "frame-audio",
  "frame-render",
  "frame-web",
  "litewall-core",
@@ -4339,6 +4340,7 @@ dependencies = [
  "litewall-win",
  "raw-window-handle",
  "serde_json",
+ "wgpu",
  "windows 0.62.2",
 ]
 

@@ -14,6 +14,7 @@ litewall-media = { path = "vendor/litewall/media" }
 frame-scene = { path = "vendor/frame-rust/scene" }
 frame-web = { path = "vendor/frame-rust/web" }
 frame-render = { path = "vendor/frame-rust/render" }
+frame-audio = { path = "vendor/frame-rust/audio" }
 windows = { version = "0.62.2", default-features = false }
 
 [workspace.lints.clippy]

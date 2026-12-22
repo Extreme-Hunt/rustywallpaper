@@ -216,12 +216,12 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
         // They duplicated the Displays page (two homes for one
         // decision); the inspector now keeps only what describes
         // this wallpaper: fit, speed, colour.
-        // Web wallpapers fill their WebView2 surface; the engine ignores
+        // Web and scene wallpapers fill their surface; the engine ignores
         // fit for them, so the control would lie — hide it.
         let sel_is_web = self
             .selected
             .and_then(|i| self.videos.get(i))
-            .map(|v| crate::state::media_kind(v) == "web")
+            .map(|v| matches!(crate::state::media_kind(v), "web" | "scene"))
             .unwrap_or(false);
         if !sel_is_web {
             out.push(Self::settings_card(
@@ -256,7 +256,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
             .selected
             .and_then(|i| self.videos.get(i))
             .cloned()
-            .filter(|v| crate::state::media_kind(v) == "web" && v.is_dir())
+            .filter(|v| matches!(crate::state::media_kind(v), "web" | "scene") && v.is_dir())
         {
             let defs = crate::state::web_property_defs(&dir);
             if !defs.is_empty() {

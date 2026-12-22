@@ -12,6 +12,8 @@ path = "src/main.rs"
 litewall-core = { workspace = true, features = ["windows-errors"] }
 frame-web = { workspace = true }
 frame-render = { workspace = true }
+frame-audio = { workspace = true }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
 serde_json = "1"
 raw-window-handle = "0.6"
 litewall-win = { workspace = true }

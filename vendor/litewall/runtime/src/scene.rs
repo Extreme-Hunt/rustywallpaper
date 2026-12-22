@@ -1,11 +1,19 @@
 //! Scene wallpaper session: one wgpu swapchain per scene output host window,
 //! rendered by frame-rust's `frame-render` crate (vendor/frame-rust/render,
-//! MIT OR Apache-2.0). The scene's `scene.json`, `.pkg` assets, materials,
-//! effects, particles and QuickJS scripts all stay in frame-render.
+//! MIT OR Apache-2.0). Cursor scripts, audio-reactive shaders, media
+//! listeners, scene sound layers and user property overrides ride the
+//! frame-rust APIs directly.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroIsize;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use frame_audio::{SceneSoundPlayer, SmtcMediaMonitor, WasapiLoopbackCapture};
+use frame_render::{
+    GpuContext, GpuContextConfig, SceneAssetSource, SceneMonitorSurface, SceneQualityConfig,
+    SceneRenderer,
+};
 use litewall_core::config::{media_kind_for_path, Config};
 use litewall_core::{Error, Result};
 use raw_window_handle::{
@@ -34,15 +42,82 @@ impl HasDisplayHandle for HostWindow {
     }
 }
 
+struct SurfaceSlot {
+    surface: SceneMonitorSurface,
+    renderer: usize,
+    /// Monitor rectangle in virtual desktop pixels (left, top, right, bottom).
+    bounds: (i32, i32, i32, i32),
+}
+
+/// True when the window under `(x, y)` is the desktop shell or one of our own
+/// wallpaper host windows (the scene cursor scripts only react over the
+/// desktop, not while another app's window covers it).
+fn over_desktop(x: i32, y: i32) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, WindowFromPoint};
+    let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut buffer = [0u16; 128];
+    let length = unsafe { GetClassNameW(hwnd, &mut buffer) };
+    if length <= 0 {
+        return false;
+    }
+    let class = String::from_utf16_lossy(&buffer[..length as usize]);
+    matches!(
+        class.as_str(),
+        "WorkerW"
+            | "Progman"
+            | "SysListView32"
+            | "SHELLDLL_DefView"
+            | "QuietWallProductionHost"
+    )
+}
+
 /// Field order matters: surfaces and renderers drop before the GPU context.
 pub(crate) struct SceneSession {
-    surfaces: Vec<(frame_render::SceneMonitorSurface, usize)>,
-    renderers: Vec<frame_render::SceneRenderer>,
-    gpu: frame_render::GpuContext,
+    surfaces: Vec<SurfaceSlot>,
+    renderers: Vec<SceneRenderer>,
+    sound: Option<SceneSoundPlayer>,
+    audio: Option<WasapiLoopbackCapture>,
+    media: Option<SmtcMediaMonitor>,
+    gpu: GpuContext,
+    format: wgpu::TextureFormat,
+    paths: Vec<PathBuf>,
+    viewport: (u32, u32),
+    overrides: BTreeMap<String, serde_json::Value>,
+    media_rev: u64,
     period: Duration,
     elapsed: f32,
     last_frame: Instant,
     paused: bool,
+    muted: bool,
+    volume: f32,
+    /// Cursor position: (surface index, normalized x, normalized y).
+    cursor: Option<(usize, f32, f32)>,
+    cursor_over_desktop: bool,
+    button_down: bool,
+}
+
+fn build_renderer(
+    gpu: &GpuContext,
+    path: &std::path::Path,
+    format: wgpu::TextureFormat,
+    viewport: (u32, u32),
+    overrides: &BTreeMap<String, serde_json::Value>,
+) -> Result<SceneRenderer> {
+    let assets = SceneAssetSource::open(path, None)
+        .map_err(|e| Error::new(format!("scene wallpaper: {e}")))?
+        .with_user_property_overrides(overrides.clone());
+    SceneRenderer::load_for_viewport_with_quality(
+        gpu,
+        &assets,
+        format,
+        Some(viewport),
+        SceneQualityConfig::default(),
+    )
+    .map_err(|e| Error::new(format!("scene wallpaper: {e}")))
 }
 
 impl SceneSession {
@@ -71,80 +146,103 @@ impl SceneSession {
                 (bounds.bottom - bounds.top).max(1) as u32,
             )
         };
-        let gpu_config = frame_render::GpuContextConfig::default();
-        let instance = frame_render::GpuContext::create_instance(gpu_config);
+        let bounds_of = |target: &Target| -> (i32, i32, i32, i32) {
+            let bounds = target.mapping.bounds;
+            (bounds.left, bounds.top, bounds.right, bounds.bottom)
+        };
+        let gpu_config = GpuContextConfig::default();
+        let instance = GpuContext::create_instance(gpu_config);
         let first_window = window_of(first)?;
         let first_surface =
-            unsafe { frame_render::GpuContext::create_surface_for_window(&instance, &first_window) }
+            unsafe { GpuContext::create_surface_for_window(&instance, &first_window) }
                 .map_err(|e| Error::new(format!("scene wallpaper: {e}")))?;
-        let mut surfaces_handles = Vec::new();
+        let mut surface_handles = Vec::new();
         for target in scene_targets.iter().skip(1) {
             let window = window_of(target)?;
-            let surface = unsafe {
-                frame_render::GpuContext::create_surface_for_window(&instance, &window)
-            }
-            .map_err(|e| Error::new(format!("scene wallpaper: {e}")))?;
-            surfaces_handles.push((surface, size_of(target)));
+            let surface = unsafe { GpuContext::create_surface_for_window(&instance, &window) }
+                .map_err(|e| Error::new(format!("scene wallpaper: {e}")))?;
+            surface_handles.push((surface, size_of(target)));
         }
         // All surfaces are created from the same instance before the GPU
         // context takes ownership of it.
-        let gpu = frame_render::GpuContext::new(instance, Some(&first_surface), gpu_config)
+        let gpu = GpuContext::new(instance, Some(&first_surface), gpu_config)
             .map_err(|e| Error::new(format!("scene wallpaper: {e}")))?;
         let (first_w, first_h) = size_of(first);
-        let first_monitor =
-            frame_render::SceneMonitorSurface::new(&gpu, first_surface, first_w, first_h)
-                .map_err(|e| Error::new(format!("scene wallpaper: {e}")))?;
+        let first_monitor = SceneMonitorSurface::new(&gpu, first_surface, first_w, first_h)
+            .map_err(|e| Error::new(format!("scene wallpaper: {e}")))?;
         let format = first_monitor.format();
         let mut pending = Vec::new();
         let mut max_w = first_w;
         let mut max_h = first_h;
-        for (surface, (w, h)) in surfaces_handles {
+        for (surface, (w, h)) in surface_handles {
             max_w = max_w.max(w);
             max_h = max_h.max(h);
             pending.push((surface, w, h));
         }
-        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        let mut paths: Vec<PathBuf> = Vec::new();
         for target in &scene_targets {
-            let path = std::path::PathBuf::from(&target.assignment.path);
+            let path = PathBuf::from(&target.assignment.path);
             if !paths.contains(&path) {
                 paths.push(path);
             }
         }
         let index_of = |path: &str| -> usize {
-            let path = std::path::PathBuf::from(path);
+            let path = PathBuf::from(path);
             paths.iter().position(|q| q == &path).unwrap_or(0)
         };
         let mut renderers = Vec::new();
         for path in &paths {
-            let assets = frame_render::SceneAssetSource::open(path, None)
-                .map_err(|e| Error::new(format!("scene wallpaper: {e}")))?;
-            let renderer = frame_render::SceneRenderer::load_for_viewport_with_quality(
-                &gpu,
-                &assets,
-                format,
-                Some((max_w, max_h)),
-                frame_render::SceneQualityConfig::default(),
-            )
-            .map_err(|e| Error::new(format!("scene wallpaper: {e}")))?;
+            let renderer = build_renderer(&gpu, path, format, (max_w, max_h), &BTreeMap::new())?;
             renderers.push(renderer);
         }
-        let mut surfaces = vec![(first_monitor, index_of(&first.assignment.path))];
+        let mut surfaces = vec![SurfaceSlot {
+            surface: first_monitor,
+            renderer: index_of(&first.assignment.path),
+            bounds: bounds_of(first),
+        }];
         for (index, (surface, w, h)) in pending.into_iter().enumerate() {
-            let monitor = frame_render::SceneMonitorSurface::new(&gpu, surface, w, h)
+            let monitor = SceneMonitorSurface::new(&gpu, surface, w, h)
                 .map_err(|e| Error::new(format!("scene wallpaper: {e}")))?;
-            surfaces.push((
-                monitor,
-                index_of(&scene_targets[index + 1].assignment.path),
-            ));
+            surfaces.push(SurfaceSlot {
+                surface: monitor,
+                renderer: index_of(&scene_targets[index + 1].assignment.path),
+                bounds: bounds_of(scene_targets[index + 1]),
+            });
         }
+        let volume = (config.settings.audio.volume as f32 / 100.0).clamp(0.0, 1.0);
+        let muted = config.settings.audio.muted;
+        let uses_audio = renderers.iter().any(SceneRenderer::uses_audio);
+        let uses_media = renderers.iter().any(SceneRenderer::uses_media);
+        let mut sound = None;
+        for renderer in &mut renderers {
+            let specs = renderer.take_sound_specs();
+            if !specs.is_empty() {
+                sound = Some(SceneSoundPlayer::start(specs, volume, muted));
+            }
+        }
+        let audio = uses_audio.then(WasapiLoopbackCapture::start);
+        let media = uses_media.then(SmtcMediaMonitor::start);
         let session = Self {
             surfaces,
             renderers,
+            sound,
+            audio,
+            media,
             gpu,
+            format,
+            paths,
+            viewport: (max_w, max_h),
+            overrides: BTreeMap::new(),
+            media_rev: 0,
             period: Duration::from_micros(1_000_000 / u64::from(fps.max(1))),
             elapsed: 0.0,
             last_frame: Instant::now(),
             paused: false,
+            muted,
+            volume,
+            cursor: None,
+            cursor_over_desktop: false,
+            button_down: false,
         };
         // Paint the first frame now so the scene is on screen before the next tick.
         session.present();
@@ -152,14 +250,57 @@ impl SceneSession {
     }
 
     fn present(&self) {
-        for (surface, renderer) in &self.surfaces {
-            let _ = surface.render_scene_frame(
+        for (index, slot) in self.surfaces.iter().enumerate() {
+            let cursor = self
+                .cursor
+                .and_then(|(at, x, y)| (at == index).then_some((x, y)));
+            let _ = slot.surface.render_scene_frame(
                 &self.gpu,
-                &self.renderers[*renderer],
+                &self.renderers[slot.renderer],
                 self.elapsed,
-                None,
+                cursor,
             );
         }
+    }
+
+    /// Rebuilds the renderers with new `project.json` user property overrides
+    /// (frame-render reads user properties at load time).
+    pub(crate) fn apply_user_properties(&mut self, props: BTreeMap<String, serde_json::Value>) {
+        self.overrides = props;
+        for index in 0..self.paths.len() {
+            let path = self.paths[index].clone();
+            if let Ok(renderer) = build_renderer(
+                &self.gpu,
+                &path,
+                self.format,
+                self.viewport,
+                &self.overrides,
+            ) {
+                self.renderers[index] = renderer;
+            }
+        }
+        // A rebuilt renderer may carry new sound layers; the old player holds
+        // decoded tracks from the old ones, so it is replaced whole.
+        let mut sound = None;
+        for renderer in &mut self.renderers {
+            let specs = renderer.take_sound_specs();
+            if !specs.is_empty() {
+                sound = Some(SceneSoundPlayer::start(
+                    specs,
+                    self.volume,
+                    self.muted || self.paused,
+                ));
+            }
+        }
+        self.sound = sound;
+        if self.audio.is_none() && self.renderers.iter().any(SceneRenderer::uses_audio) {
+            self.audio = Some(WasapiLoopbackCapture::start());
+        }
+        if self.media.is_none() && self.renderers.iter().any(SceneRenderer::uses_media) {
+            self.media = Some(SmtcMediaMonitor::start());
+            self.media_rev = 0;
+        }
+        self.present();
     }
 
     pub(crate) fn set_paused(&mut self, paused: bool) {
@@ -167,6 +308,21 @@ impl SceneSession {
             self.last_frame = Instant::now();
         }
         self.paused = paused;
+        if let Some(sound) = &mut self.sound {
+            sound.set_paused(paused || self.muted);
+        }
+        if let Some(audio) = &self.audio {
+            audio.set_paused(paused);
+        }
+    }
+
+    pub(crate) fn set_muted(&mut self, muted: bool, volume: i32) {
+        self.muted = muted;
+        self.volume = (volume as f32 / 100.0).clamp(0.0, 1.0);
+        if let Some(sound) = &mut self.sound {
+            sound.set_master_volume(if muted { 0.0 } else { self.volume });
+            sound.set_paused(self.paused || muted);
+        }
     }
 
     pub(crate) fn next_frame_due(&self) -> Option<Instant> {
@@ -174,6 +330,68 @@ impl SceneSession {
             return None;
         }
         Some(self.last_frame + self.period)
+    }
+
+    /// Samples the cursor and feeds cursor scripts / pointer buttons. Runs at
+    /// frame cadence; only does work when a renderer asks for cursor input.
+    fn update_cursor(&mut self) {
+        let track = self.renderers.iter().any(SceneRenderer::needs_cursor_tracking);
+        let buttons = self.renderers.iter().any(SceneRenderer::needs_pointer_buttons);
+        if !track && !buttons {
+            return;
+        }
+        let Some((x, y, down)) = litewall_win::widget_providers::cursor_and_primary_button()
+        else {
+            return;
+        };
+        let desktop = over_desktop(x, y);
+        let hit = self.surfaces.iter().position(|slot| {
+            let (left, top, right, bottom) = slot.bounds;
+            x >= left && x < right && y >= top && y < bottom
+        });
+        let normalized = hit.map(|index| {
+            let (left, top, right, bottom) = self.surfaces[index].bounds;
+            let nx = ((x - left) as f32 / (right - left).max(1) as f32).clamp(0.0, 1.0);
+            let ny = ((y - top) as f32 / (bottom - top).max(1) as f32).clamp(0.0, 1.0);
+            (index, nx, ny)
+        });
+        let moved = match (self.cursor, normalized) {
+            (Some((a, ax, ay)), Some((b, bx, by))) => {
+                a != b || (ax - bx).abs() > 1e-4 || (ay - by).abs() > 1e-4
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        let was_down = self.button_down;
+        self.button_down = down;
+        self.cursor = normalized;
+        self.cursor_over_desktop = desktop;
+        let Some((index, nx, ny)) = normalized else {
+            if buttons && was_down && !down {
+                for renderer in &self.renderers {
+                    renderer.set_pointer_buttons(false, false);
+                }
+            }
+            return;
+        };
+        let renderer = &self.renderers[self.surfaces[index].renderer];
+        if buttons {
+            let pressed = down && !was_down;
+            renderer.set_pointer_buttons(down && desktop, pressed && desktop);
+            if desktop {
+                if pressed {
+                    renderer.dispatch_cursor_down(nx, ny);
+                }
+                if was_down && !down {
+                    renderer.dispatch_cursor_up(nx, ny);
+                }
+                if moved {
+                    renderer.dispatch_cursor_move(nx, ny);
+                }
+            }
+        } else if track && desktop && moved {
+            renderer.dispatch_cursor_move(nx, ny);
+        }
     }
 
     pub(crate) fn tick(&mut self, now: Instant) {
@@ -186,6 +404,27 @@ impl SceneSession {
             .min(0.25);
         self.last_frame = now;
         self.elapsed += dt;
+        if let Some(audio) = &self.audio {
+            let snapshot = audio.snapshot();
+            for renderer in &self.renderers {
+                renderer.set_audio_spectrum(snapshot);
+            }
+        }
+        if let Some(media) = &self.media {
+            if let Some(snapshot) = media.snapshot_if_changed(&mut self.media_rev) {
+                for renderer in &self.renderers {
+                    renderer.dispatch_media(&snapshot);
+                }
+            }
+        }
+        for renderer in &self.renderers {
+            for trigger in renderer.take_sound_triggers() {
+                if let Some(sound) = &mut self.sound {
+                    sound.trigger_layer(&trigger);
+                }
+            }
+        }
+        self.update_cursor();
         self.present();
     }
 }

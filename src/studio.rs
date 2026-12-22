@@ -2054,7 +2054,11 @@ impl Studio {
         crate::state::save_web_props(&self.web_props);
         self.web_prop_editing = None;
         self.send_web_props(&dir, cx);
-        self.toast("Web property saved", cx);
+        if crate::state::media_kind(&dir) == "scene" {
+            self.toast("Scene property saved", cx);
+        } else {
+            self.toast("Web property saved", cx);
+        }
         cx.notify();
     }
 
@@ -2104,11 +2108,22 @@ impl Studio {
                 );
             }
         }
-        let verb = "web-properties".to_string();
-        let dirs_payload = if dirs.is_empty() {
+        // Scenes apply user properties at renderer load: no directory binding.
+        let is_scene = crate::state::media_kind(dir) == "scene";
+        let verb = if is_scene {
+            "scene-properties".to_string()
+        } else {
+            "web-properties".to_string()
+        };
+        let dirs_payload = if is_scene || dirs.is_empty() {
             None
         } else {
             Some(serde_json::Value::Object(dirs))
+        };
+        let fail_text = if is_scene {
+            "Scene properties failed"
+        } else {
+            "Web properties failed"
         };
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -2123,7 +2138,7 @@ impl Studio {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(e) = res {
-                    this.note = Some(format!("Web properties failed: {e}"));
+                    this.note = Some(format!("{fail_text}: {e}"));
                 }
                 cx.notify();
             });
@@ -3416,7 +3431,9 @@ impl Studio {
         cx.notify();
         // Re-apply edited user properties after the web view starts (the
         // engine also keeps the last sent map, this covers a fresh start).
-        let web_dir = if crate::state::media_kind(&video) == "web" && video.is_dir() {
+        let web_dir = if matches!(crate::state::media_kind(&video), "web" | "scene")
+            && video.is_dir()
+        {
             Some(video.clone())
         } else {
             None

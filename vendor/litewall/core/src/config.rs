@@ -361,7 +361,10 @@ impl Config {
                 config.assignments.push(assignment);
             }
         }
-        if !matches!(config.kind.as_str(), "none" | "image" | "gif" | "video" | "web") {
+        if !matches!(
+            config.kind.as_str(),
+            "none" | "image" | "gif" | "video" | "web" | "scene"
+        ) {
             return Err(Error::new("unsupported wallpaper type"));
         }
         if config.kind != "none" && config.path.is_empty() {
@@ -541,7 +544,7 @@ impl Command {
         if command.verb == "assign" && command.assignments.is_empty() {
             return Err(Error::new("Assignments required"));
         }
-        const VERBS: [&str; 41] = [
+        const VERBS: [&str; 42] = [
             "assign",
             "autostart",
             "playlist",
@@ -553,6 +556,7 @@ impl Command {
             "set-gif",
             "set-web",
             "set-scene",
+            "scene-properties",
             "fit",
             "monitor-mode",
             "settings",

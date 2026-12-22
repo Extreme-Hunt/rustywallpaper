@@ -199,6 +199,33 @@ fn json_to_serde(value: &Json) -> serde_json::Value {
     }
 }
 
+fn saved_scene_props(targets: &[Target]) -> BTreeMap<String, serde_json::Value> {
+    let mut props = BTreeMap::new();
+    let Some(dir) = targets
+        .iter()
+        .find(|t| media_kind_for_path(&t.assignment.path) == "scene")
+        .map(|t| std::path::PathBuf::from(&t.assignment.path))
+    else {
+        return props;
+    };
+    let key = std::fs::canonicalize(&dir)
+        .unwrap_or_else(|_| dir.clone())
+        .to_string_lossy()
+        .into_owned();
+    if let Ok(directory) = paths::data_directory() {
+        if let Ok(text) = std::fs::read_to_string(directory.join("web-props.json")) {
+            if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(over) = doc.get(&key).and_then(|v| v.as_object()) {
+                    for (name, value) in over {
+                        props.insert(name.clone(), value.clone());
+                    }
+                }
+            }
+        }
+    }
+    props
+}
+
 /// The web property edits saved by the studio (`web-props.json`) and the
 /// `directory` properties of the first web project, for a cold start with no
 /// studio running to push them.
@@ -328,6 +355,9 @@ pub(crate) struct Controller {
     pub(crate) web: Option<crate::web::WebSession>,
     /// wgpu scene wallpaper session (frame-render swapchains on the output hosts).
     pub(crate) scene: Option<crate::scene::SceneSession>,
+    /// User-property edits last sent for scene wallpapers; applied to the
+    /// renderer on start and on every reload.
+    pub(crate) scene_props: BTreeMap<String, serde_json::Value>,
     /// User-property edits last sent for web wallpapers; re-applied when a
     /// web session starts so they survive a restart or a wallpaper switch.
     pub(crate) web_props: BTreeMap<String, serde_json::Value>,
@@ -513,6 +543,7 @@ impl Controller {
             media: None,
             web: None,
             scene: None,
+            scene_props: BTreeMap::new(),
             web_props: BTreeMap::new(),
             web_audio: litewall_win::widget_providers::StereoSpectrumWorker::new(),
             web_audio_pushed: None,
@@ -2058,6 +2089,7 @@ impl Controller {
                     .policy
                     .has(PAUSED | SUSPENDING | LOCKED | SAVER | REMOTE | policy::DISPLAY_OFF);
             scene.set_paused(paused);
+            scene.set_muted(self.config.settings.audio.muted, self.config.settings.audio.volume);
         }
         if changed || had_releases {
             self.notify_ui();
@@ -3343,8 +3375,16 @@ impl Controller {
             .iter()
             .any(|t| t.dynamic && media_kind_for_path(&t.assignment.path) == "scene");
         if any_scene_target {
+            // Scene overrides saved by the studio key by the scene folder's
+            // canonical path in the same web-props.json.
+            if self.scene_props.is_empty() {
+                self.scene_props = saved_scene_props(&self.targets);
+            }
             match crate::scene::SceneSession::start(&self.config, &self.targets) {
-                Ok(scene) => {
+                Ok(mut scene) => {
+                    if !self.scene_props.is_empty() {
+                        scene.apply_user_properties(self.scene_props.clone());
+                    }
                     self.scene = Some(scene);
                     for target in &mut self.targets {
                         if target.dynamic
@@ -4176,6 +4216,21 @@ impl Controller {
                 self.web_props = props.clone();
                 if let Some(web) = &self.web {
                     web.apply_user_properties(&props);
+                }
+                Ok(self.snapshot(false))
+            }
+            "scene-properties" => {
+                let object = command
+                    .payload
+                    .as_object()
+                    .ok_or_else(|| Error::new("scene-properties payload must be an object"))?;
+                let props: BTreeMap<String, serde_json::Value> = object
+                    .iter()
+                    .map(|(k, v)| (k.clone(), json_to_serde(v)))
+                    .collect();
+                self.scene_props = props.clone();
+                if let Some(scene) = &mut self.scene {
+                    scene.apply_user_properties(props);
                 }
                 Ok(self.snapshot(false))
             }
