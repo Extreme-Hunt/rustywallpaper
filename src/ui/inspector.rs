@@ -216,26 +216,41 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
         // They duplicated the Displays page (two homes for one
         // decision); the inspector now keeps only what describes
         // this wallpaper: fit, speed, colour.
-        out.push(Self::settings_card(
-            p,
-            "Fit",
-            "How the wallpaper fills each display.",
-            h_flex()
-                .w_full()
-                .p(px(2.))
-                .gap(px(2.))
-                .rounded(px(6.))
-                .bg(p.content_bg)
-                .border_1()
-                .border_color(p.border)
-                .children([
-                    Self::fit_segment(p, Fit::Fill, self.fit == Fit::Fill, "Fill", cx),
-                    Self::fit_segment(p, Fit::Fit, self.fit == Fit::Fit, "Fit", cx),
-                    Self::fit_segment(p, Fit::Stretch, self.fit == Fit::Stretch, "Stretch", cx),
-                    Self::fit_segment(p, Fit::Center, self.fit == Fit::Center, "Center", cx),
-                ])
-                .into_any_element(),
-        ));
+        // Web wallpapers fill their WebView2 surface; the engine ignores
+        // fit for them, so the control would lie — hide it.
+        let sel_is_web = self
+            .selected
+            .and_then(|i| self.videos.get(i))
+            .map(|v| crate::state::media_kind(v) == "web")
+            .unwrap_or(false);
+        if !sel_is_web {
+            out.push(Self::settings_card(
+                p,
+                "Fit",
+                "How the wallpaper fills each display.",
+                h_flex()
+                    .w_full()
+                    .p(px(2.))
+                    .gap(px(2.))
+                    .rounded(px(6.))
+                    .bg(p.content_bg)
+                    .border_1()
+                    .border_color(p.border)
+                    .children([
+                        Self::fit_segment(p, Fit::Fill, self.fit == Fit::Fill, "Fill", cx),
+                        Self::fit_segment(p, Fit::Fit, self.fit == Fit::Fit, "Fit", cx),
+                        Self::fit_segment(
+                            p,
+                            Fit::Stretch,
+                            self.fit == Fit::Stretch,
+                            "Stretch",
+                            cx,
+                        ),
+                        Self::fit_segment(p, Fit::Center, self.fit == Fit::Center, "Center", cx),
+                    ])
+                    .into_any_element(),
+            ));
+        }
         // ---- Motion ----
         out.push(Self::settings_section(p, "Motion"));
         out.push(Self::settings_card(
