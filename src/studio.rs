@@ -359,6 +359,10 @@ pub(crate) struct Studio {
     /// second confirms) — same two-click pattern as the library context
     /// menu's Remove, so a stray click never wipes a widget.
     pub(crate) widget_delete_armed: Option<String>,
+    /// Widgets page: "Clear all" was clicked once and waits for the second
+    /// click. A bulk wipe of every widget is never one stray click; the
+    /// stamp expires so an old arm cannot fire later.
+    pub(crate) widget_clear_armed: Option<std::time::Instant>,
     /// World-clock city menu open slot (editor), None = closed.
     pub(crate) widget_wx_menu: Option<usize>,
     /// World-clock city picker search field (the list filters as you type).
@@ -1265,6 +1269,7 @@ impl Studio {
             page_anim_at: std::time::Instant::now() - Duration::from_secs(10),
             toasts: Vec::new(),
             widget_delete_armed: None,
+            widget_clear_armed: None,
             widget_wx_menu: None,
             widget_city_query,
             font_query_state,
@@ -1293,6 +1298,31 @@ impl Studio {
             _widget_accent_sub: widget_accent_sub,
         };
         let mut this = this;
+        // Remember the window frame: every move/resize keeps the latest
+        // bounds in settings, and on_release writes them out, so the next
+        // launch opens where the last one closed.
+        let _bounds_sub = cx.observe_window_bounds(window, |this, window, _cx| {
+            let (wb, maximized) = match window.window_bounds() {
+                WindowBounds::Windowed(b) => (b, false),
+                WindowBounds::Maximized(b) => (b, true),
+                WindowBounds::Fullscreen(_) => return,
+            };
+            if f32::from(wb.size.width) < 400.0 || f32::from(wb.size.height) < 300.0 {
+                return;
+            }
+            this.settings.window_set = true;
+            this.settings.window_max = maximized;
+            this.settings.window_x = f32::from(wb.origin.x);
+            this.settings.window_y = f32::from(wb.origin.y);
+            this.settings.window_w = f32::from(wb.size.width);
+            this.settings.window_h = f32::from(wb.size.height);
+        });
+        cx.on_release(|this, _cx| {
+            if this.settings.window_set {
+                save_settings(&this.settings);
+            }
+        })
+        .detach();
         // Boot reconcile: the visibility switches must reach the live
         // desktop even when the studio starts after they were set.
         this.apply_desktop_visibility(cx);
@@ -5424,6 +5454,42 @@ fn init_log() {
     }
 }
 
+/// The window frame the studio opens with: the remembered one if it still
+/// overlaps a connected display and clears the 1100x660 minimum, else the
+/// centred 1280x780 default.
+fn saved_window_bounds(s: &crate::state::Settings, cx: &gpui::App) -> WindowBounds {
+    if s.window_set
+        && s.window_w >= 1100.0
+        && s.window_h >= 660.0
+        && s.window_x.is_finite()
+        && s.window_y.is_finite()
+    {
+        let cx0 = s.window_x + s.window_w / 2.0;
+        let cy0 = s.window_y + s.window_h / 2.0;
+        let visible = cx.displays().iter().any(|d| {
+            let db = d.bounds();
+            let dx = f32::from(db.origin.x);
+            let dy = f32::from(db.origin.y);
+            cx0 >= dx
+                && cx0 <= dx + f32::from(db.size.width)
+                && cy0 >= dy
+                && cy0 <= dy + f32::from(db.size.height)
+        });
+        if visible {
+            let b = Bounds {
+                origin: point(px(s.window_x), px(s.window_y)),
+                size: size(px(s.window_w), px(s.window_h)),
+            };
+            return if s.window_max {
+                WindowBounds::Maximized(b)
+            } else {
+                WindowBounds::Windowed(b)
+            };
+        }
+    }
+    WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(780.)), cx))
+}
+
 fn main() {
     init_log();
     // Resident stub mode: tray + hotkey only, no GPUI (see resident.rs).
@@ -5521,11 +5587,7 @@ fn main() {
             // window icon: set after open via WM_SETICON (this GPUI's
             // WindowOptions has no icon field on Windows)
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1280.), px(780.)),
-                    cx,
-                ))),
+                window_bounds: Some(saved_window_bounds(&ui_settings, cx)),
                 window_min_size: Some(size(px(1100.), px(660.))),
                 window_background: look.material,
                 ..TitleBar::window_options()

@@ -466,7 +466,13 @@ impl Studio {
                                 h_flex()
                                     .gap_2()
                                     .items_center()
-                                    .child(div().text_sm().truncate().child(name.clone())),
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .line_height(px(16.))
+                                            .line_clamp(2)
+                                            .child(name.clone()),
+                                    ),
                             )
                             .child(
                                 div()
@@ -638,13 +644,36 @@ impl Studio {
                     this.send_widgets_config(cx);
                     cx.notify();
                 }))
-                .child(Self::card_button(&p, "wgt-clear", "Clear all".into(), cx, |this, cx| {
-                    if let Some(c) = this.widgets_cfg.as_mut() { c.widgets.clear(); }
-                    this.widget_sel = None;
-                    this.widget_delete_armed = None;
-                    this.send_widgets_config(cx);
-                    cx.notify();
-                }))
+                .child(Self::card_button(
+                    &p,
+                    "wgt-clear",
+                    if self.widget_clear_armed
+                        .map(|at| at.elapsed() < std::time::Duration::from_secs(4))
+                        .unwrap_or(false)
+                    {
+                        "Click again to clear all".into()
+                    } else {
+                        "Clear all".into()
+                    },
+                    cx,
+                    |this, cx| {
+                        let armed = this.widget_clear_armed
+                            .map(|at| at.elapsed() < std::time::Duration::from_secs(4))
+                            .unwrap_or(false);
+                        if !armed {
+                            this.widget_clear_armed = Some(std::time::Instant::now());
+                            cx.notify();
+                            return;
+                        }
+                        this.widget_clear_armed = None;
+                        if let Some(c) = this.widgets_cfg.as_mut() { c.widgets.clear(); }
+                        this.widget_sel = None;
+                        this.widget_delete_armed = None;
+                        this.send_widgets_config(cx);
+                        this.toast("All widgets cleared", cx);
+                        cx.notify();
+                    },
+                ))
                 .into_any_element(),
         );
 

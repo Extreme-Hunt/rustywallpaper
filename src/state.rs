@@ -677,6 +677,28 @@ pub struct Settings {
     /// to pre-feature behaviour. Studio-side only.
     #[serde(default)]
     pub use_light_copies: bool,
+    /// Remembered studio window frame (px; `window_max` for a maximized
+    /// window). Written when the studio closes; absent = the centred
+    /// 1280x780 default. Studio-side only.
+    #[serde(default)]
+    pub window_set: bool,
+    #[serde(default)]
+    pub window_max: bool,
+    #[serde(default)]
+    pub window_x: f32,
+    #[serde(default)]
+    pub window_y: f32,
+    #[serde(default = "win_w_default")]
+    pub window_w: f32,
+    #[serde(default = "win_h_default")]
+    pub window_h: f32,
+}
+
+pub fn win_w_default() -> f32 {
+    1280.0
+}
+pub fn win_h_default() -> f32 {
+    780.0
 }
 
 pub fn hundred_u16() -> u16 {
@@ -798,6 +820,12 @@ impl Default for Settings {
             quality_preset: "high".into(),
             audio_volume: 50,
             use_light_copies: false,
+            window_set: false,
+            window_max: false,
+            window_x: 0.0,
+            window_y: 0.0,
+            window_w: 1280.0,
+            window_h: 780.0,
         }
     }
 }
