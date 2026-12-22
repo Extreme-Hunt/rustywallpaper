@@ -1666,7 +1666,13 @@ pub fn engine_settings(s: &Settings) -> serde_json::Value {
 /// codec path (`make_preview`: Media Foundation frame 0 → PNG, at most 1280×720).
 pub fn poster_path(video: &Path) -> PathBuf {
     if media_kind(video) == "web" {
-        // Web wallpapers have no frame to grab; a drawn globe stands in.
+        // The project folder's own preview image is the best tile art; a
+        // drawn globe stands in when there is none.
+        if video.is_dir() {
+            if let Some(preview) = web_preview_image(video) {
+                return preview;
+            }
+        }
         return dir().join("posters").join(format!("web-{}.png", poster_stem(video)));
     }
     if media_kind(video) != "video" {
@@ -1797,6 +1803,39 @@ pub fn web_property_defaults(project_dir: &Path) -> serde_json::Map<String, serd
         .collect()
 }
 
+/// The best available preview image for a web project folder: the names
+/// Wallpaper Engine projects ship under (`preview.*`, then the common
+/// alternates), else any image sitting next to the project file.
+pub fn web_preview_image(dir: &Path) -> Option<PathBuf> {
+    const STEMS: [&str; 4] = ["preview", "cover", "thumbnail", "screenshot"];
+    for stem in STEMS {
+        for ext in ["jpg", "png", "jpeg", "webp"] {
+            let candidate = dir.join(format!("{stem}.{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let mut images: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "webp" | "gif"
+                        )
+                    })
+        })
+        .collect();
+    images.sort();
+    images.into_iter().next()
+}
+
 pub fn poster_for(video: &Path) -> Result<String, String> {
     if media_kind(video) == "web" {
         if !video.exists() {
@@ -1804,11 +1843,8 @@ pub fn poster_for(video: &Path) -> Result<String, String> {
         }
         // A web project folder usually ships its own preview image.
         if video.is_dir() {
-            for name in ["preview.jpg", "preview.png", "preview.jpeg", "preview.webp"] {
-                let preview = video.join(name);
-                if preview.is_file() {
-                    return Ok(preview.to_string_lossy().into_owned());
-                }
+            if let Some(preview) = web_preview_image(video) {
+                return Ok(preview.to_string_lossy().into_owned());
             }
         }
         let dir = dir().join("posters");
