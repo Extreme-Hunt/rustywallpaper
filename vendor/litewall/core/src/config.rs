@@ -192,7 +192,7 @@ impl OutputAssignment {
             }
             assignment.playlist_index = number as usize;
         }
-        let is_video = infer_media_kind(&assignment.path) == "video";
+        let is_video = media_kind_for_path(&assignment.path) == "video";
         if assignment.monitor.is_empty()
             || assignment.path.is_empty()
             || (is_video && assignment.poster.is_empty())

@@ -210,6 +210,10 @@ impl Controller {
                 .set("assignment", target.assignment.json())
                 .set("ready", target.ready)
                 .set(
+                    "web",
+                    litewall_core::config::media_kind_for_path(&target.assignment.path) == "web",
+                )
+                .set(
                     "presenting",
                     target.dynamic
                         && target.ready
@@ -1157,7 +1161,7 @@ impl Controller {
                     }
                     self.state = if self.config.kind == "image" {
                         "static-gpu"
-                    } else if self.config.kind == "web" {
+                    } else if self.media.is_none() && self.web.is_some() {
                         "web"
                     } else if self.policy.eligible() {
                         "video"

@@ -1744,11 +1744,14 @@ impl Controller {
                     app_rule,
                 },
             );
+            // A web output has no media presenter to release (the page keeps
+            // its last frame); its local gates pause the view instead.
+            let web_target = media_kind_for_path(&target.assignment.path) == "web";
             let target = &mut self.targets[index];
             target.local_mask = decision.local;
             let mask = global | decision.local;
             target.media.admission.set_policy_gates(mask, None);
-            if decision.release && !target.released {
+            if decision.release && !target.released && !web_target {
                 releases.push(index);
                 continue;
             }
@@ -1766,7 +1769,7 @@ impl Controller {
                 }
                 continue;
             }
-            if target.dynamic {
+            if target.dynamic && media_kind_for_path(&target.assignment.path) != "web" {
                 if let Some(media) = &self.media {
                     let old_mask = target.notified_mask;
                     let gates = target.media.admission.read(false, None).gates;
@@ -1850,10 +1853,10 @@ impl Controller {
             self.ensure_hosts_attached();
         }
         if let Some(web) = &mut self.web {
-            let any_local = self
-                .targets
-                .iter()
-                .any(|t| t.local_mask != 0 || t.released);
+            let any_local = self.targets.iter().any(|t| {
+                media_kind_for_path(&t.assignment.path) == "web"
+                    && (t.local_mask != 0 || t.released)
+            });
             let paused = !self.config.active
                 || self.hibernated
                 || global != 0
@@ -1973,7 +1976,11 @@ impl Controller {
             let dynamic: Vec<_> = self
                 .targets
                 .iter()
-                .filter(|t| t.dynamic && !t.released)
+                .filter(|t| {
+                    t.dynamic
+                        && !t.released
+                        && media_kind_for_path(&t.assignment.path) != "web"
+                })
                 .collect();
             if !dynamic.is_empty()
                 && dynamic.iter().all(|t| {
@@ -2236,6 +2243,7 @@ impl Controller {
 
     pub(crate) fn try_hot_swap_media(&mut self) -> bool {
         if self.media.is_none()
+            || self.web.is_some()
             || self.targets.is_empty()
             || !self.targets.iter().any(|t| t.dynamic)
             || self.needs_rebuild
@@ -2288,6 +2296,13 @@ impl Controller {
                 && !assignment.path.is_empty()
                 && !assignment.path.starts_with(r"\\")
                 && std::path::Path::new(&assignment.path).is_file();
+            if media_kind_for_path(&target.assignment.path) == "web"
+                || media_kind_for_path(&assignment.path) == "web"
+            {
+                // Web views live in the frame-web session, not the media
+                // session: crossing the web boundary needs a domain rebuild.
+                return false;
+            }
             if target.dynamic != should_be_dynamic {
                 if std::env::var_os("RW_DEBUG").is_some() {
                     eprintln!(
@@ -2520,6 +2535,7 @@ impl Controller {
         for index in 0..self.targets.len() {
             if !self.targets[index].dynamic
                 || self.targets[index].released
+                || media_kind_for_path(&self.targets[index].assignment.path) == "web"
                 || self.targets[index].assignment.settings.behavior.covered == "keep"
             {
                 continue;
@@ -3077,49 +3093,26 @@ impl Controller {
         self.shell_process = Some(shell);
         let conserving = self.conserving();
         // Web wallpapers run in frame-web's WebView2 host, one view per output
-        // host window, instead of the media session.
-        let any_web = self.config.kind == "web"
-            || self
-                .targets
-                .iter()
-                .any(|t| t.dynamic && media_kind_for_path(&t.assignment.path) == "web");
-        if any_web {
-            let all_web = self
-                .targets
-                .iter()
-                .filter(|t| t.dynamic)
-                .all(|t| media_kind_for_path(&t.assignment.path) == "web");
-            if !all_web {
-                self.fallback_internal(
-                    "web wallpapers cannot be mixed with other kinds; assign one kind per output",
-                );
-                self.attach_tray();
-                self.sync_hotkeys();
-                return Ok(());
-            }
+        // host window, instead of the media session. A per-monitor assignment
+        // can mix the two, so each session covers only the outputs whose
+        // assignment is of its kind and both can be live at once.
+        let any_web_target = self
+            .targets
+            .iter()
+            .any(|t| t.dynamic && media_kind_for_path(&t.assignment.path) == "web");
+        if any_web_target {
             match crate::web::WebSession::start(&self.config, &self.targets, &self.web_props) {
                 Ok(mut web) => {
                     web.bind_directories(&self.web_dirs);
                     self.web = Some(web);
                     for target in &mut self.targets {
-                        if target.dynamic {
+                        if target.dynamic && media_kind_for_path(&target.assignment.path) == "web" {
                             target.ready = true;
                             unsafe {
                                 let _ = ShowWindow(target.host.window(), SW_SHOWNOACTIVATE);
                             }
                         }
                     }
-                    self.last_gov_sample_at = None;
-                    startup_trace().mark(Stage::Host);
-                    self.state = "web".into();
-                    self.error.clear();
-                    self.recovery_reason.clear();
-                    self.publish_policy(false);
-                    self.attach_tray();
-                    self.sync_hotkeys();
-                    self.load_rotations();
-                    self.notify_ui();
-                    return Ok(());
                 }
                 Err(error) => {
                     let reason = capability_message(&error);
@@ -3132,7 +3125,7 @@ impl Controller {
         }
         let mut bindings = Vec::new();
         for target in &self.targets {
-            if !target.dynamic {
+            if !target.dynamic || media_kind_for_path(&target.assignment.path) == "web" {
                 continue;
             }
             let mut asset = self.config.clone();
@@ -3151,6 +3144,20 @@ impl Controller {
                 effective_rate: target.assignment.settings.effective_rate(conserving),
             };
             bindings.push(binding);
+        }
+        if bindings.is_empty() {
+            // Every dynamic output is a web view: no media session to start.
+            self.last_gov_sample_at = None;
+            startup_trace().mark(Stage::Host);
+            self.state = "web".into();
+            self.error.clear();
+            self.recovery_reason.clear();
+            self.publish_policy(false);
+            self.attach_tray();
+            self.sync_hotkeys();
+            self.load_rotations();
+            self.notify_ui();
+            return Ok(());
         }
         match VideoSession::new(self.window, self.config.clone(), bindings) {
             Ok(media) => {
@@ -4131,7 +4138,7 @@ impl Controller {
                     prev_only_output != self.config.settings.behavior.only_output;
                 self.persist_config();
                 self.sync_hotkeys();
-                if only_changed && self.media.is_some() {
+                if only_changed && (self.media.is_some() || self.web.is_some()) {
                     // only_output is a domain-build filter: rebuild
                     // so the presenter set actually changes. The
                     // settings verb otherwise never rebuilds.
@@ -4211,8 +4218,6 @@ impl Controller {
                         self.ensure_hosts_attached();
                         self.state = if self.config.kind == "image" {
                             "static-gpu"
-                        } else if self.config.kind == "web" {
-                            "web"
                         } else if self.policy.eligible() {
                             "video"
                         } else {
@@ -4585,6 +4590,7 @@ impl Controller {
         }
         }
         let can_hot_swap = self.media.is_some()
+            && self.web.is_none()
             && candidate.kind != "web"
             && previous_config.kind != "web"
             && candidate.monitor_mode == previous_config.monitor_mode
