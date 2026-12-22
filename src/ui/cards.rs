@@ -370,10 +370,10 @@ impl Studio {
                 .cursor_pointer()
                 .focus_visible(|s| s.border_color(Hsla { a: 0.85, ..p.accent }));
             seg = if on {
-                seg.bg(p.card_bg)
+                seg.bg(p.accent)
                     .shadow_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(p.text)
+                    .text_color(p.accent_text)
             } else {
                 seg.text_color(p.text_secondary)
                     .hover(|s| s.text_color(p.text))

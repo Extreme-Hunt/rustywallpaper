@@ -115,7 +115,7 @@ impl Studio {
                     .text_sm()
                     .cursor_pointer()
                     .focus_visible(|sf| sf.border_color(Hsla { a: 0.85, ..p.accent }))
-                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(on, |d| d.bg(p.accent).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.accent_text))
                     .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -186,7 +186,7 @@ impl Studio {
                     .text_sm()
                     .cursor_pointer()
                     .focus_visible(|sf| sf.border_color(Hsla { a: 0.85, ..p.accent }))
-                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(on, |d| d.bg(p.accent).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.accent_text))
                     .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -347,7 +347,7 @@ impl Studio {
                     .text_sm()
                     .cursor_pointer()
                     .focus_visible(|sf| sf.border_color(Hsla { a: 0.85, ..p.accent }))
-                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(on, |d| d.bg(p.accent).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.accent_text))
                     .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(*label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -439,7 +439,7 @@ impl Studio {
                     .text_sm()
                     .cursor_pointer()
                     .focus_visible(|sf| sf.border_color(Hsla { a: 0.85, ..p.accent }))
-                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(on, |d| d.bg(p.accent).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.accent_text))
                     .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(*label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -483,7 +483,7 @@ impl Studio {
                     .text_sm()
                     .cursor_pointer()
                     .focus_visible(|sf| sf.border_color(Hsla { a: 0.85, ..p.accent }))
-                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(on, |d| d.bg(p.accent).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.accent_text))
                     .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(*label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -585,7 +585,7 @@ impl Studio {
                     .text_sm()
                     .cursor_pointer()
                     .focus_visible(|sf| sf.border_color(Hsla { a: 0.85, ..p.accent }))
-                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(on, |d| d.bg(p.accent).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.accent_text))
                     .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -635,7 +635,7 @@ impl Studio {
                     .text_sm()
                     .cursor_pointer()
                     .focus_visible(|sf| sf.border_color(Hsla { a: 0.85, ..p.accent }))
-                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(on, |d| d.bg(p.accent).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.accent_text))
                     .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -693,7 +693,7 @@ impl Studio {
                     .text_sm()
                     .cursor_pointer()
                     .focus_visible(|sf| sf.border_color(Hsla { a: 0.85, ..p.accent }))
-                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).hover(|s| s.border_color(p.text)))
+                    .when(on, |d| d.bg(p.accent).shadow_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.accent_text))
                     .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
                     .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

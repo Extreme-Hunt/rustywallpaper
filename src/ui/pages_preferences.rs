@@ -223,11 +223,10 @@ impl Studio {
                 .focus_visible(|s| s.border_color(Hsla { a: 0.85, ..p.accent }));
             if on {
                 seg = seg
-                    .bg(p.card_bg)
+                    .bg(p.accent)
                     .shadow_sm()
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(p.text)
-                    .hover(|s| s.border_color(p.text));
+                    .text_color(p.accent_text);
             } else {
                 seg = seg
                     .text_color(p.text_secondary)

@@ -129,11 +129,10 @@ fn segment(p: &Palette, id: impl Into<ElementId>, label: &str, on: bool, cx: &mu
         .focus_visible(|s| s.border_color(Hsla { a: 0.85, ..p.accent }));
     if on {
         seg = seg
-            .bg(p.card_bg)
+            .bg(p.accent)
             .shadow_sm()
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(p.text)
-            .hover(|s| s.border_color(p.text));
+            .text_color(p.accent_text);
     } else {
         seg = seg
             .text_color(p.text_secondary)
@@ -160,12 +159,13 @@ fn segment(p: &Palette, id: impl Into<ElementId>, label: &str, on: bool, cx: &mu
 /// frame, fit = fully inside, stretch = fills exactly, center = centred
 /// native size. Drawn divs, not glyphs: no font icon says "fill" clearly.
 fn fit_segment(p: &Palette, kind: Fit, on: bool, label: &str, cx: &mut Context<Self>) -> AnyElement {
+    let inner = if on { p.accent_text } else { p.accent };
     let inner = match kind {
         // frame 14x9; fill image 16x11 (overflows), fit 10x6, stretch 14x9 exact, center 9x6
-        Fit::Fill => div().w(px(16.)).h(px(11.)).rounded(px(1.)).bg(p.accent),
-        Fit::Fit => div().w(px(10.)).h(px(6.)).rounded(px(1.)).bg(p.accent),
-        Fit::Stretch => div().w(px(14.)).h(px(9.)).rounded(px(1.)).bg(p.accent),
-        Fit::Center => div().w(px(9.)).h(px(6.)).rounded(px(1.)).bg(p.accent),
+        Fit::Fill => div().w(px(16.)).h(px(11.)).rounded(px(1.)).bg(inner),
+        Fit::Fit => div().w(px(10.)).h(px(6.)).rounded(px(1.)).bg(inner),
+        Fit::Stretch => div().w(px(14.)).h(px(9.)).rounded(px(1.)).bg(inner),
+        Fit::Center => div().w(px(9.)).h(px(6.)).rounded(px(1.)).bg(inner),
     };
     div()
         .id(ElementId::Name(format!("fitseg-{label}").into()))
@@ -180,14 +180,14 @@ fn fit_segment(p: &Palette, kind: Fit, on: bool, label: &str, cx: &mut Context<S
         .justify_center()
         .gap_0p5()
         .cursor_pointer()
-        .when(on, |d| d.bg(p.card_bg).shadow_sm())
+        .when(on, |d| d.bg(p.accent).shadow_sm())
         .when(!on, |d| d.hover(|s| s.bg(p.hover)))
         .child(
             div()
                 .w(px(14.))
                 .h(px(9.))
                 .border_1()
-                .border_color(p.text_tertiary)
+                .border_color(if on { p.accent_text } else { p.text_tertiary })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -197,7 +197,7 @@ fn fit_segment(p: &Palette, kind: Fit, on: bool, label: &str, cx: &mut Context<S
         .child(
             div()
                 .text_xs()
-                .text_color(if on { p.text } else { p.text_secondary })
+                .text_color(if on { p.accent_text } else { p.text_secondary })
                 .child(label.to_string()),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
