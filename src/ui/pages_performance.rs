@@ -857,8 +857,12 @@ impl Studio {
             .child(Self::card(
                 &p,
                 Some('\u{E946}'),
-                &format!("RustyWallpaper {} · engine {}", env!("CARGO_PKG_VERSION"), "3.0.1"),
-                "Open-source live wallpapers: video and GIF today, web later. Live transitions, one shared decoder across monitors.",
+                &format!(
+                    "RustyWallpaper {} · engine {}",
+                    env!("CARGO_PKG_VERSION"),
+                    litewall_core::build::VERSION
+                ),
+                "Live wallpapers: video, images, GIFs, web pages and Wallpaper Engine scenes. Fade and circle-reveal transitions, one shared decoder across monitors.",
                 div().into_any_element(),
             ));
 
