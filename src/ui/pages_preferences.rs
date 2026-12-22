@@ -1050,7 +1050,7 @@ impl Studio {
                     })
                     .into_any_element(),
                     Self::card_button(&p, "pref-setup-import", "Import setup".into(), cx, |this, cx| {
-                        match this.import_setup() {
+                        match this.import_setup(cx) {
                             Ok(summary) => this.toast(&summary, cx),
                             Err(e) => this.note = Some(e),
                         }

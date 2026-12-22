@@ -3466,7 +3466,7 @@ impl Studio {
     /// Reads the setup file back: settings replace the current ones, widget
     /// layouts, playlists and favorites are restored, and the count of
     /// library files the backup names that are missing here is reported.
-    pub(crate) fn import_setup(&mut self) -> Result<String, String> {
+    pub(crate) fn import_setup(&mut self, cx: &mut Context<Self>) -> Result<String, String> {
         let path = setup_export_path();
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
@@ -3486,6 +3486,22 @@ impl Studio {
         .unwrap_or_default();
         self.settings = settings;
         save_settings(&self.settings);
+        // The restored look takes effect now, not on the next launch: accent,
+        // font family and text size go through the same setters the
+        // Preferences controls use.
+        if let Some(rgb) = crate::state::parse_hex_color(&self.settings.accent_color) {
+            if self.look.accent_base != rgb {
+                self.set_accent_color(rgb, cx);
+            }
+        }
+        let fam = self.settings.font_family.clone();
+        if !self.look.font_family.eq_ignore_ascii_case(&fam) {
+            self.set_font_family(fam, cx);
+        }
+        let pct = self.settings.text_percent;
+        if self.look.text_px != crate::state::rem_for_percent(pct) {
+            self.set_text_percent(pct, cx);
+        }
         if let Some(v) = bundle.get("widget_profiles").filter(|v| v.is_object()) {
             if let Ok(t) = serde_json::to_string_pretty(v) {
                 let _ = std::fs::write(dir.join("widget-profiles.json"), t);
@@ -3500,6 +3516,8 @@ impl Studio {
             if let Ok(t) = serde_json::to_string_pretty(v) {
                 let _ = std::fs::write(dir.join("playlists.json"), t);
             }
+            self.playlists = load_playlists();
+            self.playlist_sel = None;
         }
         if let Some(v) = bundle.get("favorites").filter(|v| v.is_array()) {
             if let Ok(t) = serde_json::to_string_pretty(v) {
