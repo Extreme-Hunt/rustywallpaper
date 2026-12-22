@@ -8,7 +8,12 @@ Explorer and in rustyfiles' shell mode.
 
 ## Install
 
-Download `rustywallpaper-0.5.0-x64.zip` from the [v0.5.0 release](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.0), unzip it into any folder and run `rustywallpaper.exe`. Keep `rustywallpaper.exe` and `rustywallpaper-engine.exe` together: the studio starts the engine itself. There is no installer. Needs Windows 11 x64 and a Direct3D 11 GPU; web wallpapers use WebView2, which Windows 11 already has.
+From the [v0.5.0 release](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.0) pick one:
+
+- **Installer**: run `rustywallpaper-0.5.0-setup-x64.exe`. It needs no administrator rights, installs to `%LOCALAPPDATA%\Programs\RustyWallpaper`, adds a Start menu shortcut (desktop icon optional) and an uninstall entry, and offers to start the studio. Your library and settings in `%LOCALAPPDATA%\RustyWallpaper` survive an uninstall.
+- **Zip**: unzip `rustywallpaper-0.5.0-x64.zip` into any folder and run `rustywallpaper.exe`. Keep `rustywallpaper.exe` and `rustywallpaper-engine.exe` together: the studio starts the engine itself.
+
+Needs Windows 11 x64 and a Direct3D 11 GPU; web wallpapers use WebView2, which Windows 11 already has. The binaries are not code-signed, so SmartScreen may ask once.
 
 ## Use
 
@@ -64,8 +69,11 @@ cargo build --release
 ```
 
 Produces `rustywallpaper.exe` (studio, the root package) and `rustywallpaper-engine.exe`
-(`litewall-runtime`). `--selector`, `--resident`, `--export-setup` and `--import-setup` are
-the studio's flags; `rustywallpaper-engine.exe --help` lists the engine's.
+(`litewall-runtime`). `python tools/make_installer.py --version 0.5.0` builds the setup exe
+from those two binaries (needs Inno Setup 6); `python tools/package_addon.py` builds the
+zip. `--selector`, `--resident`, `--export-setup` and `--import-setup` are
+the studio's flags; `rustywallpaper-engine.exe --status` prints the build and state and
+`--help` lists the engine's verbs.
 
 ## License
 
