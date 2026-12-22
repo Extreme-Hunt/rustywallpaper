@@ -15,6 +15,16 @@ picking, configuring and tuning them. It works under Explorer and in rustyfiles'
 mode, and the studio wears rustyfiles' palette, window material and, when rustyfiles'
 backdrop is "glass", its HyperGlass.
 
+## Screenshots
+
+![The Installed tab: a poster grid of the library, the playing wallpaper in the status bar and the selected wallpaper's controls on the right](docs/screenshots/studio-installed.png) <!-- copy:ok -->
+
+| Widgets | Displays |
+|---|---|
+| ![Widgets tab: three desktop widgets with live previews, the layout card and the widget catalog](docs/screenshots/studio-widgets.png) | ![Displays tab: a map of the three monitors and one wallpaper row per display](docs/screenshots/studio-displays.png) | <!-- copy:ok -->
+| **Preferences** | **Performance** |
+| ![Preferences tab: accent colours, the font picker, text size, animations and the update card](docs/screenshots/studio-preferences.png) | ![Performance tab: engine state, presents per second, memory, the trend bars and the quality presets](docs/screenshots/studio-performance.png) | <!-- copy:ok -->
+
 ## What it does
 
 `rustywallpaper-engine.exe` is the resident runtime. It parents its render output under
