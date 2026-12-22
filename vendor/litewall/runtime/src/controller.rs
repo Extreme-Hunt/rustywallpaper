@@ -2891,8 +2891,11 @@ impl Controller {
             self.last_video = snapshot;
             media.stop();
         }
-        // The WebView2 views are children of the output hosts; drop them
-        // before the host windows go away.
+        // The WebView2 views are children of the output hosts; tell the pages
+        // the media feed is gone, then drop them before the host windows go.
+        if let Some(web) = &self.web {
+            web.push_media_status(false);
+        }
         drop(self.web.take());
         self.web_audio.set_enabled(false);
         self.web_audio_pushed = None;
