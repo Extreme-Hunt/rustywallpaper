@@ -257,6 +257,13 @@ impl SceneSession {
         // Paint the first frame now so the scene is on screen before the next tick.
         session.present();
         session.settle_if_still();
+        // Loading leaves QuickJS garbage and the pages it touched behind; drop the garbage
+        // and hand the pages back now, as frame-tools does after its load, instead of
+        // carrying them until the engine's next idle trim.
+        for renderer in &session.renderers {
+            renderer.run_script_gc();
+        }
+        litewall_win::process::trim_working_set();
         Ok(session)
     }
 
