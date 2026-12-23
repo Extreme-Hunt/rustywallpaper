@@ -227,6 +227,9 @@ pub(crate) struct Studio {
     /// files hover the window. GPUI has no drag-enter event, so this is
     /// driven by `on_drag_move` on the root (any drag in flight shows it).
     pub(crate) drag_hover: bool,
+    /// Displays page: monitor device name under a wallpaper drag (a tile
+    /// dragged from Installed). `None` = no monitor lit.
+    pub(crate) drop_target: Option<String>,
     /// Hover-animated tile preview: the library index currently hovered
     /// past the 140ms dwell (frame-rust). `None` = all static posters.
     pub(crate) hover_anim_idx: Option<usize>,
@@ -648,6 +651,33 @@ pub(crate) fn save_widget_profiles(p: &WidgetProfiles) {
 /// Inspector drawer popup: a borderless little window on the studio window's monitor
 /// (mirrors rustyfiles' select_box: click-away and focus-loss dismiss it; a picked
 /// value lands in the shared cell and the studio's poll consumes it).
+/// A library wallpaper dragged from its Installed tile; a monitor on the
+/// Displays map accepts it (`on_drop`), and the map lights up under the
+/// pointer (`drop_target`).
+#[derive(Clone)]
+pub(crate) struct WallpaperDrag {
+    pub path: std::path::PathBuf,
+    pub label: String,
+}
+
+/// What rides under the pointer while a wallpaper tile is dragged.
+pub(crate) struct WallpaperGhost {
+    label: String,
+}
+
+impl Render for WallpaperGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .bg(gpui_kit::hsla(0., 0., 0.12, 0.92))
+            .text_xs()
+            .text_color(gpui_kit::hsla(0., 0., 1., 0.95))
+            .child(self.label.clone())
+    }
+}
+
 impl Studio {
     fn new(look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // frame-rust single-instance: a second launch signals our activation
@@ -1366,6 +1396,7 @@ impl Studio {
             hdr_menu: false,
             ctx_armed: None,
             drag_hover: false,
+            drop_target: None,
             hover_anim_idx: None,
             hover_arm: None,
             hover_gen: 0,
@@ -4896,6 +4927,16 @@ impl Render for Studio {
                         .w_full()
                         .aspect_ratio(16.0 / 9.0)
                         .group(group_name.clone())
+                        .on_drag(
+                            WallpaperDrag {
+                                path: video_path.clone(),
+                                label: name.clone(),
+                            },
+                            |drag: &WallpaperDrag, _, _, cx| {
+                                let label = drag.label.clone();
+                                cx.new(|_| WallpaperGhost { label })
+                            },
+                        )
                         .rounded(px(4.))
                         .overflow_hidden()
                         .bg(hover)
@@ -5894,6 +5935,9 @@ impl Render for Studio {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                if this.drop_target.take().is_some() {
+                    cx.notify();
+                }
                 if this.widget_preview_drag.take().is_some() {
                     this.send_widgets_config(cx);
                     cx.notify();
@@ -5912,6 +5956,9 @@ impl Render for Studio {
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     if this.drag_hover {
                         this.drag_hover = false;
+                        cx.notify();
+                    }
+                    if this.drop_target.take().is_some() {
                         cx.notify();
                     }
                 }),

@@ -184,6 +184,38 @@ impl Studio {
                         .border_color(if *primary { p.accent } else { p.divider })
                         .overflow_hidden()
                         .bg(p.tile_bg)
+                        .when(self.drop_target.as_deref() == Some(name.as_str()), |d| {
+                            d.border_color(p.accent).bg(p.selection)
+                        })
+                        .on_drag_move::<crate::WallpaperDrag>({
+                            let name = name.clone();
+                            cx.listener(
+                                move |this,
+                                      _: &DragMoveEvent<crate::WallpaperDrag>,
+                                      _,
+                                      cx| {
+                                    if this.drop_target.as_deref() != Some(name.as_str()) {
+                                        this.drop_target = Some(name.clone());
+                                        cx.notify();
+                                    }
+                                },
+                            )
+                        })
+                        .on_drop::<crate::WallpaperDrag>({
+                            let name = name.clone();
+                            let label = friendly_display_name(&name, idx, *primary);
+                            cx.listener(move |this, drag: &crate::WallpaperDrag, _, cx| {
+                                this.drop_target = None;
+                                this.settings.monitor_assignments.insert(
+                                    name.clone(),
+                                    drag.path.to_string_lossy().into_owned(),
+                                );
+                                save_settings(&this.settings);
+                                this.sync_monitor_assignments(cx);
+                                this.toast(format!("Set on {label}"), cx);
+                                cx.notify();
+                            })
+                        })
                         .child(
                             v_flex()
                                 .size_full()
