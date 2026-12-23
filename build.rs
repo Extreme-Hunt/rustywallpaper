@@ -15,6 +15,18 @@ fn main() {
         "assets-logo/rustywallpaper.ico",
         &ico_abs.to_string_lossy().replace('\\', "/"),
     );
+    // The version info follows Cargo.toml instead of a second hand-kept copy.
+    let version = env!("CARGO_PKG_VERSION");
+    let numbers = version
+        .split('.')
+        .map(|p| p.parse::<u32>().unwrap_or(0).to_string())
+        .chain(std::iter::repeat("0".to_string()))
+        .take(4)
+        .collect::<Vec<_>>()
+        .join(",");
+    let text = text
+        .replace("0,1,0,0", &numbers)
+        .replace("\"0.1.0\"", &format!("\"{version}\""));
     std::fs::write(&copy, text).expect("write .rc copy");
     embed_resource::compile_for(&copy, ["rustywallpaper"], embed_resource::NONE)
         .manifest_optional()
