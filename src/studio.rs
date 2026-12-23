@@ -4324,6 +4324,51 @@ impl Studio {
 
     /// Syncs the three playlist form fields (interval/shuffle/loop) from the selected
     /// playlist, or defaults for a new one.
+    /// What the library shows when it has nothing to draw: an empty library
+    /// invites a drop and names the way in; a filter that matches nothing
+    /// says so instead of leaving a blank pane.
+    fn library_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.p;
+        let library_empty = self.videos.is_empty();
+        let mut col = v_flex()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .py(px(56.))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(if library_empty { "Nothing here yet" } else { "Nothing matches" }),
+            )
+            .child(
+                div()
+                    .max_w(px(360.))
+                    .text_xs()
+                    .text_color(p.text_secondary)
+                    .child(if library_empty {
+                        "Drop a video, GIF, image, web page or scene folder on this window. It is copied into the library and shows up here."
+                    } else {
+                        "Try another search, or clear the filter."
+                    }),
+            );
+        if library_empty {
+            col = col.child(Self::card_button(
+                &p,
+                "empty-open-library",
+                "Open library folder".into(),
+                cx,
+                |this, cx| {
+                    open_folder(&library_dir());
+                    this.refresh(cx);
+                },
+            ));
+        }
+        col.into_any_element()
+    }
+
     fn playlist_sync_form(&mut self) {
         if let Some(pl) = self.playlist_sel.and_then(|i| self.playlists.get(i)) {
             self.playlist_secs = pl.seconds;
@@ -5596,7 +5641,9 @@ impl Render for Studio {
                 .min_h_0()
                 .child(
                     if self.settings.library_grid {
-                        div()
+                        let grid_empty = rows.is_empty();
+                        let empty_state = grid_empty.then(|| self.library_empty_state(cx));
+                        let mut grid = div()
                             .id("library-list")
                             .relative()
                             .size_full()
@@ -5620,8 +5667,11 @@ impl Render for Studio {
                                         .into_any_element()
                                 })
                                     .collect::<Vec<_>>(),
-                            )
-                            .into_any_element()
+                            );
+                        if let Some(empty) = empty_state {
+                            grid = grid.items_center().justify_center().child(empty);
+                        }
+                        grid.into_any_element()
                     } else {
                         v_flex()
                             .id("library-list")
@@ -5630,6 +5680,7 @@ impl Render for Studio {
                             .overflow_y_scroll()
                             .track_scroll(&self.library_scroll)
                             .gap_1()
+                            .when(rows.is_empty(), |d| d.child(self.library_empty_state(cx)))
                             .children(rows)
                             .when(capsule_running, |d| {
                                 d.child(
