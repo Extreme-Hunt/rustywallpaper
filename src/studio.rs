@@ -6395,6 +6395,16 @@ fn main() {
     // Resident stub mode: tray + hotkey only, no GPUI (see resident.rs).
     // Must run before any GPUI init — the whole point is staying tiny.
     let args: Vec<String> = std::env::args().collect();
+    // Add-on Remove: rustyfiles runs `<exe> --uninstall` before it deletes the add-on folder.
+    // Undo what the program put outside that folder: the "Start with Windows" Run value and
+    // the engine's startup task, then stop the engine so the folder can go. The library and
+    // settings in %LOCALAPPDATA%\RustyWallpaper stay.
+    if args.iter().any(|a| a == "--uninstall") {
+        resident::set_startup(false);
+        let _ = engine::set_startup(false);
+        let _ = engine::stop();
+        std::process::exit(0);
+    }
     if args.iter().any(|a| a == "--resident") {
         std::process::exit(resident::run());
     }

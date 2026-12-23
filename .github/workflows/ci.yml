@@ -13,6 +13,10 @@ jobs:
   windows:
     name: Build and test (Windows)
     runs-on: windows-latest
+    # The tag run attaches the zip and the installer to the GitHub release; every other
+    # run keeps the read-only default above.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -33,16 +37,49 @@ jobs:
       - name: Web host tests
         run: cargo test --release -p frame-web --lib
 
+      # Tagged releases: build the add-on zip and the installer from this commit and
+      # attach both to the release, replacing any hand-uploaded file of the same name.
       - name: Package add-on zip
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           $version = "${{ github.ref_name }}".TrimStart("v")
           python tools/package_addon.py --version $version
 
-      - name: Upload add-on zip
+      - name: Install Inno Setup
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
-        with:
-          name: rustywallpaper-addon
-          path: dist/rustywallpaper-*-x64.zip
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          python tools/make_installer.py --version $version
+
+      - name: Attach zip and installer to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart("v")
+          $files = @(
+            "dist/rustywallpaper-$version-x64.zip",
+            "dist/rustywallpaper-$version-setup-x64.exe"
+          )
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "RustyWallpaper $version" --notes "RustyWallpaper $version"
+          }
+          gh release upload $tag @files --clobber
+          foreach ($f in $files) {
+            $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            $size = (Get-Item $f).Length
+            Write-Host "$(Split-Path $f -Leaf): $size bytes, sha256 $hash"
+          }
