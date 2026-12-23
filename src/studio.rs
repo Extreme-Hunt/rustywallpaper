@@ -662,7 +662,7 @@ pub(crate) struct WallpaperDrag {
 
 /// What rides under the pointer while a wallpaper tile is dragged.
 pub(crate) struct WallpaperGhost {
-    label: String,
+    pub(crate) label: String,
 }
 
 impl Render for WallpaperGhost {

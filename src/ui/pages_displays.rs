@@ -481,6 +481,114 @@ impl Studio {
             );
         }
 
+        // ---- drag source: the library as a row of cards above the map ----
+        // The Installed grid lives on another page, so this page carries its
+        // own strip: click a card to pick it, or drag it onto a monitor on
+        // the map (the monitor lights and takes it on drop).
+        let drag_strip: AnyElement = if self.videos.is_empty() {
+            div()
+                .text_xs()
+                .text_color(p.text_secondary)
+                .child("Add a wallpaper on Installed first; it shows up here to drag onto a display.")
+                .into_any_element()
+        } else {
+            let tiles: Vec<AnyElement> = self
+                .videos
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let name = v
+                        .file_name()
+                        .map(|x| x.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let poster = poster_path(v);
+                    let has_poster = poster.exists();
+                    let chosen = self.selected == Some(i);
+                    let kind = library_kind(v);
+                    let drag_path = v.clone();
+                    let drag_label = name.clone();
+                    div()
+                        .id(("disp-pick", i))
+                        .relative()
+                        .w(px(104.))
+                        .h(px(60.))
+                        .flex_none()
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(if chosen { p.accent } else { p.divider })
+                        .overflow_hidden()
+                        .bg(p.tile_bg)
+                        .cursor_pointer()
+                        .hover(|st| st.border_color(p.accent))
+                        .when(has_poster, |d| {
+                            d.child(
+                                img(poster)
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(ObjectFit::Cover),
+                            )
+                        })
+                        .when(!has_poster, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(p.text_secondary)
+                                    .child(kind),
+                            )
+                        })
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .px(px(4.))
+                                .py(px(2.))
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(
+                                        Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 },
+                                        0.,
+                                    ),
+                                    linear_color_stop(
+                                        Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.9 },
+                                        1.,
+                                    ),
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(gpui_kit::hsla(0., 0., 1., 0.95))
+                                        .truncate()
+                                        .child(name.clone()),
+                                ),
+                        )
+                        .tooltip(crate::ui::tip::tip(
+                            &p,
+                            format!("{name} · drag onto a display, or click to pick it"),
+                        ))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.selected = Some(i);
+                            cx.notify();
+                        }))
+                        .on_drag(
+                            crate::WallpaperDrag { path: drag_path, label: drag_label },
+                            |drag: &crate::WallpaperDrag, _, _, cx| {
+                                let label = drag.label.clone();
+                                cx.new(|_| crate::WallpaperGhost { label })
+                            },
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            h_flex().w_full().flex_wrap().gap_1().children(tiles).into_any_element()
+        };
+
         div()
             .relative()
             .flex_1()
@@ -526,6 +634,15 @@ impl Studio {
                                 ),
                             )
                             .child(
+                                Self::card(
+                                    &p,
+                                    Some('\u{E8B9}'),
+                                    "Wallpapers",
+                                    "Drag one onto a display below, or click one to pick it.",
+                                    drag_strip,
+                                ),
+                            )
+                            .child(
                                 div()
                                     .w_full()
                                     .p(px(13.))
@@ -545,7 +662,7 @@ impl Studio {
                                             .justify_center()
                                             .text_xs()
                                             .text_color(p.text_secondary)
-                                            .child("Map only. Assign each display below, on its card."),
+                                            .child("Drag a wallpaper from above onto a display; or set it on the card below."),
                                     )
                                     .when(detected_only && !monitors.is_empty(), |d| {
                                         d.child(
