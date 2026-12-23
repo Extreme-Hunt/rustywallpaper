@@ -98,7 +98,16 @@ pub(crate) struct SceneSession {
     cursor: Option<(usize, f32, f32)>,
     cursor_over_desktop: bool,
     button_down: bool,
+    /// A strictly static scene (no scripts, animations, cursor or audio reactivity;
+    /// `SceneRenderer::is_strictly_static`) has been painted and the session is now
+    /// parked: it presents nothing until something it shows changes.
+    still_painted: bool,
 }
+
+/// How often a parked still scene wakes to look for a change (cursor, settings,
+/// monitor) against the frame period: the same half second frame-tools' runner
+/// waits between events when it parks.
+const STILL_POLL: Duration = Duration::from_millis(500);
 
 fn build_renderer(
     gpu: &GpuContext,
@@ -222,7 +231,7 @@ impl SceneSession {
         }
         let audio = uses_audio.then(WasapiLoopbackCapture::start);
         let media = uses_media.then(SmtcMediaMonitor::start);
-        let session = Self {
+        let mut session = Self {
             surfaces,
             renderers,
             sound,
@@ -243,10 +252,29 @@ impl SceneSession {
             cursor: None,
             cursor_over_desktop: false,
             button_down: false,
+            still_painted: false,
         };
         // Paint the first frame now so the scene is on screen before the next tick.
         session.present();
+        session.settle_if_still();
         Ok(session)
+    }
+
+    /// All renderers of this session show the same frame forever unless their
+    /// window or settings change (`SceneRenderer::is_strictly_static`).
+    fn strictly_static(&self) -> bool {
+        self.renderers.iter().all(SceneRenderer::is_strictly_static)
+    }
+
+    /// After a paint of a strictly static scene: let the GPU finish, hand the
+    /// pages back and park the session. A still wallpaper then costs what a
+    /// still picture does, as frame-rust's own runner does after its first frame.
+    fn settle_if_still(&mut self) {
+        if self.strictly_static() {
+            self.gpu.wait_idle();
+            litewall_win::process::trim_working_set();
+            self.still_painted = true;
+        }
     }
 
     fn present(&self) {
@@ -301,11 +329,15 @@ impl SceneSession {
             self.media_rev = 0;
         }
         self.present();
+        self.still_painted = false;
+        self.settle_if_still();
     }
 
     pub(crate) fn set_paused(&mut self, paused: bool) {
         if paused != self.paused {
             self.last_frame = Instant::now();
+            // a resume paints again, also for a still scene that was parked
+            self.still_painted = false;
         }
         self.paused = paused;
         if let Some(sound) = &mut self.sound {
@@ -328,6 +360,12 @@ impl SceneSession {
     pub(crate) fn next_frame_due(&self) -> Option<Instant> {
         if self.paused {
             return None;
+        }
+        // A parked still scene has no frame to paint: it only wakes now and then to look for a
+        // change (a moved cursor, a rebuilt renderer, a monitor), so a still wallpaper costs
+        // what a still picture does, as frame-rust's own runner does.
+        if self.still_painted {
+            return Some(self.last_frame + STILL_POLL);
         }
         Some(self.last_frame + self.period)
     }
@@ -417,14 +455,24 @@ impl SceneSession {
                 }
             }
         }
+        let mut triggers = 0usize;
         for renderer in &self.renderers {
             for trigger in renderer.take_sound_triggers() {
+                triggers += 1;
                 if let Some(sound) = &mut self.sound {
                     sound.trigger_layer(&trigger);
                 }
             }
         }
+        let before = (self.cursor, self.button_down);
         self.update_cursor();
+        let inputs_changed = before != (self.cursor, self.button_down);
+        if self.still_painted && !inputs_changed && triggers == 0 {
+            // Parked still scene: nothing it shows has changed, so nothing is painted. The next
+            // look is due STILL_POLL later (`next_frame_due`).
+            return;
+        }
         self.present();
+        self.settle_if_still();
     }
 }
