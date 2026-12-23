@@ -26,35 +26,36 @@ Needs Windows 11 x64 and a Direct3D 11 GPU; web wallpapers use WebView2, which W
 
 ## Benchmarks
 
-Measured 2026-12-23 on the 0.5.0 build: i7-7700K, GTX 1080, 16 GB RAM, three displays
-spanning 5040x1920. Each run settled for 30 s, then a 10 s sample. CPU is the share of one
+Measured 2026-12-23 on this machine: i7-7700K, GTX 1080, 16 GB RAM, three displays
+spanning 5040x1920. Each run settled before a 10 s sample. CPU is the share of one
 core; memory is private bytes.
 
 | Wallpaper | CPU (% of one core) | Private MB |
 |---|---|---|
-| RustyWallpaper, 4K video, 3 outputs | 10.1 / 17.2 | 246 / 266 |
-| RustyWallpaper, animated 2-layer `.pkg` scene, 3 outputs | 8.2 / 8.4 | 170 / 171 |
-| RustyWallpaper, static 2-layer `.pkg` scene, 3 outputs | 8.2 | 170 |
+| RustyWallpaper, 4K video, 3 outputs | 12.0 / 12.4 | 272 / 273 |
+| RustyWallpaper, animated 2-layer `.pkg` scene, 3 outputs | 4.2 / 5.1 | 163 |
+| RustyWallpaper, static 2-layer `.pkg` scene, 3 outputs | 1.2 / 1.2 | 156 |
 | frame-rust 2.3.3 `frame-tools run-video`, same 4K video, 3 outputs | 16.9 | 1877 |
-| frame-rust 2.3.3 `frame-tools run-scene`, animated `.pkg`, 3 outputs | 2.3 | 149 |
-| frame-rust 2.3.3 `frame-tools run-scene`, static `.pkg`, 3 outputs | about 0 | 149 |
+| frame-rust 2.3.3 `frame-tools run-scene`, animated `.pkg`, 3 outputs | 1.4 / 1.6 | 149 |
+| frame-rust 2.3.3 `frame-tools run-scene`, static `.pkg`, 3 outputs | 0.0 / 0.3 | 145 |
 
-- Two runs each, except the frame-rust video row (two samples, 16.9 / 16.9) and the static rows (one each).
-- The frame-rust video number is with its bundled `libmpv-2.dll` (libmpv 2.7), backend `gpu-next-zero-copy`, hardware decode on all three outputs: 16.9% CPU and 1877 MB private, against 10.1–17.2% and 246–266 MB here.
-- frame-rust's scene runner renders one frame and sleeps on a still scene; this engine keeps presenting at the fps setting (its static row is the price of that).
-- Working set swung between 17 and 112 MB from sample to sample here, so private memory is the figure to read.
+- Two runs each. The frame-rust video row is with its bundled `libmpv-2.dll` (libmpv 2.7), backend `gpu-next-zero-copy`, hardware decode on all three outputs: 16.9% and 1877 MB private, against 12.0-12.4% and 272-273 MB here.
+- Both park a still scene after its first frame: one paint, GPU idle, working set trimmed, then nothing until something changes. frame-tools waits for events; this engine wakes twice a second to look.
 
-Wallpaper Engine and frame-rust scenes, as published in the frame-rust 2.3.3 README
-(Ryzen 9 8945H, Radeon 780M, 1080p at 30 fps, scene "Stray Feline"):
+Same scenes, working set against private memory (30 fps, 3 outputs):
 
 | Program | Working set MB | Private MB |
 |---|---|---|
-| frame-rust, Stray Feline scene | 44.9 | 226.0 |
-| Wallpaper Engine `wallpaper64.exe`, same scene and machine | 202.3 | 308.6 |
+| RustyWallpaper engine, animated `.pkg` | 112 | 163 |
+| RustyWallpaper engine, static `.pkg` | 11 / 13 | 156 |
+| frame-rust 2.3.3 `frame-tools run-scene`, animated `.pkg` | 20 / 20 | 149 |
+| frame-rust 2.3.3 `frame-tools run-scene`, static `.pkg` | 2 / 4 | 145 |
 
-Those two rows are copied from frame-rust's own benchmark on a different machine and
-scene, so read them as a memory comparison only; no Wallpaper Engine or 1080p scene run
-was made here.
+Wallpaper Engine was not measured here: it is not installed, and the scene it was published
+with ("Stray Feline", 1080p30) is not among these test files. frame-rust's README puts that
+scene on its own machine (Ryzen 9 8945H, Radeon 780M) at 44.9 MB working set and 226.0 MB
+private, against 202.3 MB and 308.6 MB for Wallpaper Engine `wallpaper64.exe`; those two
+figures are from another machine and scene.
 
 ## Limits
 
