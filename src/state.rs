@@ -926,6 +926,20 @@ pub fn library_kind(path: &Path) -> &'static str {
     }
 }
 
+/// The short badge a library tile wears: "Video", "Scene", "Web", "GIF",
+/// "Image". Uses the engine's own kind (`media_kind`), so a scene folder or
+/// `.pkg` reads Scene and a web folder reads Web instead of "Video".
+pub fn kind_badge(path: &Path) -> &'static str {
+    match media_kind(path) {
+        "video" => "Video",
+        "image" => "Image",
+        "gif" => "GIF",
+        "web" => "Web",
+        "scene" => "Scene",
+        _ => "Video",
+    }
+}
+
 /// One quality preset: the fps cap, visual vector and quality dials
 /// (render scale, battery cap, buffered frames, preload) it applies.
 /// The engine knows no preset names — applying one writes these into

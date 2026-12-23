@@ -4824,6 +4824,28 @@ impl Render for Studio {
                             )
                         })
                         .child(
+                            // Kind badge: what this tile is, in the corner,
+                            // with the file's size on hover.
+                            div()
+                                .id(("tile-kind", i))
+                                .absolute()
+                                .top(px(6.))
+                                .left(px(6.))
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.66 })
+                                .border_1()
+                                .border_color(Hsla { h: 0.0, s: 0.0, l: 1.0, a: 0.16 })
+                                .text_size(px(10.))
+                                .text_color(gpui_kit::hsla(0., 0., 1., 0.92))
+                                .child(state::kind_badge(video).to_string())
+                                .tooltip(crate::ui::tip::tip(
+                                    &p,
+                                    format!("{} · {size}", state::kind_badge(video)),
+                                )),
+                        )
+                        .child(
                             // bottom scrim + live dot + name (frame-rust footer)
                             div()
                                 .absolute()
