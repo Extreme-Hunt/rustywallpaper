@@ -1,4 +1,4 @@
-//! Command palette (Ctrl+Shift+P / F1): fuzzy-filter the studio's
+//! Command palette (Ctrl+K / Ctrl+Shift+P / F1): fuzzy-filter the studio's
 //! commands and run one. Based on rustyfiles' `command_palette.rs`
 //! (`Cmd` table, subsequence filter, row list) reduced to what this
 //! window owns: pages, playback commands, library, fit, animations.
@@ -30,6 +30,7 @@ pub enum CmdId {
     Page(i32),
     Apply,
     TogglePause,
+    ToggleMute,
     Restore,
     Refresh,
     OpenLibrary,
@@ -46,8 +47,10 @@ fn commands() -> Vec<Cmd> {
         Cmd { label: "Go to Preferences", keys: "", id: CmdId::Page(layout::PAGE_PREFERENCES) },
         Cmd { label: "Go to Performance", keys: "", id: CmdId::Page(layout::PAGE_PERFORMANCE) },
         Cmd { label: "Go to Widgets", keys: "", id: CmdId::Page(layout::PAGE_WIDGETS) },
+        Cmd { label: "Go to Displays", keys: "", id: CmdId::Page(layout::PAGE_DISPLAYS) },
         Cmd { label: "Apply wallpaper", keys: "", id: CmdId::Apply },
         Cmd { label: "Pause / resume", keys: "", id: CmdId::TogglePause },
+        Cmd { label: "Mute / unmute sounds", keys: "", id: CmdId::ToggleMute },
         Cmd { label: "Restore desktop", keys: "", id: CmdId::Restore },
         Cmd { label: "Refresh library", keys: "", id: CmdId::Refresh },
         Cmd { label: "Open library folder", keys: "", id: CmdId::OpenLibrary },
@@ -100,6 +103,59 @@ pub fn palette_filtered(query: &str) -> Vec<CmdId> {
     scored.into_iter().map(|(_, _, id)| id).collect()
 }
 
+/// One palette row: a studio command, or a wallpaper from the library
+/// (type part of its name to jump straight to it).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PaletteRow {
+    Cmd(CmdId),
+    Wallpaper(usize),
+}
+
+/// Commands and wallpapers matching `query`, best first. Empty query
+/// keeps the command table order first, then the library in its own
+/// order. A wallpaper scores through the same fuzzy match on its name.
+pub fn palette_results(query: &str, names: &[String]) -> Vec<PaletteRow> {
+    let mut scored: Vec<(i32, u8, usize, PaletteRow)> = Vec::new();
+    for (i, c) in commands().iter().enumerate() {
+        if let Some(score) = fuzzy_score(query, c.label) {
+            scored.push((score, 0, i, PaletteRow::Cmd(c.id)));
+        }
+    }
+    for (i, name) in names.iter().enumerate() {
+        if let Some(score) = fuzzy_score(query, name) {
+            scored.push((score, 1, i, PaletteRow::Wallpaper(i)));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    scored.into_iter().map(|(_, _, _, row)| row).collect()
+}
+
+/// The label a palette row shows.
+pub fn row_label(row: PaletteRow, names: &[String]) -> String {
+    match row {
+        PaletteRow::Cmd(id) => label_of(id).to_string(),
+        PaletteRow::Wallpaper(i) => match names.get(i) {
+            Some(name) => format!("Wallpaper · {name}"),
+            None => String::new(),
+        },
+    }
+}
+
+/// Runs one palette row. A wallpaper row selects it in the library and
+/// applies it at once, the same as double-clicking its tile.
+pub fn run_palette_selection(studio: &mut Studio, row: PaletteRow, cx: &mut Context<Studio>) {
+    match row {
+        PaletteRow::Cmd(id) => run_palette_row(studio, id, cx),
+        PaletteRow::Wallpaper(i) => {
+            if i < studio.videos.len() {
+                studio.selected = Some(i);
+                studio.palette_open = false;
+                studio.apply(cx);
+            }
+        }
+    }
+}
+
 fn label_of(id: CmdId) -> &'static str {
     commands()
         .iter()
@@ -113,6 +169,7 @@ pub fn run_palette_row(studio: &mut Studio, id: CmdId, cx: &mut Context<Studio>)
         CmdId::Page(page) => studio.goto_page(page, cx),
         CmdId::Apply => studio.apply(cx),
         CmdId::TogglePause => studio.toggle_pause(cx),
+        CmdId::ToggleMute => studio.toggle_mute(cx),
         CmdId::Restore => studio.stop(cx),
         CmdId::Refresh => studio.refresh(cx),
         CmdId::OpenLibrary => {
@@ -144,9 +201,18 @@ pub fn run_palette_row(studio: &mut Studio, id: CmdId, cx: &mut Context<Studio>)
 /// line and the matching commands. The studio root owns the keyboard.
 pub fn render_palette(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
     let p = studio.p;
-    let rows = palette_filtered(&studio.palette_query);
+    let names: Vec<String> = studio
+        .videos
+        .iter()
+        .map(|v| {
+            v.file_name()
+                .map(|x| x.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    let rows = palette_results(&studio.palette_query, &names);
     let cursor = studio.palette_cursor.min(rows.len().saturating_sub(1));
-    let shown: Vec<CmdId> = rows.iter().copied().take(10).collect();
+    let shown: Vec<PaletteRow> = rows.iter().copied().take(10).collect();
 
     let mut list = v_flex().w_full().gap_0p5().p_2();
     if shown.is_empty() {
@@ -156,12 +222,14 @@ pub fn render_palette(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
                 .py_2()
                 .text_sm()
                 .text_color(p.text_secondary)
-                .child("No matching commands"),
+                .child("No matching commands or wallpapers"),
         );
     }
-    for (i, id) in shown.iter().enumerate() {
-        let id = *id;
+    for (i, row) in shown.iter().enumerate() {
+        let row = *row;
         let on = i == cursor;
+        let is_wallpaper = matches!(row, PaletteRow::Wallpaper(_));
+        let names_for_label = names.clone();
         list = list.child(
             h_flex()
                 .id(("palette-row", i))
@@ -174,10 +242,14 @@ pub fn render_palette(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
                 .text_sm()
                 .when(on, |d| d.bg(p.selection).text_color(p.text))
                 .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
-                .child(label_of(id).to_string())
+                .when(is_wallpaper, |d| d.child(
+                    h_flex().items_center().gap_2().min_w_0().flex_1()
+                        .child(div().text_color(p.accent).child("▸"))
+                        .child(div().truncate().child(row_label(row, &names_for_label))),
+                ))
+                .when(!is_wallpaper, |d| d.child(row_label(row, &names_for_label)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    run_palette_row(this, id, cx);
-                    this.palette_open = false;
+                    run_palette_selection(this, row, cx);
                     cx.notify();
                 })),
         );
@@ -257,6 +329,24 @@ mod tests {
         assert!(fuzzy_score("zzz", "Apply wallpaper").is_none());
         let go = palette_filtered("go to pref");
         assert_eq!(go.first(), Some(&CmdId::Page(layout::PAGE_PREFERENCES)));
+    }
+
+    #[test]
+    fn wallpapers_join_the_commands_and_rank_by_name() {
+        let names = vec![
+            "columbina-genshin-impact_3840x2160.mp4".to_string(),
+            "stray-feline".to_string(),
+        ];
+        // empty query: commands first (table order), then the library
+        let all = palette_results("", &names);
+        assert!(matches!(all[0], PaletteRow::Cmd(_)));
+        assert_eq!(all.last(), Some(&PaletteRow::Wallpaper(1)));
+        // typing a wallpaper's name puts it on top, above any command
+        let hits = palette_results("stray", &names);
+        assert_eq!(hits.first(), Some(&PaletteRow::Wallpaper(1)));
+        // a command prefix still wins when it scores higher
+        let go = palette_results("go to disp", &names);
+        assert_eq!(go.first(), Some(&PaletteRow::Cmd(CmdId::Page(layout::PAGE_DISPLAYS))));
     }
 
     #[test]

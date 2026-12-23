@@ -421,7 +421,7 @@ pub(crate) struct Studio {
     pub(crate) update_checking: bool,
     /// Last update check result (None = not checked this session).
     pub(crate) update_result: Option<crate::updater::UpdateCheck>,
-    /// Command palette (Ctrl+Shift+P / F1): overlay up + query + highlight.
+    /// Command palette (Ctrl+K / Ctrl+Shift+P / F1): overlay up + query + highlight.
     pub(crate) palette_open: bool,
     pub(crate) palette_query: String,
     pub(crate) palette_cursor: usize,
@@ -5653,7 +5653,10 @@ impl Render for Studio {
                 // the studio's bare-key shortcuts stay out of its way.
                 let focused_input = this.focused_input(window, cx);
                 let typing = focused_input.is_some();
-                if (mods.control && mods.shift && key == "p") || key == "f1" {
+                if (mods.control && mods.shift && key == "p")
+                    || (mods.control && !mods.shift && key == "k")
+                    || key == "f1"
+                {
                     this.toggle_palette(window, cx);
                 } else if this.palette_open {
                     match key {
@@ -5670,13 +5673,25 @@ impl Render for Studio {
                             cx.notify();
                         }
                         "enter" => {
-                            let row = crate::ui::palette::palette_filtered(&this.palette_query)
-                                .get(this.palette_cursor)
-                                .copied();
-                            this.palette_open = false;
+                            let names: Vec<String> = this
+                                .videos
+                                .iter()
+                                .map(|v| {
+                                    v.file_name()
+                                        .map(|x| x.to_string_lossy().into_owned())
+                                        .unwrap_or_default()
+                                })
+                                .collect();
+                            let row = crate::ui::palette::palette_results(
+                                &this.palette_query,
+                                &names,
+                            )
+                            .get(this.palette_cursor)
+                            .copied();
                             if let Some(r) = row {
-                                crate::ui::palette::run_palette_row(this, r, cx);
+                                crate::ui::palette::run_palette_selection(this, r, cx);
                             }
+                            this.palette_open = false;
                             cx.notify();
                         }
                         _ => {}
