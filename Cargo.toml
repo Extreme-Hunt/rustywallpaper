@@ -3,7 +3,7 @@ resolver = "2"
 members = [".", "vendor/litewall/core", "vendor/litewall/win", "vendor/litewall/media", "vendor/litewall/runtime", "vendor/frame-rust/scene", "vendor/frame-rust/web", "vendor/frame-rust/audio", "vendor/frame-rust/pkg", "vendor/frame-rust/script", "vendor/frame-rust/render"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 rust-version = "1.85"
 
@@ -23,7 +23,7 @@ needless_range_loop = "allow"
 
 [package]
 name = "rustywallpaper"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 license = "MIT"
 publish = false

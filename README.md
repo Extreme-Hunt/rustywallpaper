@@ -8,12 +8,22 @@ Explorer and in rustyfiles' shell mode.
 
 ## Install
 
-From the [v0.5.0 release](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.0) pick one:
+From the [v0.5.1 release](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.1) pick one:
 
-- **Installer**: run `rustywallpaper-0.5.0-setup-x64.exe`. It needs no administrator rights, installs to `%LOCALAPPDATA%\Programs\RustyWallpaper`, adds a Start menu shortcut (desktop icon optional) and an uninstall entry, and offers to start the studio. Your library and settings in `%LOCALAPPDATA%\RustyWallpaper` survive an uninstall.
-- **Zip**: unzip `rustywallpaper-0.5.0-x64.zip` into any folder and run `rustywallpaper.exe`. Keep `rustywallpaper.exe` and `rustywallpaper-engine.exe` together: the studio starts the engine itself.
+- **Installer**: run `rustywallpaper-0.5.1-setup-x64.exe`. It needs no administrator rights, installs to `%LOCALAPPDATA%\Programs\RustyWallpaper`, adds a Start menu shortcut (desktop icon optional) and an uninstall entry, and offers to start the studio. Your library and settings in `%LOCALAPPDATA%\RustyWallpaper` survive an uninstall.
+- **Zip**: unzip `rustywallpaper-0.5.1-x64.zip` into any folder and run `rustywallpaper.exe`. Keep `rustywallpaper.exe` and `rustywallpaper-engine.exe` together: the studio starts the engine itself.
 
 Needs Windows 11 x64 and a Direct3D 11 GPU; web wallpapers use WebView2, which Windows 11 already has. The binaries are not code-signed, so SmartScreen may ask once.
+
+## What's new in 0.5.1
+
+- The title bar pill says why the wallpaper is paused ("Paused · fullscreen on this display", "Paused · paused by app rule") and lists each display on hover.
+- Library tiles wear a kind badge (Video, Scene, Web, GIF, Image) with the file's size on hover.
+- Ctrl+K opens the command palette beside Ctrl+Shift+P; typing a wallpaper's name lists it, Enter applies it. Adds Go to Displays and Mute / unmute sounds.
+- Deleting or clearing a playlist, removing a playlist item and Reset defaults leave a toast with an Undo for six seconds.
+- On the Displays page the Wallpapers card above the map is draggable: drop a wallpaper on a monitor to give it that display.
+- Performance opens with a Live cost card: the engine's own CPU (% of one core, sampled every 2 s) as a bar trace over the last minute, and the quality preset this PC's tier supports with one click.
+- An empty library invites a drop instead of going blank.
 
 ## Use
 
@@ -94,7 +104,7 @@ cargo build --release
 ```
 
 Produces `rustywallpaper.exe` (studio, the root package) and `rustywallpaper-engine.exe`
-(`litewall-runtime`). `python tools/make_installer.py --version 0.5.0` builds the setup exe
+(`litewall-runtime`). `python tools/make_installer.py --version 0.5.1` builds the setup exe
 from those two binaries (needs Inno Setup 6); `python tools/package_addon.py` builds the
 zip. `--selector`, `--resident`, `--export-setup` and `--import-setup` are
 the studio's flags; `rustywallpaper-engine.exe --status` prints the build and state and

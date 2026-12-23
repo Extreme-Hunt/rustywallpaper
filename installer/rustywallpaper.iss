@@ -2,16 +2,16 @@
 ;
 ; Built by tools/make_installer.py, which passes the version and the folder holding
 ; the release exes:
-;   ISCC.exe /DMyAppVersion=0.5.0 /DMyAppVersion4=0.5.0.0 /DSourceDir=<...> installer\rustywallpaper.iss
+;   ISCC.exe /DMyAppVersion=0.5.1 /DMyAppVersion4=0.5.1.0 /DSourceDir=<...> installer\rustywallpaper.iss
 ; It installs for the current user (no administrator prompt) into
 ; %LOCALAPPDATA%\Programs\RustyWallpaper. The library and settings stay in
 ; %LOCALAPPDATA%\RustyWallpaper and survive an uninstall.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.0"
+  #define MyAppVersion "0.5.1"
 #endif
 #ifndef MyAppVersion4
-  #define MyAppVersion4 "0.5.0.0"
+  #define MyAppVersion4 "0.5.1.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\rw-target-f\release"

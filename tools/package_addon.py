@@ -27,7 +27,7 @@ RELEASE = os.path.join(TARGET, "release")
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", default="0.5.0")
+    ap.add_argument("--version", default="0.5.1")
     ap.add_argument("--out", default=os.path.join(ROOT, "dist"))
     args = ap.parse_args()
     studio = os.path.join(RELEASE, "rustywallpaper.exe")

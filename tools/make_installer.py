@@ -41,7 +41,7 @@ def find_iscc() -> str | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", default="0.5.0")
+    ap.add_argument("--version", default="0.5.1")
     ap.add_argument("--out", default=os.path.join(ROOT, "dist"))
     ap.add_argument("--source", default=RELEASE)
     args = ap.parse_args()
