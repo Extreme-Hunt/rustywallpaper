@@ -52,24 +52,28 @@ Same scenes, working set against private memory (30 fps, 3 outputs):
 | frame-rust 2.3.3 `frame-tools run-scene`, static `.pkg` | 2 / 4 | 145 |
 
 Real Wallpaper Engine scene: "Stray Feline" (Workshop 3085606089: 13 layers, 2 effects,
-2 particle systems, 1 puppet, 8 scripts), 30 fps, 5 samples of 8 s each, median (range):
+2 particle systems, 1 puppet, 8 scripts), 30 fps, 70 s settled, then 5 samples of 8 s,
+median (range):
 
 | Program | Displays (resolution) | CPU (% of one core) | Working set MB | Private MB |
 |---|---|---|---|---|
-| frame-rust 2.3.3 `frame-tools run-scene` | 1 (1920x1080) | 5.0 (2.1-7.0) | 45 | 256 |
-| RustyWallpaper engine | 1 (1920x1080) | 5.0 (1.2-6.6) | 24-27 | 261 |
-| frame-rust 2.3.3 `frame-tools run-scene` | 3 (5040x1920) | 8.9 (5.0-11.2) | 67-69 | 290-291 |
-| RustyWallpaper engine | 3 (5040x1920) | 9.1 (6.0-11.0) | 191-195 | 292-296 |
+| frame-rust 2.3.3 `frame-tools run-scene` | 1 (1920x1080) | 3.9 (3.5-8.2) | 45-46 | 255 |
+| RustyWallpaper engine | 1 (1920x1080) | 7.0 (3.5-9.5) | 26-29 | 259 |
+| frame-rust 2.3.3 `frame-tools run-scene` | 3 (5040x1920) | 7.4 (5.2-10.3) | 68 | 289 |
+| RustyWallpaper engine | 3 (5040x1920) | 6.2 (3.7-11.2) | 37-40 | 299-301 |
 
 - Both cover every display by default. The single-display rows use each engine's own
   setting: frame-rust `--monitor`, this engine `behavior.only_output` = `"primary"` (the
   studio's single-output option, which also takes a display's stable identity). Unmatched
   names fall back to all outputs. frame-tools ran with `--fps 30 --no-pause --mute`, this
   engine at its default 30 fps.
-- The two engines are level on this scene at both sizes: 5.0% / 261 MB against 5.0% / 256 MB
-  at 1920x1080, and 9.1% / 292 MB against 8.9% / 290 MB across three displays. On three
-  displays frame-rust's working set stays at 67-69 MB because it trims it; this engine holds
-  191-195 MB (24-27 MB on one display).
+- The settled wait matters for working set: this engine trims it after startup and then
+  every 60 s, so a sample taken 12 s after launch reads its pre-trim working set (191-195 MB
+  on three displays) rather than its steady 37-40 MB.
+- CPU ranges are wide and overlap; the gaps between the two engines are inside the
+  run-to-run spread of this scene. Private memory is the steady difference: this engine
+  holds 4 MB more on one display and about 10 MB more on three, the wrapper (status server,
+  desktop hosts, widgets) around the same scene renderer.
 - Wallpaper Engine itself (`wallpaper64.exe`) is not installed here, so its row cannot be
   measured. frame-rust's README puts the same scene on a Ryzen 9 8945H / Radeon 780M at
   1080p30 (another machine) at 44.9 MB working set / 226.0 MB private for frame-rust and
