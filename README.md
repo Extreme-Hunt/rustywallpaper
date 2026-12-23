@@ -60,7 +60,7 @@ median (range):
 | frame-rust 2.3.3 `frame-tools run-scene` | 1 (1920x1080) | 3.9 (3.5-8.2) | 45-46 | 255 |
 | RustyWallpaper engine | 1 (1920x1080) | 7.0 (3.5-9.5) | 26-29 | 259 |
 | frame-rust 2.3.3 `frame-tools run-scene` | 3 (5040x1920) | 7.4 (5.2-10.3) | 68 | 289 |
-| RustyWallpaper engine | 3 (5040x1920) | 6.2 (3.7-11.2) | 37-40 | 299-301 |
+| RustyWallpaper engine | 3 (5040x1920) | 6.2 (3.7-11.2) | 37-43 | 290-294 |
 
 - Both cover every display by default. The single-display rows use each engine's own
   setting: frame-rust `--monitor`, this engine `behavior.only_output` = `"primary"` (the
@@ -71,9 +71,10 @@ median (range):
   every 60 s, so a sample taken 12 s after launch reads its pre-trim working set (191-195 MB
   on three displays) rather than its steady 37-40 MB.
 - CPU ranges are wide and overlap; the gaps between the two engines are inside the
-  run-to-run spread of this scene. Private memory is the steady difference: this engine
-  holds 4 MB more on one display and about 10 MB more on three, the wrapper (status server,
-  desktop hosts, widgets) around the same scene renderer.
+  run-to-run spread of this scene. Private memory is close: after the first frame of a new
+  scene this engine collects its script garbage and trims the working set (as frame-tools
+  does at load), which took the three-display figure from 299-301 MB to 290-294 MB against
+  frame-tools' 289-294 MB, and it holds 4 MB more on one display (259 against 255).
 - Wallpaper Engine itself (`wallpaper64.exe`) is not installed here, so its row cannot be
   measured. frame-rust's README puts the same scene on a Ryzen 9 8945H / Radeon 780M at
   1080p30 (another machine) at 44.9 MB working set / 226.0 MB private for frame-rust and
