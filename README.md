@@ -1,3 +1,19 @@
+<p align="center">
+  <b>English</b> ·
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="README.zh-TW.md">繁體中文</a> ·
+  <a href="README.ja.md">日本語</a> ·
+  <a href="README.de.md">Deutsch</a> ·
+  <a href="README.hi.md">हिंदी</a> ·
+  <a href="README.ml.md">മലയാളം</a> ·
+  <a href="README.gu.md">ગુજરાતી</a> ·
+  <a href="README.es.md">Español</a> ·
+  <a href="README.fr.md">Français</a> ·
+  <a href="README.pt-BR.md">Português (Brasil)</a> ·
+  <a href="README.ru.md">Русский</a> ·
+  <a href="README.tr.md">Türkçe</a>
+</p>
+
 # RustyWallpaper
 
 Live wallpapers behind the desktop icons on Windows 11 x64: video, still images, GIFs,
@@ -109,6 +125,10 @@ from those two binaries (needs Inno Setup 6); `python tools/package_addon.py` bu
 zip. `--selector`, `--resident`, `--export-setup` and `--import-setup` are
 the studio's flags; `rustywallpaper-engine.exe --status` prints the build and state and
 `--help` lists the engine's verbs.
+
+## Community
+
+Questions, ideas, or a wallpaper worth showing off: [join the Discord](https://discord.gg/wj9ycNgHV6).
 
 ## License
 
