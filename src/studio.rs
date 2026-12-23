@@ -5544,6 +5544,42 @@ impl Render for Studio {
                     Hsla { h: 0.38, s: 0.70, l: 0.50, a: 1.0 }
                 };
                 let name = crate::file_name(&pl.path);
+                // Why it is held: the engine reports one reason per held
+                // output ("fullscreen on this display", "paused by app
+                // rule", ...). The pill names the first distinct one so a
+                // paused desktop explains itself; the tooltip lists each
+                // display's reason and the wallpaper's name.
+                let mut reasons: Vec<String> = Vec::new();
+                for r in pl.pause_reasons.values() {
+                    if !reasons.contains(r) {
+                        reasons.push(r.clone());
+                    }
+                }
+                let reason_text = reasons.join(", ");
+                let paused_title = if reason_text.is_empty() {
+                    format!("Paused · {name}")
+                } else {
+                    format!("Paused · {reason_text}")
+                };
+                let pill_tip = if pl.paused {
+                    let mut lines: Vec<String> = Vec::new();
+                    for (mon, r) in pl.pause_reasons.iter() {
+                        let label = pl
+                            .monitors
+                            .iter()
+                            .position(|m| &m.0 == mon)
+                            .map(|i| format!("Display {}", i + 1))
+                            .unwrap_or_else(|| mon.clone());
+                        lines.push(format!("{label}: {r}"));
+                    }
+                    if lines.is_empty() {
+                        format!("Paused · {name}")
+                    } else {
+                        format!("{name} · {}", lines.join(" · "))
+                    }
+                } else {
+                    format!("{name} · {}", pl.fit)
+                };
                 div()
                     .id("live-pill")
                     .flex()
@@ -5553,15 +5589,22 @@ impl Render for Studio {
                     .px_2()
                     .rounded(px(12.))
                     .border_1()
-                    .border_color(border)
+                    .border_color(if pl.paused && !reason_text.is_empty() {
+                        Hsla { h: 0.11, s: 0.85, l: 0.55, a: 0.55 }
+                    } else {
+                        border
+                    })
                     .bg(p.tile_bg)
+                    .tooltip(crate::ui::tip::tip(&p, pill_tip))
                     .child(div().w(px(7.)).h(px(7.)).flex_none().rounded_full().bg(dot_color))
                     .child(
                         div()
                             .text_xs()
                             .text_color(fg)
                             .truncate()
-                            .child(if pl.paused {
+                            .child(if pl.paused && !reason_text.is_empty() {
+                                paused_title.clone()
+                            } else if pl.paused {
                                 format!("Paused · {name}")
                             } else {
                                 format!("{name} · {}", pl.fit)
