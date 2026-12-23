@@ -51,11 +51,24 @@ Same scenes, working set against private memory (30 fps, 3 outputs):
 | frame-rust 2.3.3 `frame-tools run-scene`, animated `.pkg` | 20 / 20 | 149 |
 | frame-rust 2.3.3 `frame-tools run-scene`, static `.pkg` | 2 / 4 | 145 |
 
-Wallpaper Engine was not measured here: it is not installed, and the scene it was published
-with ("Stray Feline", 1080p30) is not among these test files. frame-rust's README puts that
-scene on its own machine (Ryzen 9 8945H, Radeon 780M) at 44.9 MB working set and 226.0 MB
-private, against 202.3 MB and 308.6 MB for Wallpaper Engine `wallpaper64.exe`; those two
-figures are from another machine and scene.
+Real Wallpaper Engine scene: "Stray Feline" (Workshop 3085606089: 13 layers, 2 effects,
+2 particle systems, 1 puppet, 8 scripts), 30 fps, 5 samples of 8 s each, median (range):
+
+| Program | Displays (resolution) | CPU (% of one core) | Working set MB | Private MB |
+|---|---|---|---|---|
+| frame-rust 2.3.3 `frame-tools run-scene` | 1 (1920x1080) | 5.0 (2.1-7.0) | 45 | 256 |
+| frame-rust 2.3.3 `frame-tools run-scene` | 3 (5040x1920) | 8.9 (5.0-11.2) | 67-69 | 290-291 |
+| RustyWallpaper engine | 3 (5040x1920) | 9.1 (6.0-11.0) | 191-195 | 292-296 |
+
+- frame-tools ran with `--fps 30 --no-pause --mute`, this engine at its default 30 fps. The
+  engine covers every display and has no single-display setting, so its row is all three;
+  frame-rust's single 1920x1080 run is the setting its own README benchmarks.
+- CPU and private memory are close on this scene: 9.1% / 292 MB against 8.9% / 290 MB.
+  frame-rust's working set stays at 67-69 MB because it trims it; this engine holds 191-195 MB.
+- Wallpaper Engine itself (`wallpaper64.exe`) is not installed here, so its row cannot be
+  measured. frame-rust's README puts the same scene on a Ryzen 9 8945H / Radeon 780M at
+  1080p30 (another machine) at 44.9 MB working set / 226.0 MB private for frame-rust and
+  202.3 / 308.6 MB for Wallpaper Engine.
 
 ## Limits
 
