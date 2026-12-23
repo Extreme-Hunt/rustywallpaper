@@ -471,6 +471,11 @@ pub(crate) struct Controller {
     pub(crate) adaptive_governor: AdaptiveGovernor,
     pub(crate) adaptive_profile: AdaptiveProfile,
     pub(crate) last_gov_sample_at: Option<Instant>,
+    /// Process CPU sampled every two seconds regardless of what is playing
+    /// (the governor only samples video): the last 30 readings, percent of
+    /// one core, newest last — what the studio's CPU trace draws.
+    pub(crate) cpu_hist_prev: Option<(Instant, u64)>,
+    pub(crate) cpu_history: std::collections::VecDeque<f32>,
     pub(crate) last_gov_cpu_100ns: u64,
     pub(crate) last_gov_drops: u64,
     pub(crate) logical_cpus: u32,
@@ -646,6 +651,8 @@ impl Controller {
             adaptive_governor: AdaptiveGovernor::new(),
             adaptive_profile: initial_adaptive_profile,
             last_gov_sample_at: None,
+            cpu_hist_prev: None,
+            cpu_history: std::collections::VecDeque::new(),
             last_gov_cpu_100ns: 0,
             last_gov_drops: 0,
             logical_cpus,
@@ -958,7 +965,30 @@ impl Controller {
                 .any(|t| t.dynamic && !t.released && t.ready)
     }
 
+    /// One CPU reading every two seconds, percent of one core, kept for the
+    /// last minute. Runs in every state; the governor's own sample is video-only.
+    pub(crate) fn sample_cpu_history(&mut self) {
+        let now = Instant::now();
+        let cpu = litewall_win::process::current_cpu_100ns();
+        let Some((prev_at, prev_cpu)) = self.cpu_hist_prev else {
+            self.cpu_hist_prev = Some((now, cpu));
+            return;
+        };
+        let dt = now.duration_since(prev_at);
+        if dt < Duration::from_secs(2) {
+            return;
+        }
+        let wall_100ns = (dt.as_nanos() / 100).max(1) as f64;
+        let pct = (cpu.saturating_sub(prev_cpu) as f64 / wall_100ns * 100.0) as f32;
+        self.cpu_hist_prev = Some((now, cpu));
+        self.cpu_history.push_back(pct.clamp(0.0, 800.0));
+        while self.cpu_history.len() > 30 {
+            self.cpu_history.pop_front();
+        }
+    }
+
     pub(crate) fn service_adaptive_governor(&mut self) {
+        self.sample_cpu_history();
         if !self.adaptive_tier_verified
             && self
                 .media

@@ -602,6 +602,16 @@ impl Controller {
             )
             .set("media_eco_qos", self.adaptive_profile.media_eco_qos);
         value.set("adaptive", adaptive);
+        let mut cpu_hist = Json::array();
+        for v in self.cpu_history.iter() {
+            cpu_hist.push(Json::Number(f64::from(*v)));
+        }
+        value
+            .set(
+                "cpu_pct_one_core",
+                Json::Number(f64::from(self.cpu_history.back().copied().unwrap_or(0.0))),
+            )
+            .set("cpu_history", cpu_hist);
         if self.state == "video" && startup_trace().presented() {
             if let Some(startup) = value.get_mut("startup") {
                 if let Some(object) = startup.as_object_mut() {

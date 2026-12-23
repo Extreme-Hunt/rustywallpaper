@@ -303,6 +303,95 @@ impl Studio {
 
         let mut body = v_flex().w_full().gap_3();
 
+        // ---- Live cost: the engine's CPU over the last minute + the
+        // preset this PC's tier supports. The engine samples itself every
+        // two seconds in every state (percent of one core), so this trace
+        // is what the engine costs right now, not a guess from the window.
+        {
+            let raw = self.playing.as_ref().map(|n| &n.raw);
+            let hist: Vec<f32> = raw
+                .and_then(|r| r.get("cpu_history"))
+                .and_then(|a| a.as_array())
+                .map(|a| a.iter().filter_map(|v| v.as_f64()).map(|x| x as f32).collect())
+                .unwrap_or_default();
+            let last_pct: f32 = raw
+                .and_then(|r| r.get("cpu_pct_one_core"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32;
+            let tier = raw
+                .and_then(|r| r.get("adaptive"))
+                .and_then(|b| b.get("tier"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let gov_level = raw
+                .and_then(|r| r.get("adaptive"))
+                .and_then(|b| b.get("governor_level"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as u64;
+            let rec = crate::state::quality_preset(crate::state::recommended_preset(&tier, gov_level));
+            let rec_name = rec.name.to_string();
+            let peak = hist.iter().cloned().fold(1.0_f32, f32::max).max(20.0);
+            let bars: Vec<AnyElement> = hist
+                .iter()
+                .map(|v| {
+                    let frac = (v / peak).clamp(0.0, 1.0);
+                    div()
+                        .flex_1()
+                        .min_w(px(2.))
+                        .h(px((frac * 34.0).max(2.0)))
+                        .rounded(px(1.))
+                        .bg(p.accent)
+                        .into_any_element()
+                })
+                .collect();
+            let trace: AnyElement = if bars.is_empty() {
+                div()
+                    .text_xs()
+                    .text_color(p.text_secondary)
+                    .child("Sampling. The trace fills in over the first minute.")
+                    .into_any_element()
+            } else {
+                h_flex().w_full().h(px(38.)).items_end().gap(px(2.)).children(bars).into_any_element()
+            };
+            let rec_title = if tier.is_empty() {
+                "Recommended for this PC".to_string()
+            } else {
+                format!("Recommended for this PC · {tier}")
+            };
+            body = body
+                .child(Self::section(&p, "Live cost"))
+                .child(Self::card(
+                    &p,
+                    Some('\u{E9D9}'),
+                    &format!("{last_pct:.1}% of one core"),
+                    "Engine CPU every 2 s for the last minute. The studio window is not counted.",
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(trace)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .justify_between()
+                                .child(div().text_xs().text_color(p.text_secondary).child(rec_title))
+                                .child(Self::card_button(
+                                    &p,
+                                    "perf-recommended",
+                                    format!("Use {} · {}", rec.label, rec.blurb),
+                                    cx,
+                                    move |this, cx| {
+                                        this.apply_quality_preset(&rec_name, cx);
+                                        this.widget_send_pending = true;
+                                    },
+                                )),
+                        )
+                        .into_any_element(),
+                ));
+        }
+
         // ---- Playback quality (the dials behind the numbers) -------
         // One-tap preset + the groups behind it. Every pick saves and
         // defers the engine send to the next poll (`widget_send_pending`,

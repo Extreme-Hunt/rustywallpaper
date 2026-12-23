@@ -1005,6 +1005,27 @@ pub const QUALITY_PRESETS: &[QualityPreset] = &[
     },
 ];
 
+/// The quality preset this PC's engine tier supports: modern gets Smooth,
+/// standard Balanced, legacy Battery Saver; a governor that already had to
+/// step down (level 2+) drops one step so the preset matches what the
+/// engine is quietly doing anyway.
+pub fn recommended_preset(tier: &str, governor_level: u64) -> &'static str {
+    let base = match tier {
+        "legacy" => "low",
+        "standard" => "medium",
+        _ => "high",
+    };
+    if governor_level >= 2 {
+        match base {
+            "high" => "medium",
+            "medium" => "low",
+            other => other,
+        }
+    } else {
+        base
+    }
+}
+
 pub fn quality_preset(name: &str) -> &'static QualityPreset {
     QUALITY_PRESETS
         .iter()
@@ -2012,5 +2033,17 @@ mod settings_tests {
     fn automation_summary_reflects_state() {
         let s = Settings::default();
         assert_eq!(automation_summary(&s), "Hotkeys: Disabled · Day: Unassigned · Night: Unassigned");
+    }
+
+    #[test]
+    fn recommended_preset_follows_the_tier_and_governor() {
+        assert_eq!(recommended_preset("modern", 0), "high");
+        assert_eq!(recommended_preset("standard", 0), "medium");
+        assert_eq!(recommended_preset("legacy", 0), "low");
+        // a governor that stepped down drops the pick one step
+        assert_eq!(recommended_preset("modern", 2), "medium");
+        assert_eq!(recommended_preset("standard", 3), "low");
+        // unknown tier reads as modern (the safe default everywhere else)
+        assert_eq!(recommended_preset("", 0), "high");
     }
 }
