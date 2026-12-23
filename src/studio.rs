@@ -137,6 +137,26 @@ struct Look {
 }
 
 
+
+/// How long the Undo button on a destructive toast stays live.
+pub(crate) const UNDO_WINDOW_MS: Duration = Duration::from_millis(6000);
+
+/// What an Undo puts back.
+#[derive(Clone)]
+pub(crate) enum UndoAction {
+    /// The settings replaced by "Reset defaults".
+    Settings(crate::state::Settings),
+    /// The playlist list before a delete / clear / item removal.
+    Playlists(Vec<crate::state::PlaylistDoc>),
+}
+
+/// The live Undo behind the toast of the last destructive action.
+pub(crate) struct UndoToast {
+    pub(crate) label: String,
+    pub(crate) at: StdInstant,
+    pub(crate) action: UndoAction,
+}
+
 pub(crate) struct Studio {
     look: Look,
     settings: Settings,
@@ -361,6 +381,9 @@ pub(crate) struct Studio {
     /// Toasts (bottom-right): (text, shown-at) notifications for actions
     /// that used to only set a transient note.
     pub(crate) toasts: Vec<(String, std::time::Instant)>,
+    /// The last destructive action, undoable for a few seconds from its
+    /// toast (deleted playlist, reset preferences, ...).
+    pub(crate) undo: Option<UndoToast>,
     /// Widgets page: uid whose delete button is armed (first click arms,
     /// second confirms) — same two-click pattern as the library context
     /// menu's Remove, so a stray click never wipes a widget.
@@ -1419,6 +1442,7 @@ impl Studio {
             page_anim_from: layout::PAGE_WALLPAPER,
             page_anim_at: std::time::Instant::now() - Duration::from_secs(10),
             toasts: Vec::new(),
+            undo: None,
             widget_delete_armed: None,
             widget_clear_armed: None,
             widget_wx_menu: None,
@@ -2635,7 +2659,54 @@ impl Studio {
         let before = self.toasts.len();
         self.toasts
             .retain(|(_, at)| now.saturating_duration_since(*at) < Duration::from_millis(3600));
-        self.toasts.len() != before
+        let undo_expired = self
+            .undo
+            .as_ref()
+            .is_some_and(|u| now.saturating_duration_since(u.at) >= UNDO_WINDOW_MS);
+        if undo_expired {
+            self.undo = None;
+        }
+        self.toasts.len() != before || undo_expired
+    }
+
+    /// Shows a toast for a destructive action and keeps an Undo next to it
+    /// for a few seconds (the toast turns into "label" plus Undo).
+    pub(crate) fn arm_undo(
+        &mut self,
+        label: impl Into<String>,
+        action: UndoAction,
+        cx: &mut Context<Self>,
+    ) {
+        let label = label.into();
+        self.toasts.push((label.clone(), StdInstant::now()));
+        self.undo = Some(UndoToast { label, at: StdInstant::now(), action });
+        cx.notify();
+    }
+
+    /// Puts back whatever the last undoable action removed.
+    pub(crate) fn run_undo(&mut self, cx: &mut Context<Self>) {
+        let Some(u) = self.undo.take() else {
+            return;
+        };
+        match u.action {
+            UndoAction::Settings(s) => {
+                self.settings = s;
+                crate::ui_font::prepare(&self.settings.font_family, cx);
+                self.look.font_family =
+                    crate::ui_font::font(cx, &self.settings.font_family).to_string();
+                self.look.text_px = crate::state::rem_for_percent(self.settings.text_percent);
+                crate::ui_font::apply_to_theme(cx, &self.look.font_family.clone(), self.look.text_px);
+                save_settings(&self.settings);
+            }
+            UndoAction::Playlists(lists) => {
+                self.playlists = lists;
+                self.playlist_sel = (!self.playlists.is_empty()).then_some(0);
+                self.playlist_sync_form();
+                let lists = self.playlists.clone();
+                crate::state::save_playlists(&lists);
+            }
+        }
+        self.toast("Undone", cx);
     }
 
     /// Switches page; stamps the transition so the entering page animates.
@@ -2702,8 +2773,12 @@ impl Studio {
 
     /// The toast stack (bottom-right): each toast fades/slides in on
     /// arrival and expires after ~3.6 s (pruned by the poll).
-    pub(crate) fn toast_layer(&self) -> AnyElement {
-        if self.toasts.is_empty() {
+    pub(crate) fn toast_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let undo_live = self
+            .undo
+            .as_ref()
+            .is_some_and(|u| u.at.elapsed() < UNDO_WINDOW_MS);
+        if self.toasts.is_empty() && !undo_live {
             return div().into_any_element();
         }
         let p = self.p;
@@ -2742,6 +2817,41 @@ impl Studio {
                 card.into_any_element()
             };
             col = col.child(card);
+        }
+        if let Some(u) = self.undo.as_ref().filter(|u| u.at.elapsed() < UNDO_WINDOW_MS) {
+            let left = (UNDO_WINDOW_MS.as_secs_f32() - u.at.elapsed().as_secs_f32()).max(0.0);
+            let fade = (left / 0.4).clamp(0.0, 1.0);
+            col = col.child(
+                h_flex()
+                    .id("undo-toast")
+                    .gap_3()
+                    .items_center()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.accent)
+                    .bg(p.card_bg)
+                    .shadow_lg()
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .opacity(fade)
+                    .child(div().text_color(p.text).truncate().child(u.label.clone()))
+                    .child(
+                        div()
+                            .id("undo-btn")
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .text_color(p.accent)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .child("Undo")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.run_undo(cx);
+                            })),
+                    ),
+            );
         }
         col.into_any_element()
     }
@@ -6130,7 +6240,7 @@ impl Render for Studio {
                             ),
                     )
                     .child(self.light_progress_layer())
-                    .child(self.toast_layer())
+                    .child(self.toast_layer(cx))
                     .when(self.palette_open, |d| {
                         d.child(crate::ui::palette::render_palette(self, cx))
                     })

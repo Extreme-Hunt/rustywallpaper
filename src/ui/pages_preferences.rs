@@ -1443,6 +1443,7 @@ impl Studio {
             "Reset defaults",
             "Every preference back to factory.",
             Self::card_button(&p, "pref-reset", "Reset…".into(), cx, |this, cx| {
+                let prev = this.settings.clone();
                 this.settings = Settings::default();
                 crate::ui_font::prepare(&this.settings.font_family, cx);
                 this.look.font_family =
@@ -1450,6 +1451,11 @@ impl Studio {
                 this.look.text_px = crate::state::rem_for_percent(this.settings.text_percent);
                 crate::ui_font::apply_to_theme(cx, &this.look.font_family.clone(), this.look.text_px);
                 save_settings(&this.settings);
+                this.arm_undo(
+                    "Preferences reset to defaults",
+                    crate::UndoAction::Settings(prev),
+                    cx,
+                );
                 cx.notify();
             }),
         );

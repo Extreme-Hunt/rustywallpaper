@@ -189,9 +189,14 @@ pub fn run_palette_row(studio: &mut Studio, id: CmdId, cx: &mut Context<Studio>)
             studio.toast(format!("Animations: {}", pref.code()), cx);
         }
         CmdId::ResetDefaults => {
+            let prev = studio.settings.clone();
             studio.settings = Settings::default();
             save_settings(&studio.settings);
-            studio.toast("Preferences reset to defaults", cx);
+            studio.arm_undo(
+                "Preferences reset to defaults",
+                crate::UndoAction::Settings(prev),
+                cx,
+            );
             cx.notify();
         }
     }

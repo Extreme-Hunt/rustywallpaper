@@ -192,6 +192,7 @@ impl Studio {
                                     .hover(|s| s.text_color(p.danger))
                                     .child(glyph('\u{E711}', 10., muted))
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        let prev = this.playlists.clone();
                                         if let Some(idx) = this.playlist_sel {
                                             if let Some(pl) = this.playlists.get_mut(idx) {
                                                 if i < pl.items.len() {
@@ -201,6 +202,11 @@ impl Studio {
                                                 }
                                             }
                                         }
+                                        this.arm_undo(
+                                            "Removed from playlist",
+                                            crate::UndoAction::Playlists(prev),
+                                            cx,
+                                        );
                                         cx.notify();
                                     })),
                             )
@@ -266,6 +272,7 @@ impl Studio {
                                 save_playlists(&lists);
                             }
                             "pl-delete" => {
+                                let prev = this.playlists.clone();
                                 if let Some(idx) = this.playlist_sel.take() {
                                     if idx < this.playlists.len() {
                                         this.playlists.remove(idx);
@@ -275,14 +282,25 @@ impl Studio {
                                     this.playlist_sync_form();
                                     let lists = this.playlists.clone();
                                     save_playlists(&lists);
+                                    this.arm_undo(
+                                        "Playlist deleted",
+                                        crate::UndoAction::Playlists(prev),
+                                        cx,
+                                    );
                                 }
                             }
                             "pl-clear" => {
+                                let prev = this.playlists.clone();
                                 if let Some(idx) = this.playlist_sel {
                                     if let Some(pl) = this.playlists.get_mut(idx) {
                                         pl.items.clear();
                                         let lists = this.playlists.clone();
                                         save_playlists(&lists);
+                                        this.arm_undo(
+                                            "Playlist cleared",
+                                            crate::UndoAction::Playlists(prev),
+                                            cx,
+                                        );
                                     }
                                 }
                             }
