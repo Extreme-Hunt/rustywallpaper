@@ -16,7 +16,7 @@
 
 # RustyWallpaper
 
-Live wallpapers behind the desktop icons on Windows 11 x64: video, still images, GIFs,
+Live wallpapers behind the desktop icons on Windows 10 and 11 x64: video, still images, GIFs,
 web pages and Wallpaper Engine scenes, with a studio to pick and tune them. Works under
 Explorer and in rustyfiles' shell mode.
 
@@ -29,7 +29,7 @@ From the [v0.5.1 release](https://github.com/pham-noah/rustywallpaper/releases/t
 - **Installer**: run `rustywallpaper-0.5.1-setup-x64.exe`. It needs no administrator rights, installs to `%LOCALAPPDATA%\Programs\RustyWallpaper`, adds a Start menu shortcut (desktop icon optional) and an uninstall entry, and offers to start the studio. Your library and settings in `%LOCALAPPDATA%\RustyWallpaper` survive an uninstall.
 - **Zip**: unzip `rustywallpaper-0.5.1-x64.zip` into any folder and run `rustywallpaper.exe`. Keep `rustywallpaper.exe` and `rustywallpaper-engine.exe` together: the studio starts the engine itself.
 
-Needs Windows 11 x64 and a Direct3D 11 GPU; web wallpapers use WebView2, which Windows 11 already has. The binaries are not code-signed, so SmartScreen may ask once.
+Needs Windows 10 (version 2004 or newer) or Windows 11, x64, and a Direct3D 11 GPU; web wallpapers use WebView2. On Windows 10 there is no Mica, so the studio uses its Solid look. The binaries are not code-signed, so SmartScreen may ask once.
 
 ## What's new in 0.5.1
 
@@ -111,7 +111,7 @@ median (range):
 
 - No Workshop or community browser; sharing a setup means sending the media files with an exported setup file.
 - App-type Wallpaper Engine projects do not run; web and scene projects do.
-- Built and tested on Windows 11 x64 only.
+- Built and tested on Windows 11 x64. On Windows 10 the studio falls back to the Solid look and has not been run on real Windows 10 hardware yet.
 
 ## Build
 
