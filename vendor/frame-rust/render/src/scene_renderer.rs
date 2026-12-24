@@ -35,6 +35,7 @@ use crate::puppet::PuppetRig;
 use crate::text::TextQuadRenderer;
 use crate::texture::GpuTexture;
 use crate::timeline::{TimelineMode, TimelineTrack};
+use crate::uniform_arena::{UniformArena, UniformBlock};
 use crate::video_tex::VideoTexturePlayer;
 use crate::we_shader::{
     ReflectedUniform, TranslatedShader, extract_sampler_annotations, translate_we_shader_pair,
@@ -1060,9 +1061,186 @@ enum PassGeometry {
 }
 
 /// Compact post-compilation uniform layout retained after dropping `glsl_450` / `wgsl` source strings.
+///
+/// Names, `constantshadervalues` and defaults are resolved here once, so painting a frame only
+/// copies `template` and fills in the members that can change.
 struct CompactStageUniforms {
     uniforms: Vec<ReflectedUniform>,
     buffer_size: u32,
+    /// The whole buffer with every load-time constant already in place.
+    template: Vec<u8>,
+    slots: Vec<UniformSlot>,
+}
+
+/// One uniform member written every frame.
+struct UniformSlot {
+    source: UniformSource,
+    offset: usize,
+    size: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UniformSource {
+    Mvp,
+    EffectMvp,
+    EffectTexProj,
+    EffectTexProjInv,
+    Model,
+    NormalModel,
+    ViewProjection,
+    ShadowMatrix,
+    ShadowMatrices,
+    ShadowAtlasInfo,
+    SsaoTexel,
+    BlendMap,
+    EyePosition,
+    ViewRight,
+    ViewUp,
+    ViewForward,
+    AmbientColor,
+    SkylightColor,
+    FogColor,
+    FogParams,
+    LightsPosition,
+    LightsColorRadius,
+    LightsColorPremultiplied,
+    Bones,
+    BonesAlpha,
+    Audio16Left,
+    Audio16Right,
+    Audio32Left,
+    Audio32Right,
+    Audio64Left,
+    Audio64Right,
+    Texture0Rotation,
+    Texture0Translation,
+    Color4,
+    Color3,
+    Brightness,
+    Alpha,
+    Time,
+    Frametime,
+    Screen,
+    TexelSize,
+    Pointer,
+    PointerLast,
+    PointerState,
+    /// Index into the pass's `scripted_constants` and the components it fills.
+    Scripted(usize, usize),
+    /// Index into the pass's `animated_constants` and the components it fills.
+    Animated(usize, usize),
+}
+
+impl UniformSource {
+    /// The engine-driven source behind a uniform name, or `None` for load-time constants.
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "g_ModelViewProjectionMatrix" => Self::Mvp,
+            "g_EffectModelViewProjectionMatrix" => Self::EffectMvp,
+            "g_EffectTextureProjectionMatrix" => Self::EffectTexProj,
+            "g_EffectTextureProjectionMatrixInverse" => Self::EffectTexProjInv,
+            "g_ModelMatrix" | "g_AltModelMatrix" => Self::Model,
+            "g_NormalModelMatrix" | "g_AltNormalModelMatrix" => Self::NormalModel,
+            "g_ViewProjectionMatrix" | "g_AltViewProjectionMatrix" => Self::ViewProjection,
+            "g_ShadowMatrix" => Self::ShadowMatrix,
+            "g_ShadowMatrices" => Self::ShadowMatrices,
+            "g_ShadowAtlasInfo" => Self::ShadowAtlasInfo,
+            "g_TextureSSAOTexel" => Self::SsaoTexel,
+            "g_BlendMap" => Self::BlendMap,
+            "g_EyePosition" => Self::EyePosition,
+            "g_ViewRight" | "g_OrientationRight" => Self::ViewRight,
+            "g_ViewUp" | "g_OrientationUp" => Self::ViewUp,
+            "g_ViewForward" | "g_OrientationForward" => Self::ViewForward,
+            "g_LightAmbientColor" => Self::AmbientColor,
+            "g_LightSkylightColor" => Self::SkylightColor,
+            "g_FogDistanceColor" => Self::FogColor,
+            "g_FogDistanceParams" => Self::FogParams,
+            "g_LightsPosition" => Self::LightsPosition,
+            "g_LightsColorRadius" => Self::LightsColorRadius,
+            "g_LightsColorPremultiplied" => Self::LightsColorPremultiplied,
+            "g_Bones" => Self::Bones,
+            "g_BonesAlpha" => Self::BonesAlpha,
+            "g_AudioSpectrum16Left" => Self::Audio16Left,
+            "g_AudioSpectrum16Right" => Self::Audio16Right,
+            "g_AudioSpectrum32Left" => Self::Audio32Left,
+            "g_AudioSpectrum32Right" => Self::Audio32Right,
+            "g_AudioSpectrum64Left" => Self::Audio64Left,
+            "g_AudioSpectrum64Right" => Self::Audio64Right,
+            "g_Texture0Rotation" => Self::Texture0Rotation,
+            "g_Texture0Translation" => Self::Texture0Translation,
+            "g_Color4" => Self::Color4,
+            "g_Color" | "g_Color3" => Self::Color3,
+            "g_Brightness" => Self::Brightness,
+            "g_UserAlpha" | "g_Alpha" => Self::Alpha,
+            "g_Time" => Self::Time,
+            "g_Frametime" => Self::Frametime,
+            "g_Screen" => Self::Screen,
+            "g_TexelSize" => Self::TexelSize,
+            "g_PointerPosition" => Self::Pointer,
+            "g_PointerPositionLast" => Self::PointerLast,
+            "g_PointerState" => Self::PointerState,
+            _ => return None,
+        })
+    }
+}
+
+impl CompactStageUniforms {
+    fn new(
+        uniforms: Vec<ReflectedUniform>,
+        buffer_size: u32,
+        textures: &[Arc<GpuTexture>],
+        constants: &BTreeMap<String, Value>,
+        scripted: &[(String, ScriptHandle, Cell<f32>)],
+        animated: &[AnimatedConstant],
+    ) -> Self {
+        let mut template = vec![0u8; (buffer_size as usize).max(16)];
+        let mut slots = Vec::new();
+        for u in &uniforms {
+            let offset = u.offset as usize;
+            if offset >= template.len() {
+                continue;
+            }
+            let source = UniformSource::from_name(&u.name).or_else(|| {
+                write_load_time_uniform(&mut template, offset, u, textures, constants);
+                if is_texture_info(&u.name) || u.name == "g_Daytime" {
+                    return None;
+                }
+                let count = glsl_components(&u.glsl_type);
+                scripted
+                    .iter()
+                    .position(|(key, ..)| uniform_answers_to(u, key))
+                    .map(|i| UniformSource::Scripted(i, count))
+                    .or_else(|| {
+                        animated
+                            .iter()
+                            .position(|ac| uniform_answers_to(u, &ac.key))
+                            .map(|i| UniformSource::Animated(i, count))
+                    })
+            });
+            if let Some(source) = source {
+                slots.push(UniformSlot {
+                    source,
+                    offset,
+                    size: u.size as usize,
+                });
+            }
+        }
+        Self {
+            uniforms,
+            buffer_size,
+            template,
+            slots,
+        }
+    }
+
+    fn uses_effect_tex_proj(&self) -> bool {
+        self.slots.iter().any(|slot| {
+            matches!(
+                slot.source,
+                UniformSource::EffectTexProj | UniformSource::EffectTexProjInv
+            )
+        })
+    }
 }
 
 /// Shared pool of off-screen `Rgba8Unorm` render targets reused sequentially across layers and effects.
@@ -1157,12 +1335,8 @@ struct CompiledPass {
     pipeline: wgpu::RenderPipeline,
     vs_uniforms: CompactStageUniforms,
     fs_uniforms: CompactStageUniforms,
-    vs_ubo: Option<wgpu::Buffer>,
-    fs_ubo: Option<wgpu::Buffer>,
-    /// Last uploaded VS UBO bytes so static passes skip redundant per-frame `queue.write_buffer`.
-    last_vs_ubo: RefCell<Vec<u8>>,
-    /// Last uploaded FS UBO bytes so static passes skip redundant per-frame `queue.write_buffer`.
-    last_fs_ubo: RefCell<Vec<u8>>,
+    vs_ubo: Option<UniformBlock>,
+    fs_ubo: Option<UniformBlock>,
     vs_layout: wgpu::BindGroupLayout,
     vs_has_samplers: bool,
     vs_bind_group: wgpu::BindGroup,
@@ -1170,7 +1344,6 @@ struct CompiledPass {
     /// Optional per-page fragment bind groups for multi-page `TEXS` spritesheets (`image_id > 0`).
     page_fs_bind_groups: Vec<wgpu::BindGroup>,
     textures: Vec<Arc<GpuTexture>>,
-    constants: BTreeMap<String, Value>,
     /// Optional SceneScript-driven scalar `constantshadervalues` overrides evaluated per frame.
     scripted_constants: Vec<(String, ScriptHandle, Cell<f32>)>,
     /// Optional timeline-keyframe animated `constantshadervalues` overrides evaluated per frame.
@@ -1180,6 +1353,25 @@ struct CompiledPass {
     /// Optional GPU texture copies executed immediately before this pass (for explicit
     /// `command: "copy"` steps and read-write hazard snapshots such as `_rt_FullFrameBuffer`).
     pre_copies: Vec<(Arc<GpuTexture>, Arc<GpuTexture>)>,
+}
+
+impl CompiledPass {
+    fn samples(&self, texture: &GpuTexture) -> bool {
+        self.textures.iter().any(|t| t.texture == texture.texture)
+    }
+
+    fn reads_pointer_position(&self) -> bool {
+        self.vs_uniforms
+            .slots
+            .iter()
+            .chain(&self.fs_uniforms.slots)
+            .any(|slot| {
+                matches!(
+                    slot.source,
+                    UniformSource::Pointer | UniformSource::PointerLast
+                )
+            })
+    }
 }
 
 struct ScriptedF32 {
@@ -1396,6 +1588,8 @@ struct PreparedLayer {
     text_source: Option<(TextQuadRenderer, RefCell<Option<String>>)>,
     timelines: LayerTimelines,
     scripts: LayerScripts,
+    /// Some pass reads `g_EffectTextureProjectionMatrix*`, which costs two matrix inversions.
+    uses_effect_tex_proj: bool,
     passes: Vec<CompiledPass>,
 }
 
@@ -1488,7 +1682,7 @@ struct DynamicImageInstance {
     angles: [f32; 3],
     color: [f32; 3],
     alpha: f32,
-    vs_ubo: Option<wgpu::Buffer>,
+    vs_ubo: Option<UniformBlock>,
     vs_bind_group: Option<wgpu::BindGroup>,
 }
 
@@ -1535,6 +1729,127 @@ enum SceneNode {
     ScriptController(Box<PreparedScriptController>),
 }
 
+/// Values fixed when a frame advances and shared by every output that shows it.
+#[derive(Debug, Clone, Copy, Default)]
+struct FrameClock {
+    time_sec: f32,
+    frametime: f32,
+    pointer_state: [f32; 4],
+}
+
+/// Everything that can make one output's picture of a frame differ from another's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ViewKey {
+    size: (u32, u32),
+    /// Current and previous pointer position, zero when the scene ignores the pointer.
+    pointers: [[f32; 2]; 2],
+}
+
+fn create_offscreen_target(
+    gpu: &GpuContext,
+    width: u32,
+    height: u32,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    gpu.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("scene-offscreen-target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// Reads an `Rgba8Unorm` texture back as tightly packed RGBA8 pixels.
+fn read_back_rgba(gpu: &GpuContext, target: &wgpu::Texture) -> Result<Vec<u8>> {
+    let extent = target.size();
+    let (w, h) = (extent.width, extent.height);
+    let unpadded_bpr = w * 4;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+    let buf_size = u64::from(padded_bpr) * u64::from(h);
+
+    let readback = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+        label: Some("scene-offscreen-readback"),
+        size: buf_size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    let mut encoder = gpu
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("scene-readback-encoder"),
+        });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: target,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bpr),
+                rows_per_image: Some(h),
+            },
+        },
+        extent,
+    );
+    gpu.queue().submit(Some(encoder.finish()));
+
+    let slice = readback.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
+    rx.recv()
+        .map_err(|e| RenderError::Io(format!("readback channel error: {e}")))?
+        .map_err(|e| RenderError::Io(format!("readback buffer map failed: {e}")))?;
+
+    let mapped = slice
+        .get_mapped_range()
+        .map_err(|e| RenderError::Io(format!("get_mapped_range failed: {e}")))?;
+    let mut rgba = Vec::with_capacity((unpadded_bpr as usize) * (h as usize));
+    for row in 0..(h as usize) {
+        let start = row * (padded_bpr as usize);
+        rgba.extend_from_slice(&mapped[start..start + (unpadded_bpr as usize)]);
+    }
+    drop(mapped);
+    readback.unmap();
+    Ok(rgba)
+}
+
+/// Copies a painted frame between two outputs. Returns `false` when the textures do not allow it.
+fn copy_frame(gpu: &GpuContext, from: &wgpu::Texture, to: &wgpu::Texture) -> bool {
+    if from.size() != to.size()
+        || from.format() != to.format()
+        || !from.usage().contains(wgpu::TextureUsages::COPY_SRC)
+        || !to.usage().contains(wgpu::TextureUsages::COPY_DST)
+    {
+        return false;
+    }
+    let mut encoder = gpu
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("scene-repeat-encoder"),
+        });
+    encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
+    gpu.queue().submit(Some(encoder.finish()));
+    true
+}
+
 /// Multi-layer, multi-pass, 3D mesh, particle, puppet, text, light, sound, and SceneScript Wallpaper Engine scene renderer.
 pub struct SceneRenderer {
     ortho_width: f32,
@@ -1579,10 +1894,17 @@ pub struct SceneRenderer {
     uses_pointer_position: bool,
     audio_spectrum: RefCell<AudioSpectrumSnapshot>,
     script_engine: Option<RefCell<SceneScriptEngine>>,
+    /// The picture depends on where the cursor is on each output (pointer uniforms, parallax).
+    view_follows_pointer: bool,
     last_time_sec: Cell<Option<f32>>,
-    last_pointer: Cell<Option<[f32; 2]>>,
+    /// Last pointer seen by each output, for `g_PointerPositionLast`.
+    last_pointers: RefCell<Vec<Option<[f32; 2]>>>,
     pointer_state: Cell<[f32; 4]>,
+    frame_clock: Cell<FrameClock>,
+    /// How the advancing output saw the current frame; `None` before the first one.
+    lead_view: Cell<Option<ViewKey>>,
     ubo_scratch: RefCell<Vec<u8>>,
+    uniforms: UniformArena,
     report: SceneLoadReport,
 }
 
@@ -2094,6 +2416,8 @@ impl SceneRenderer {
         });
 
         let mut rt_pool = RenderTargetPool::default();
+        let uniform_arena = UniformArena::new(gpu.device());
+        let uniforms = &uniform_arena;
 
         let fallback_white = Arc::new(GpuTexture::solid_rgba(
             gpu,
@@ -2411,7 +2735,7 @@ impl SceneRenderer {
                     }
 
                     match compile_model3d_submesh_pass(
-                        gpu,
+                        uniforms,
                         assets,
                         &format!("mdl3d-{}-{sub_idx}", obj.name),
                         &mat_pass,
@@ -2749,6 +3073,7 @@ impl SceneRenderer {
                             };
                             let (eff_passes, _final_rt, _used_direct) = build_layer_effect_passes(
                                 gpu,
+                                uniforms,
                                 assets,
                                 &obj.name,
                                 &visible_text_effects,
@@ -2830,6 +3155,7 @@ impl SceneRenderer {
                                     text_source: Some((renderer, RefCell::new(None))),
                                     timelines,
                                     scripts,
+                                    uses_effect_tex_proj: passes_use_effect_tex_proj(&eff_passes),
                                     passes: eff_passes,
                                 })));
                                 continue;
@@ -3365,8 +3691,17 @@ impl SceneRenderer {
 
             if !visible_effects.is_empty() {
                 // Reuse shared ping-pong RTs from `rt_pool` instead of allocating fresh per-layer RTs.
-                let ping_a = rt_pool.get_or_alloc(gpu, rt_w, rt_h, 0);
-                let ping_b = rt_pool.get_or_alloc(gpu, rt_w, rt_h, 1);
+                let mut ping_a = rt_pool.get_or_alloc(gpu, rt_w, rt_h, 0);
+                let mut ping_b = rt_pool.get_or_alloc(gpu, rt_w, rt_h, 1);
+                // Start on the target the previous effect layer does not draw from, so that both
+                // layers can reach the scene in one render pass.
+                let previous_draw = nodes.iter().rev().find_map(|node| match node {
+                    SceneNode::Image(layer) if layer.passes.len() > 1 => layer.passes.last(),
+                    _ => None,
+                });
+                if previous_draw.is_some_and(|pass| pass.samples(&ping_a)) {
+                    std::mem::swap(&mut ping_a, &mut ping_b);
+                }
 
                 let simple_base_shader = mat_pass.shader.as_deref().is_none_or(|s| {
                     s.eq_ignore_ascii_case("genericimage2")
@@ -3439,6 +3774,7 @@ impl SceneRenderer {
                 };
                 let (mut eff_passes, final_rt, used_direct_input) = build_layer_effect_passes(
                     gpu,
+                    uniforms,
                     assets,
                     &obj.name,
                     &visible_effects,
@@ -3499,7 +3835,7 @@ impl SceneRenderer {
                                 |_| None,
                             )
                             && let Ok(cap_pass) = build_compiled_pass(
-                                gpu.device(),
+                                uniforms,
                                 &format!("compose-cap-{}", obj.name),
                                 vs_meta,
                                 fs_meta,
@@ -3527,7 +3863,7 @@ impl SceneRenderer {
                     } else if !used_direct_input {
                         // Draw base layer (unskinned atlas quad) into `ping_a` first.
                         let base_pass = compile_material_pass(
-                            gpu,
+                            uniforms,
                             assets,
                             &format!("base-{}", obj.name),
                             &mat_pass,
@@ -3567,7 +3903,7 @@ impl SceneRenderer {
             if has_channelmaps && puppet_channelmap_rt.is_none() {
                 let ping_a = rt_pool.get_or_alloc(gpu, rt_w, rt_h, 0);
                 let base_pass = compile_material_pass(
-                    gpu,
+                    uniforms,
                     assets,
                     &format!("base-{}", obj.name),
                     &mat_pass,
@@ -3689,7 +4025,7 @@ impl SceneRenderer {
                 }
                 let blend = blend_state_from_we(eff_blending);
                 let puppet_pass = match compile_material_pass(
-                    gpu,
+                    uniforms,
                     assets,
                     &format!("puppet-{}", obj.name),
                     &puppet_mat,
@@ -3807,7 +4143,7 @@ impl SceneRenderer {
                         extra_mat.cullmode = Some("nocull".to_string());
                         let extra_blend = blend_state_from_we(extra_mat.blending.as_deref());
                         match compile_material_pass(
-                            gpu,
+                            uniforms,
                             assets,
                             &format!("puppet-sub-{}-{sub_i}", obj.name),
                             &extra_mat,
@@ -3879,7 +4215,7 @@ impl SceneRenderer {
                     make_depth_stencil(has_depth, false, wgpu::CompareFunction::LessEqual)
                 };
                 let base_pass = match compile_material_pass(
-                    gpu,
+                    uniforms,
                     assets,
                     &format!("base-{}", obj.name),
                     base_mat_ref,
@@ -3981,6 +4317,7 @@ impl SceneRenderer {
                 text_source: None,
                 timelines,
                 scripts,
+                uses_effect_tex_proj: passes_use_effect_tex_proj(&prepared_passes),
                 passes: prepared_passes,
             })));
         }
@@ -3999,6 +4336,7 @@ impl SceneRenderer {
             }
             if let Some(tpl) = load_dynamic_asset_template(
                 gpu,
+                uniforms,
                 assets,
                 &asset_path,
                 &user_props,
@@ -4145,6 +4483,13 @@ impl SceneRenderer {
             SceneNode::Text(_) | SceneNode::ScriptController(_) => false,
         });
 
+        let view_follows_pointer = uses_pointer_position
+            || (parallax_enabled && parallax_mouse_influence.abs() > 1e-6)
+            || dynamic_templates.values().any(|template| match template {
+                DynamicAssetTemplate::Image(image) => image.pass.reads_pointer_position(),
+                DynamicAssetTemplate::Particle(_) => false,
+            });
+
         Ok(Self {
             ortho_width: ortho_w as f32,
             ortho_height: ortho_h as f32,
@@ -4188,10 +4533,14 @@ impl SceneRenderer {
             uses_pointer_position,
             audio_spectrum: RefCell::new(AudioSpectrumSnapshot::SILENT),
             script_engine: script_engine.map(RefCell::new),
+            view_follows_pointer,
             last_time_sec: Cell::new(None),
-            last_pointer: Cell::new(None),
+            last_pointers: RefCell::new(Vec::new()),
             pointer_state: Cell::new([0.0; 4]),
+            frame_clock: Cell::new(FrameClock::default()),
+            lead_view: Cell::new(None),
             ubo_scratch: RefCell::new(Vec::with_capacity(2048)),
+            uniforms: uniform_arena,
             report,
         })
     }
@@ -4421,21 +4770,16 @@ impl SceneRenderer {
                                 && img_tpl.pass.vs_ubo.is_some()
                                 && img_tpl.pass.vs_uniforms.buffer_size > 0
                             {
-                                let size = u64::from(img_tpl.pass.vs_uniforms.buffer_size.max(16));
-                                let ubo = gpu.device().create_buffer(&wgpu::BufferDescriptor {
-                                    label: Some(&format!("dyn-vs-ubo-{name}")),
-                                    size,
-                                    usage: wgpu::BufferUsages::UNIFORM
-                                        | wgpu::BufferUsages::COPY_DST,
-                                    mapped_at_creation: false,
-                                });
+                                let ubo = self
+                                    .uniforms
+                                    .alloc(img_tpl.pass.vs_uniforms.buffer_size as u32);
                                 let bg =
                                     gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
                                         label: Some(&format!("dyn-vs-bg-{name}")),
                                         layout: &img_tpl.pass.vs_layout,
                                         entries: &[wgpu::BindGroupEntry {
                                             binding: 0,
-                                            resource: ubo.as_entire_binding(),
+                                            resource: ubo.binding(),
                                         }],
                                     });
                                 (Some(ubo), Some(bg))
@@ -4784,6 +5128,91 @@ impl SceneRenderer {
         cursor_norm: Option<(f32, f32)>,
     ) {
         self.step_layer_timelines(time_sec);
+        let frametime = match self.last_time_sec.replace(Some(time_sec)) {
+            Some(prev) => (time_sec - prev).clamp(1.0 / 240.0, 0.1),
+            None => 1.0 / 60.0,
+        };
+        let pointer_state = self.pointer_state.get();
+        if pointer_state[2] != 0.0 || pointer_state[3] != 0.0 {
+            self.pointer_state
+                .set([pointer_state[0], pointer_state[1], 0.0, 0.0]);
+        }
+        self.frame_clock.set(FrameClock {
+            time_sec,
+            frametime,
+            pointer_state,
+        });
+        let size = (viewport_width, viewport_height);
+        let pointers = self.step_pointer(cursor_norm, 0);
+        self.paint(gpu, target_view, size, pointers, true);
+        self.lead_view.set(Some(self.view_key(size, pointers)));
+    }
+
+    /// Shows the frame last advanced by [`Self::render_to_view`] on one more output, without
+    /// stepping scripts, timelines, video or particles again. `lead_view` is the view that call
+    /// painted: when this output would look the same, its pixels are copied instead of drawn.
+    /// `output` is a stable index that keeps each output's pointer history apart; the advancing
+    /// output is index `0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn repeat_to_view(
+        &self,
+        gpu: &GpuContext,
+        lead_view: &wgpu::TextureView,
+        target_view: &wgpu::TextureView,
+        viewport_width: u32,
+        viewport_height: u32,
+        cursor_norm: Option<(f32, f32)>,
+        output: usize,
+    ) {
+        let size = (viewport_width, viewport_height);
+        let pointers = self.step_pointer(cursor_norm, output);
+        if self.lead_view.get() == Some(self.view_key(size, pointers))
+            && copy_frame(gpu, lead_view.texture(), target_view.texture())
+        {
+            return;
+        }
+        self.paint(gpu, target_view, size, pointers, false);
+    }
+
+    /// Records where the cursor is on `output` and returns its current and previous position.
+    fn step_pointer(&self, cursor_norm: Option<(f32, f32)>, output: usize) -> [[f32; 2]; 2] {
+        let (x, y) = cursor_norm.unwrap_or((0.5, 0.5));
+        let current = [x, y];
+        let mut last = self.last_pointers.borrow_mut();
+        if last.len() <= output {
+            last.resize(output + 1, None);
+        }
+        let previous = last[output].replace(current).unwrap_or(current);
+        [current, previous]
+    }
+
+    fn view_key(&self, size: (u32, u32), pointers: [[f32; 2]; 2]) -> ViewKey {
+        ViewKey {
+            size,
+            pointers: if self.view_follows_pointer {
+                pointers
+            } else {
+                [[0.0; 2]; 2]
+            },
+        }
+    }
+
+    /// Paints the current frame on one output. Scripts, video and scripted constants step only
+    /// when `advancing`.
+    fn paint(
+        &self,
+        gpu: &GpuContext,
+        target_view: &wgpu::TextureView,
+        (viewport_width, viewport_height): (u32, u32),
+        [cur_ptr, prev_ptr]: [[f32; 2]; 2],
+        advancing: bool,
+    ) {
+        let FrameClock {
+            time_sec,
+            frametime,
+            pointer_state: ptr_state,
+        } = self.frame_clock.get();
+        let [mouse_x, mouse_y] = cur_ptr;
 
         let (scene_view, scene_w, scene_h) = if let Some(rt) = &self.scene_rt {
             (&rt.view, rt.texture_size.0, rt.texture_size.1)
@@ -4822,18 +5251,6 @@ impl SceneRenderer {
 
         let cx = self.ortho_width * 0.5;
         let cy = self.ortho_height * 0.5;
-        let (mouse_x, mouse_y) = cursor_norm.unwrap_or((0.5, 0.5));
-        let frametime = match self.last_time_sec.replace(Some(time_sec)) {
-            Some(prev) => (time_sec - prev).clamp(1.0 / 240.0, 0.1),
-            None => 1.0 / 60.0,
-        };
-        let cur_ptr = [mouse_x, mouse_y];
-        let prev_ptr = self.last_pointer.replace(Some(cur_ptr)).unwrap_or(cur_ptr);
-        let ptr_state = self.pointer_state.get();
-        if ptr_state[2] != 0.0 || ptr_state[3] != 0.0 {
-            self.pointer_state
-                .set([ptr_state[0], ptr_state[1], 0.0, 0.0]);
-        }
         let parallax_dx = if self.parallax_enabled {
             (mouse_x - 0.5)
                 * self.parallax_amount
@@ -5238,8 +5655,6 @@ impl SceneRenderer {
                         pointer_state: ptr_state,
                         effect_tex_proj: Mat4::identity(),
                         effect_tex_proj_inv: Mat4::identity(),
-                        textures: &sub.pass.textures,
-                        constants: &sub.pass.constants,
                         scripted_constants: &[],
                         animated_constants: &[],
                         ambient_color: self.ambient_color,
@@ -5258,32 +5673,12 @@ impl SceneRenderer {
                         audio: &audio_snap_ref,
                     };
                     if let Some(ubo) = &sub.pass.vs_ubo {
-                        pack_uniform_buffer_into(
-                            &sub.pass.vs_uniforms.uniforms,
-                            sub.pass.vs_uniforms.buffer_size,
-                            &ctx,
-                            &mut ref_ubo_buf,
-                        );
-                        upload_ubo_if_changed(
-                            gpu.queue(),
-                            ubo,
-                            &sub.pass.last_vs_ubo,
-                            &ref_ubo_buf,
-                        );
+                        pack_uniform_buffer_into(&sub.pass.vs_uniforms, &ctx, &mut ref_ubo_buf);
+                        ubo.write(&ref_ubo_buf);
                     }
                     if let Some(ubo) = &sub.pass.fs_ubo {
-                        pack_uniform_buffer_into(
-                            &sub.pass.fs_uniforms.uniforms,
-                            sub.pass.fs_uniforms.buffer_size,
-                            &ctx,
-                            &mut ref_ubo_buf,
-                        );
-                        upload_ubo_if_changed(
-                            gpu.queue(),
-                            ubo,
-                            &sub.pass.last_fs_ubo,
-                            &ref_ubo_buf,
-                        );
+                        pack_uniform_buffer_into(&sub.pass.fs_uniforms, &ctx, &mut ref_ubo_buf);
+                        ubo.write(&ref_ubo_buf);
                     }
                     ref_draws.push(sub);
                 }
@@ -5325,6 +5720,7 @@ impl SceneRenderer {
         }
 
         if let Some(pre) = pre_encoder {
+            self.uniforms.upload(gpu.queue());
             gpu.queue().submit(std::iter::once(pre.finish()));
         }
 
@@ -5335,17 +5731,19 @@ impl SceneRenderer {
             });
 
         // Wake all video texture workers first so multiple streams seek/decode in parallel, then upload.
-        for (_, player) in &self.video_textures {
-            player.request_time(time_sec);
-        }
-        for (tex, player) in &self.video_textures {
-            player.upload_ready(gpu, &mut encoder, tex);
+        if advancing {
+            for (_, player) in &self.video_textures {
+                player.request_time(time_sec);
+            }
+            for (tex, player) in &self.video_textures {
+                player.upload_ready(gpu, &mut encoder, tex);
+            }
         }
 
         // Advance SceneScript engine once per frame if this scene has active scripts.
         let audio_snap = *self.audio_spectrum.borrow();
         let cursor_world = self.cursor_world_pos(mouse_x, mouse_y);
-        if let Some(se_cell) = &self.script_engine {
+        if advancing && let Some(se_cell) = &self.script_engine {
             let mut se = se_cell.borrow_mut();
             se.begin_frame(frametime, time_sec, &audio_snap, cursor_world);
             self.step_layer_scripts(gpu, &mut se, time_sec);
@@ -5415,12 +5813,26 @@ impl SceneRenderer {
             },
         }
 
+        impl SceneOutputDraw<'_> {
+            /// Whether this draw reads `target`, one of the effect render targets.
+            fn samples(&self, target: &GpuTexture) -> bool {
+                match self {
+                    // Particles read their own textures or the refraction snapshot, and text its
+                    // glyphs; none of those is an effect target.
+                    Self::Particle { .. } | Self::Text { .. } => false,
+                    Self::ModelSubmesh { submesh } => submesh.pass.samples(target),
+                    Self::ImagePass { pass, .. } => pass.samples(target),
+                    Self::DynamicImage { template, .. } => template.pass.samples(target),
+                }
+            }
+        }
+
         let mut pending_draws: Vec<SceneOutputDraw<'_>> = Vec::with_capacity(self.nodes.len());
         let mut scene_cleared = !self.clear_enabled;
         let mut depth_cleared = false;
         let mut ubo_buf = self.ubo_scratch.borrow_mut();
-        let mut pass_scripted_consts: Vec<(&str, f32)> = Vec::new();
-        let mut pass_anim_consts: Vec<(&str, [f32; 4])> = Vec::new();
+        let mut pass_scripted_consts: Vec<f32> = Vec::new();
+        let mut pass_anim_consts: Vec<[f32; 4]> = Vec::new();
 
         let flush_scene_draws = |draws: &mut Vec<SceneOutputDraw<'_>>,
                                  enc: &mut wgpu::CommandEncoder,
@@ -5628,8 +6040,6 @@ impl SceneRenderer {
                         pointer_state: ptr_state,
                         effect_tex_proj: Mat4::identity(),
                         effect_tex_proj_inv: Mat4::identity(),
-                        textures: &tpl.pass.textures,
-                        constants: &tpl.pass.constants,
                         scripted_constants: &[],
                         animated_constants: &[],
                         ambient_color: self.ambient_color,
@@ -5649,33 +6059,30 @@ impl SceneRenderer {
                     };
                     let vs_bg = if let (Some(ubo), Some(bg)) = (&di.vs_ubo, &di.vs_bind_group) {
                         pack_uniform_buffer_into(
-                            &tpl.pass.vs_uniforms.uniforms,
-                            tpl.pass.vs_uniforms.buffer_size,
+                            &tpl.pass.vs_uniforms,
                             &ctx,
                             ubo_buf,
                         );
-                        gpu.queue().write_buffer(ubo, 0, ubo_buf);
+                        ubo.write(ubo_buf);
                         bg
                     } else {
                         if let Some(ubo) = &tpl.pass.vs_ubo {
                             pack_uniform_buffer_into(
-                                &tpl.pass.vs_uniforms.uniforms,
-                                tpl.pass.vs_uniforms.buffer_size,
+                                &tpl.pass.vs_uniforms,
                                 &ctx,
                                 ubo_buf,
                             );
-                            upload_ubo_if_changed(gpu.queue(), ubo, &tpl.pass.last_vs_ubo, ubo_buf);
+                            ubo.write(ubo_buf);
                         }
                         &tpl.pass.vs_bind_group
                     };
                     if let Some(ubo) = &tpl.pass.fs_ubo {
                         pack_uniform_buffer_into(
-                            &tpl.pass.fs_uniforms.uniforms,
-                            tpl.pass.fs_uniforms.buffer_size,
+                            &tpl.pass.fs_uniforms,
                             &ctx,
                             ubo_buf,
                         );
-                        upload_ubo_if_changed(gpu.queue(), ubo, &tpl.pass.last_fs_ubo, ubo_buf);
+                        ubo.write(ubo_buf);
                     }
                     Some(SceneOutputDraw::DynamicImage {
                         template: tpl,
@@ -5850,20 +6257,14 @@ impl SceneRenderer {
                     let mut upload_submeshes = |bones_slice: Option<&[u8]>| {
                         for sub in &m3d.submeshes {
                             pass_scripted_consts.clear();
-                            if !sub.pass.scripted_constants.is_empty()
-                                && let Some(se_cell) = &self.script_engine
-                            {
-                                let mut se = se_cell.borrow_mut();
-                                for (key, handle, cell) in &sub.pass.scripted_constants {
-                                    let v = se.update_f32(*handle, cell.get());
-                                    cell.set(v);
-                                    pass_scripted_consts.push((key.as_str(), v));
-                                }
-                            }
+                            self.eval_scripted_constants(
+                                &sub.pass,
+                                advancing,
+                                &mut pass_scripted_consts,
+                            );
                             pass_anim_consts.clear();
                             for ac in &sub.pass.animated_constants {
-                                pass_anim_consts
-                                    .push((ac.key.as_str(), ac.track.eval_vec4(time_sec, ac.base)));
+                                pass_anim_consts.push(ac.track.eval_vec4(time_sec, ac.base));
                             }
                             let ctx = UniformEvalContext {
                                 mvp: world_mvp,
@@ -5887,8 +6288,6 @@ impl SceneRenderer {
                                 pointer_state: ptr_state,
                                 effect_tex_proj: Mat4::identity(),
                                 effect_tex_proj_inv: Mat4::identity(),
-                                textures: &sub.pass.textures,
-                                constants: &sub.pass.constants,
                                 scripted_constants: &pass_scripted_consts,
                                 animated_constants: &pass_anim_consts,
                                 ambient_color: self.ambient_color,
@@ -5907,32 +6306,12 @@ impl SceneRenderer {
                                 audio: &audio_snap,
                             };
                             if let Some(ubo) = &sub.pass.vs_ubo {
-                                pack_uniform_buffer_into(
-                                    &sub.pass.vs_uniforms.uniforms,
-                                    sub.pass.vs_uniforms.buffer_size,
-                                    &ctx,
-                                    &mut ubo_buf,
-                                );
-                                upload_ubo_if_changed(
-                                    gpu.queue(),
-                                    ubo,
-                                    &sub.pass.last_vs_ubo,
-                                    &ubo_buf,
-                                );
+                                pack_uniform_buffer_into(&sub.pass.vs_uniforms, &ctx, &mut ubo_buf);
+                                ubo.write(&ubo_buf);
                             }
                             if let Some(ubo) = &sub.pass.fs_ubo {
-                                pack_uniform_buffer_into(
-                                    &sub.pass.fs_uniforms.uniforms,
-                                    sub.pass.fs_uniforms.buffer_size,
-                                    &ctx,
-                                    &mut ubo_buf,
-                                );
-                                upload_ubo_if_changed(
-                                    gpu.queue(),
-                                    ubo,
-                                    &sub.pass.last_fs_ubo,
-                                    &ubo_buf,
-                                );
+                                pack_uniform_buffer_into(&sub.pass.fs_uniforms, &ctx, &mut ubo_buf);
+                                ubo.write(&ubo_buf);
                             }
                             pending_draws.push(SceneOutputDraw::ModelSubmesh { submesh: sub });
                         }
@@ -5953,14 +6332,9 @@ impl SceneRenderer {
             if layer.skip_when_silent && audio_snap.is_silent() {
                 // Keep any effect uniform scripts (e.g., fade-in/out opacity timers) ticking
                 // even while skipping the GPU draw during audio silence.
-                if let Some(se_cell) = &self.script_engine {
-                    let mut se = se_cell.borrow_mut();
-                    for cpass in &layer.passes {
-                        for (_, handle, cell) in &cpass.scripted_constants {
-                            let v = se.update_f32(*handle, cell.get());
-                            cell.set(v);
-                        }
-                    }
+                for cpass in &layer.passes {
+                    pass_scripted_consts.clear();
+                    self.eval_scripted_constants(cpass, advancing, &mut pass_scripted_consts);
                 }
                 continue;
             }
@@ -6113,6 +6487,15 @@ impl SceneRenderer {
             }
 
             let normal_mat3 = model.normal_mat3_std140();
+            let (effect_tex_proj, effect_tex_proj_inv) = if layer.uses_effect_tex_proj {
+                let proj = layer
+                    .local_ortho
+                    .invert()
+                    .map_or(Mat4::identity(), |inv_lo| Mat4::mul(world_mvp, inv_lo));
+                (proj, proj.invert().unwrap_or(Mat4::identity()))
+            } else {
+                (Mat4::identity(), Mat4::identity())
+            };
             let final_vw = viewport_width.max(1) as f32;
             let final_vh = viewport_height.max(1) as f32;
             let (ss_trans, ss_rot, ss_page) = layer
@@ -6158,20 +6541,10 @@ impl SceneRenderer {
                     }
 
                     pass_scripted_consts.clear();
-                    if !cpass.scripted_constants.is_empty()
-                        && let Some(se_cell) = &self.script_engine
-                    {
-                        let mut se = se_cell.borrow_mut();
-                        for (key, handle, cell) in &cpass.scripted_constants {
-                            let v = se.update_f32(*handle, cell.get());
-                            cell.set(v);
-                            pass_scripted_consts.push((key.as_str(), v));
-                        }
-                    }
+                    self.eval_scripted_constants(cpass, advancing, &mut pass_scripted_consts);
                     pass_anim_consts.clear();
                     for ac in &cpass.animated_constants {
-                        pass_anim_consts
-                            .push((ac.key.as_str(), ac.track.eval_vec4(time_sec, ac.base)));
+                        pass_anim_consts.push(ac.track.eval_vec4(time_sec, ac.base));
                     }
 
                     let (pass_mvp, pass_viewport) = match (&cpass.target, cpass.geometry) {
@@ -6238,11 +6611,6 @@ impl SceneRenderer {
                         PassTarget::FinalSwapchain => [final_vw, final_vh],
                     };
 
-                    let effect_tex_proj = layer
-                        .local_ortho
-                        .invert()
-                        .map_or(Mat4::identity(), |inv_lo| Mat4::mul(world_mvp, inv_lo));
-                    let effect_tex_proj_inv = effect_tex_proj.invert().unwrap_or(Mat4::identity());
                     let ctx = UniformEvalContext {
                         mvp: pass_mvp,
                         effect_mvp: world_mvp,
@@ -6265,8 +6633,6 @@ impl SceneRenderer {
                         pointer_state: ptr_state,
                         effect_tex_proj,
                         effect_tex_proj_inv,
-                        textures: &cpass.textures,
-                        constants: &cpass.constants,
                         scripted_constants: &pass_scripted_consts,
                         animated_constants: &pass_anim_consts,
                         ambient_color: self.ambient_color,
@@ -6290,22 +6656,12 @@ impl SceneRenderer {
                     };
 
                     if let Some(ubo) = &cpass.vs_ubo {
-                        pack_uniform_buffer_into(
-                            &cpass.vs_uniforms.uniforms,
-                            cpass.vs_uniforms.buffer_size,
-                            &ctx,
-                            &mut ubo_buf,
-                        );
-                        upload_ubo_if_changed(gpu.queue(), ubo, &cpass.last_vs_ubo, &ubo_buf);
+                        pack_uniform_buffer_into(&cpass.vs_uniforms, &ctx, &mut ubo_buf);
+                        ubo.write(&ubo_buf);
                     }
                     if let Some(ubo) = &cpass.fs_ubo {
-                        pack_uniform_buffer_into(
-                            &cpass.fs_uniforms.uniforms,
-                            cpass.fs_uniforms.buffer_size,
-                            &ctx,
-                            &mut ubo_buf,
-                        );
-                        upload_ubo_if_changed(gpu.queue(), ubo, &cpass.last_fs_ubo, &ubo_buf);
+                        pack_uniform_buffer_into(&cpass.fs_uniforms, &ctx, &mut ubo_buf);
+                        ubo.write(&ubo_buf);
                     }
 
                     let active_fs_page = if pass_idx == 0 { ss_page } else { 0 };
@@ -6386,13 +6742,22 @@ impl SceneRenderer {
                             }
                         }
                         PassTarget::Offscreen(rt) => {
-                            flush_scene_draws(
-                                &mut pending_draws,
-                                &mut encoder,
-                                &mut scene_cleared,
-                                &mut depth_cleared,
-                                self.clear_color,
-                            );
+                            // Scene draws keep waiting (and share one render pass) unless this
+                            // pass overwrites what they sample or samples what they draw.
+                            if pending_draws.iter().any(|draw| draw.samples(rt))
+                                || self
+                                    .scene_rt
+                                    .as_ref()
+                                    .is_some_and(|scene| cpass.samples(scene))
+                            {
+                                flush_scene_draws(
+                                    &mut pending_draws,
+                                    &mut encoder,
+                                    &mut scene_cleared,
+                                    &mut depth_cleared,
+                                    self.clear_color,
+                                );
+                            }
                             let offscreen_load = if matches!(
                                 cpass.geometry,
                                 PassGeometry::NdcQuad | PassGeometry::LocalComposeCapture
@@ -6495,8 +6860,6 @@ impl SceneRenderer {
                                             pointer_state: ptr_state,
                                             effect_tex_proj: Mat4::identity(),
                                             effect_tex_proj_inv: Mat4::identity(),
-                                            textures: &sub.pass.textures,
-                                            constants: &sub.pass.constants,
                                             scripted_constants: &[],
                                             animated_constants: &[],
                                             ambient_color: self.ambient_color,
@@ -6516,31 +6879,19 @@ impl SceneRenderer {
                                         };
                                         if let Some(ubo) = &sub.pass.vs_ubo {
                                             pack_uniform_buffer_into(
-                                                &sub.pass.vs_uniforms.uniforms,
-                                                sub.pass.vs_uniforms.buffer_size,
+                                                &sub.pass.vs_uniforms,
                                                 &sub_ctx,
                                                 &mut ubo_buf,
                                             );
-                                            upload_ubo_if_changed(
-                                                gpu.queue(),
-                                                ubo,
-                                                &sub.pass.last_vs_ubo,
-                                                &ubo_buf,
-                                            );
+                                            ubo.write(&ubo_buf);
                                         }
                                         if let Some(ubo) = &sub.pass.fs_ubo {
                                             pack_uniform_buffer_into(
-                                                &sub.pass.fs_uniforms.uniforms,
-                                                sub.pass.fs_uniforms.buffer_size,
+                                                &sub.pass.fs_uniforms,
                                                 &sub_ctx,
                                                 &mut ubo_buf,
                                             );
-                                            upload_ubo_if_changed(
-                                                gpu.queue(),
-                                                ubo,
-                                                &sub.pass.last_fs_ubo,
-                                                &ubo_buf,
-                                            );
+                                            ubo.write(&ubo_buf);
                                         }
                                         let mut cm_pass = encoder.begin_render_pass(
                                             &wgpu::RenderPassDescriptor {
@@ -6691,7 +7042,28 @@ impl SceneRenderer {
             }
         }
 
+        self.uniforms.upload(gpu.queue());
         gpu.queue().submit(Some(encoder.finish()));
+    }
+
+    /// Collects the pass's scripted constants, running their scripts only when the frame advances.
+    fn eval_scripted_constants(&self, pass: &CompiledPass, advancing: bool, out: &mut Vec<f32>) {
+        if pass.scripted_constants.is_empty() {
+            return;
+        }
+        let Some(engine) = &self.script_engine else {
+            return;
+        };
+        if !advancing {
+            out.extend(pass.scripted_constants.iter().map(|(.., cell)| cell.get()));
+            return;
+        }
+        let mut engine = engine.borrow_mut();
+        for (_, handle, cell) in &pass.scripted_constants {
+            let value = engine.update_f32(*handle, cell.get());
+            cell.set(value);
+            out.push(value);
+        }
     }
 
     /// Renders a single headless frame into an off-screen `Rgba8Unorm` texture and reads back
@@ -6712,83 +7084,12 @@ impl SceneRenderer {
         }
         let w = width.max(1);
         let h = height.max(1);
-        let extent = wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        };
-        let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
-            label: Some("scene-offscreen-target"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let target = create_offscreen_target(gpu, w, h, usage);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
         self.render_to_view(gpu, &view, w, h, time_sec, cursor_norm);
-
-        let unpadded_bpr = w * 4;
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
-        let buf_size = u64::from(padded_bpr) * u64::from(h);
-
-        let readback = gpu.device().create_buffer(&wgpu::BufferDescriptor {
-            label: Some("scene-offscreen-readback"),
-            size: buf_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-
-        let mut encoder = gpu
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("scene-readback-encoder"),
-            });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_bpr),
-                    rows_per_image: Some(h),
-                },
-            },
-            extent,
-        );
-        gpu.queue().submit(Some(encoder.finish()));
-
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
-        rx.recv()
-            .map_err(|e| RenderError::Io(format!("readback channel error: {e}")))?
-            .map_err(|e| RenderError::Io(format!("readback buffer map failed: {e}")))?;
-
-        let mapped = slice
-            .get_mapped_range()
-            .map_err(|e| RenderError::Io(format!("get_mapped_range failed: {e}")))?;
-        let mut rgba = Vec::with_capacity((unpadded_bpr as usize) * (h as usize));
-        for row in 0..(h as usize) {
-            let start = row * (padded_bpr as usize);
-            rgba.extend_from_slice(&mapped[start..start + (unpadded_bpr as usize)]);
-        }
-        drop(mapped);
-        readback.unmap();
-        Ok(rgba)
+        read_back_rgba(gpu, &target)
     }
 
     /// Renders a headless frame and saves it to `out_path` as an 8-bit RGBA PNG.
@@ -6821,6 +7122,13 @@ pub struct SceneMonitorSurface {
     config: wgpu::SurfaceConfiguration,
 }
 
+/// A swapchain image waiting to be painted and presented.
+struct AcquiredFrame {
+    texture: wgpu::SurfaceTexture,
+    view: wgpu::TextureView,
+    reconfigure_after_present: bool,
+}
+
 impl SceneMonitorSurface {
     /// Configures `surface` on `gpu` with a non-sRGB `Unorm` swapchain format.
     pub fn new(
@@ -6829,7 +7137,16 @@ impl SceneMonitorSurface {
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        let config = gpu.build_unorm_surface_config(&surface, width, height)?;
+        let mut config = gpu.build_unorm_surface_config(&surface, width, height)?;
+        // Lets monitors of the same size share one painted frame.
+        let copies = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+        if surface
+            .get_capabilities(gpu.adapter())
+            .usages
+            .contains(copies)
+        {
+            config.usage |= copies;
+        }
         surface.configure(gpu.device(), &config);
         Ok(Self { surface, config })
     }
@@ -6857,15 +7174,53 @@ impl SceneMonitorSurface {
         self.surface.configure(gpu.device(), &self.config);
     }
 
-    /// Presents one scene frame onto this monitor's swapchain.
-    pub fn render_scene_frame(
-        &self,
+    /// Advances the scene to `time_sec` and shows that one frame on every monitor in `outputs`,
+    /// each given with its normalized cursor position. The first monitor that has an image to
+    /// give advances the scene; monitors without one are skipped.
+    pub fn render_scene_frame<'a>(
         gpu: &GpuContext,
         renderer: &SceneRenderer,
         time_sec: f32,
-        cursor_norm: Option<(f32, f32)>,
-    ) -> Result<()> {
-        let (frame, reconfigure_after_present) = match self.surface.get_current_texture() {
+        outputs: impl IntoIterator<Item = (&'a Self, Option<(f32, f32)>)>,
+    ) {
+        let mut lead: Option<(&Self, AcquiredFrame)> = None;
+        for (output, (monitor, cursor)) in outputs.into_iter().enumerate() {
+            let Ok(frame) = monitor.acquire(gpu) else {
+                continue;
+            };
+            let (width, height) = (monitor.config.width, monitor.config.height);
+            if let Some((_, shown)) = &lead {
+                renderer.repeat_to_view(
+                    gpu,
+                    &shown.view,
+                    &frame.view,
+                    width,
+                    height,
+                    cursor,
+                    output,
+                );
+                monitor.present(gpu, frame);
+            } else {
+                renderer.render_to_view(gpu, &frame.view, width, height, time_sec, cursor);
+                // Presented last: its pixels can only be copied until then.
+                lead = Some((monitor, frame));
+            }
+        }
+        if let Some((monitor, frame)) = lead {
+            monitor.present(gpu, frame);
+        }
+    }
+
+    fn present(&self, gpu: &GpuContext, frame: AcquiredFrame) {
+        drop(frame.view);
+        gpu.queue().present(frame.texture);
+        if frame.reconfigure_after_present {
+            self.reconfigure(gpu);
+        }
+    }
+
+    fn acquire(&self, gpu: &GpuContext) -> Result<AcquiredFrame> {
+        let (texture, reconfigure_after_present) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex) => (tex, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(tex) => (tex, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -6900,22 +7255,14 @@ impl SceneMonitorSurface {
             }
         };
 
-        let view = frame
+        let view = texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        renderer.render_to_view(
-            gpu,
-            &view,
-            self.config.width,
-            self.config.height,
-            time_sec,
-            cursor_norm,
-        );
-        gpu.queue().present(frame);
-        if reconfigure_after_present {
-            self.reconfigure(gpu);
-        }
-        Ok(())
+        Ok(AcquiredFrame {
+            texture,
+            view,
+            reconfigure_after_present,
+        })
     }
 
     /// Presents one Live2D frame onto this monitor's swapchain.
@@ -7147,6 +7494,7 @@ fn collect_registered_assets(doc: &SceneDocument) -> Vec<String> {
 #[allow(clippy::too_many_arguments)]
 fn load_dynamic_asset_template(
     gpu: &GpuContext,
+    uniforms: &UniformArena,
     assets: &SceneAssetSource,
     asset_path: &str,
     user_props: &BTreeMap<String, Value>,
@@ -7328,7 +7676,7 @@ fn load_dynamic_asset_template(
     let depth = make_depth_stencil(has_depth, false, wgpu::CompareFunction::LessEqual);
     let _ = (ortho_w, ortho_h);
     let pass = compile_material_pass(
-        gpu,
+        uniforms,
         assets,
         &format!("dyn-tpl-{asset_path}"),
         &mat_pass,
@@ -7890,6 +8238,7 @@ fn compile_layer_scripts(
 #[allow(clippy::too_many_arguments)]
 fn build_layer_effect_passes(
     gpu: &GpuContext,
+    uniforms: &UniformArena,
     assets: &SceneAssetSource,
     layer_name: &str,
     visible_effects: &[&frame_scene::SceneEffect],
@@ -8428,7 +8777,7 @@ fn build_layer_effect_passes(
                 None
             };
             let compiled = match build_compiled_pass(
-                gpu.device(),
+                uniforms,
                 &format!("eff-{layer_name}-{shader_name}"),
                 vs_meta,
                 fs_meta,
@@ -8514,7 +8863,7 @@ fn build_layer_effect_passes(
                 None
             };
             if let Ok(passthrough) = build_compiled_pass(
-                gpu.device(),
+                uniforms,
                 &format!("eff-final-{layer_name}"),
                 vs_meta,
                 fs_meta,
@@ -8564,7 +8913,7 @@ fn make_depth_stencil(
 
 #[allow(clippy::too_many_arguments)]
 fn compile_model3d_submesh_pass(
-    gpu: &GpuContext,
+    uniforms: &UniformArena,
     assets: &SceneAssetSource,
     label: &str,
     mat_pass: &MaterialPass,
@@ -8800,7 +9149,7 @@ fn compile_model3d_submesh_pass(
     };
 
     build_compiled_pass(
-        gpu.device(),
+        uniforms,
         label,
         vs_meta,
         fs_meta,
@@ -8823,7 +9172,7 @@ fn compile_model3d_submesh_pass(
 
 #[allow(clippy::too_many_arguments)]
 fn compile_material_pass(
-    gpu: &GpuContext,
+    uniforms: &UniformArena,
     assets: &SceneAssetSource,
     label: &str,
     mat_pass: &MaterialPass,
@@ -8875,7 +9224,7 @@ fn compile_material_pass(
     };
 
     build_compiled_pass(
-        gpu.device(),
+        uniforms,
         label,
         vs_meta,
         fs_meta,
@@ -8914,7 +9263,7 @@ fn apply_user_shader_values(
 
 #[allow(clippy::too_many_arguments)]
 fn build_compiled_pass(
-    device: &wgpu::Device,
+    uniforms: &UniformArena,
     label: &str,
     vs_meta: TranslatedShader,
     fs_meta: TranslatedShader,
@@ -8933,16 +9282,17 @@ fn build_compiled_pass(
     pre_copies: Vec<(Arc<GpuTexture>, Arc<GpuTexture>)>,
     fallback_white: &Arc<GpuTexture>,
 ) -> Result<CompiledPass> {
+    let device = uniforms.device();
     let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let (vs_layout, vs_ubo, vs_bind_group) = create_stage_bindings(
-        device,
+        uniforms,
         &vs_meta,
         wgpu::ShaderStages::VERTEX,
         &textures,
         fallback_white,
     );
     let (fs_layout, fs_ubo, fs_bind_group) = create_stage_bindings(
-        device,
+        uniforms,
         &fs_meta,
         wgpu::ShaderStages::FRAGMENT,
         &textures,
@@ -9034,25 +9384,30 @@ fn build_compiled_pass(
 
     Ok(CompiledPass {
         pipeline,
-        vs_uniforms: CompactStageUniforms {
-            uniforms: vs_meta.uniforms,
-            buffer_size: vs_meta.uniform_buffer_size,
-        },
-        fs_uniforms: CompactStageUniforms {
-            uniforms: fs_meta.uniforms,
-            buffer_size: fs_meta.uniform_buffer_size,
-        },
+        vs_uniforms: CompactStageUniforms::new(
+            vs_meta.uniforms,
+            vs_meta.uniform_buffer_size,
+            &textures,
+            &constants,
+            &scripted_constants,
+            &animated_constants,
+        ),
+        fs_uniforms: CompactStageUniforms::new(
+            fs_meta.uniforms,
+            fs_meta.uniform_buffer_size,
+            &textures,
+            &constants,
+            &scripted_constants,
+            &animated_constants,
+        ),
         vs_ubo,
         fs_ubo,
-        last_vs_ubo: RefCell::new(Vec::new()),
-        last_fs_ubo: RefCell::new(Vec::new()),
         vs_layout,
         vs_has_samplers: !vs_meta.samplers.is_empty(),
         vs_bind_group,
         fs_bind_group,
         page_fs_bind_groups,
         textures,
-        constants,
         scripted_constants,
         animated_constants,
         geometry,
@@ -9061,21 +9416,10 @@ fn build_compiled_pass(
     })
 }
 
-/// Uploads `packed` into `ubo` only when its exact byte contents differ from the previous frame,
-/// avoiding redundant DX12/Vulkan staging-ring writes on static layers and meshes.
-fn upload_ubo_if_changed(
-    queue: &wgpu::Queue,
-    ubo: &wgpu::Buffer,
-    cache: &RefCell<Vec<u8>>,
-    packed: &[u8],
-) {
-    let mut prev = cache.borrow_mut();
-    if prev.as_slice() == packed {
-        return;
-    }
-    prev.clear();
-    prev.extend_from_slice(packed);
-    queue.write_buffer(ubo, 0, packed);
+fn passes_use_effect_tex_proj(passes: &[CompiledPass]) -> bool {
+    passes
+        .iter()
+        .any(|p| p.vs_uniforms.uses_effect_tex_proj() || p.fs_uniforms.uses_effect_tex_proj())
 }
 
 fn create_shadow_map_pass(
@@ -10151,10 +10495,10 @@ struct UniformEvalContext<'a> {
     pointer_state: [f32; 4],
     effect_tex_proj: Mat4,
     effect_tex_proj_inv: Mat4,
-    textures: &'a [Arc<GpuTexture>],
-    constants: &'a BTreeMap<String, Value>,
-    scripted_constants: &'a [(&'a str, f32)],
-    animated_constants: &'a [(&'a str, [f32; 4])],
+    /// Current values of the pass's scripted constants, in the pass's own order.
+    scripted_constants: &'a [f32],
+    /// Current values of the pass's animated constants, in the pass's own order.
+    animated_constants: &'a [[f32; 4]],
     ambient_color: [f32; 3],
     skylight_color: [f32; 3],
     fog_distance_color: [f32; 3],
@@ -10171,70 +10515,60 @@ struct UniformEvalContext<'a> {
     audio: &'a AudioSpectrumSnapshot,
 }
 
+/// Fills `buf` with the stage's uniform buffer for this frame.
 fn pack_uniform_buffer_into(
-    uniforms: &[ReflectedUniform],
-    total_size: u32,
+    stage: &CompactStageUniforms,
     ctx: &UniformEvalContext<'_>,
     buf: &mut Vec<u8>,
 ) {
-    let buf_len = (total_size as usize).max(16);
     buf.clear();
-    buf.resize(buf_len, 0);
+    buf.extend_from_slice(&stage.template);
 
-    for u in uniforms {
-        let off = u.offset as usize;
-        if off >= buf.len() {
-            continue;
-        }
-        match u.name.as_str() {
-            "g_ModelViewProjectionMatrix" => write_bytes(buf, off, ctx.mvp.as_bytes()),
-            "g_EffectModelViewProjectionMatrix" => write_bytes(buf, off, ctx.effect_mvp.as_bytes()),
-            "g_EffectTextureProjectionMatrix" => {
-                write_bytes(buf, off, ctx.effect_tex_proj.as_bytes())
-            }
-            "g_EffectTextureProjectionMatrixInverse" => {
+    for slot in &stage.slots {
+        let off = slot.offset;
+        match slot.source {
+            UniformSource::Mvp => write_bytes(buf, off, ctx.mvp.as_bytes()),
+            UniformSource::EffectMvp => write_bytes(buf, off, ctx.effect_mvp.as_bytes()),
+            UniformSource::EffectTexProj => write_bytes(buf, off, ctx.effect_tex_proj.as_bytes()),
+            UniformSource::EffectTexProjInv => {
                 write_bytes(buf, off, ctx.effect_tex_proj_inv.as_bytes())
             }
-            "g_ModelMatrix" | "g_AltModelMatrix" => write_bytes(buf, off, ctx.model.as_bytes()),
-            "g_NormalModelMatrix" | "g_AltNormalModelMatrix" => {
-                write_f32s(buf, off, &ctx.normal_mat3)
-            }
-            "g_ViewProjectionMatrix" | "g_AltViewProjectionMatrix" => {
-                write_bytes(buf, off, ctx.vp.as_bytes())
-            }
-            "g_ShadowMatrix" => write_bytes(buf, off, ctx.shadow_matrices[0].as_bytes()),
-            "g_ShadowMatrices" => {
-                let slots = (u.size as usize / 64).min(4);
+            UniformSource::Model => write_bytes(buf, off, ctx.model.as_bytes()),
+            UniformSource::NormalModel => write_f32s(buf, off, &ctx.normal_mat3),
+            UniformSource::ViewProjection => write_bytes(buf, off, ctx.vp.as_bytes()),
+            UniformSource::ShadowMatrix => write_bytes(buf, off, ctx.shadow_matrices[0].as_bytes()),
+            UniformSource::ShadowMatrices => {
+                let slots = (slot.size / 64).min(4);
                 for (i, mat) in ctx.shadow_matrices.iter().enumerate().take(slots) {
                     write_bytes(buf, off + i * 64, mat.as_bytes());
                 }
             }
-            "g_ShadowAtlasInfo" => write_f32s(buf, off, &ctx.shadow_atlas_info),
-            "g_TextureSSAOTexel" => write_f32s(buf, off, &ctx.ssao_texel),
-            "g_BlendMap" => {
-                let cap = (u.size as usize / 4).min(ctx.blend_weights.len());
+            UniformSource::ShadowAtlasInfo => write_f32s(buf, off, &ctx.shadow_atlas_info),
+            UniformSource::SsaoTexel => write_f32s(buf, off, &ctx.ssao_texel),
+            UniformSource::BlendMap => {
+                let cap = (slot.size / 4).min(ctx.blend_weights.len());
                 if cap > 0 {
                     write_f32s(buf, off, &ctx.blend_weights[..cap]);
                 }
             }
-            "g_EyePosition" => write_f32s(buf, off, &ctx.eye_position),
-            "g_ViewRight" | "g_OrientationRight" => write_f32s(buf, off, &ctx.view_right),
-            "g_ViewUp" | "g_OrientationUp" => write_f32s(buf, off, &ctx.view_up),
-            "g_ViewForward" | "g_OrientationForward" => write_f32s(buf, off, &ctx.view_forward),
-            "g_LightAmbientColor" => write_f32s(buf, off, &ctx.ambient_color),
-            "g_LightSkylightColor" => write_f32s(buf, off, &ctx.skylight_color),
-            "g_FogDistanceColor" => write_f32s(buf, off, &ctx.fog_distance_color),
-            "g_FogDistanceParams" => write_f32s(buf, off, &ctx.fog_distance_params),
-            "g_LightsPosition" => {
+            UniformSource::EyePosition => write_f32s(buf, off, &ctx.eye_position),
+            UniformSource::ViewRight => write_f32s(buf, off, &ctx.view_right),
+            UniformSource::ViewUp => write_f32s(buf, off, &ctx.view_up),
+            UniformSource::ViewForward => write_f32s(buf, off, &ctx.view_forward),
+            UniformSource::AmbientColor => write_f32s(buf, off, &ctx.ambient_color),
+            UniformSource::SkylightColor => write_f32s(buf, off, &ctx.skylight_color),
+            UniformSource::FogColor => write_f32s(buf, off, &ctx.fog_distance_color),
+            UniformSource::FogParams => write_f32s(buf, off, &ctx.fog_distance_params),
+            UniformSource::LightsPosition => {
                 // `vec3 g_LightsPosition[4]` in std140 uses a 16-byte stride per element.
-                let slots = (u.size as usize / 16).min(4);
+                let slots = (slot.size / 16).min(4);
                 for i in 0..slots {
                     let pos = ctx.lights.get(i).map_or([0.0, 0.0, 1000.0], |l| l.position);
                     write_f32s(buf, off + i * 16, &pos);
                 }
             }
-            "g_LightsColorRadius" => {
-                let slots = (u.size as usize / 16).min(4);
+            UniformSource::LightsColorRadius => {
+                let slots = (slot.size / 16).min(4);
                 for i in 0..slots {
                     let val = ctx.lights.get(i).map_or([0.0, 0.0, 0.0, 1.0], |l| {
                         [
@@ -10247,14 +10581,14 @@ fn pack_uniform_buffer_into(
                     write_f32s(buf, off + i * 16, &val);
                 }
             }
-            "g_LightsColorPremultiplied" => {
+            UniformSource::LightsColorPremultiplied => {
                 let premul = |idx: usize| -> [f32; 3] {
                     ctx.lights.get(idx).map_or([0.0, 0.0, 0.0], |l| {
                         let scale = l.intensity * l.radius * l.radius;
                         [l.color[0] * scale, l.color[1] * scale, l.color[2] * scale]
                     })
                 };
-                if u.size as usize >= 64 {
+                if slot.size >= 64 {
                     for i in 0..4 {
                         let c = premul(i);
                         let rad = ctx.lights.get(i).map_or(1.0, |l| l.radius);
@@ -10271,15 +10605,15 @@ fn pack_uniform_buffer_into(
                     write_f32s(buf, off + 32, &[l2[0], l2[1], l2[2], l3[2]]);
                 }
             }
-            "g_Bones" => {
+            UniformSource::Bones => {
                 if let Some(bones) = ctx.bones_std140 {
-                    let len = bones.len().min(u.size as usize);
+                    let len = bones.len().min(slot.size);
                     write_bytes(buf, off, &bones[..len]);
                 }
             }
-            "g_BonesAlpha" => {
+            UniformSource::BonesAlpha => {
                 // Per-bone skinning alpha (`std140` `float[]` stride = 16 bytes), defaulting to 1.0.
-                let count = (u.size as usize) / 16;
+                let count = slot.size / 16;
                 for i in 0..count {
                     let a = ctx
                         .bone_alphas
@@ -10288,31 +10622,27 @@ fn pack_uniform_buffer_into(
                     write_f32s(buf, off + i * 16, &[a]);
                 }
             }
-            "g_AudioSpectrum16Left" => {
-                let (l, _) = ctx.audio.downsample_16();
-                write_std140_float_array(buf, off, u.size as usize, &l);
+            UniformSource::Audio16Left => {
+                write_std140_float_array(buf, off, slot.size, &ctx.audio.downsample_16().0);
             }
-            "g_AudioSpectrum16Right" => {
-                let (_, r) = ctx.audio.downsample_16();
-                write_std140_float_array(buf, off, u.size as usize, &r);
+            UniformSource::Audio16Right => {
+                write_std140_float_array(buf, off, slot.size, &ctx.audio.downsample_16().1);
             }
-            "g_AudioSpectrum32Left" => {
-                let (l, _) = ctx.audio.downsample_32();
-                write_std140_float_array(buf, off, u.size as usize, &l);
+            UniformSource::Audio32Left => {
+                write_std140_float_array(buf, off, slot.size, &ctx.audio.downsample_32().0);
             }
-            "g_AudioSpectrum32Right" => {
-                let (_, r) = ctx.audio.downsample_32();
-                write_std140_float_array(buf, off, u.size as usize, &r);
+            UniformSource::Audio32Right => {
+                write_std140_float_array(buf, off, slot.size, &ctx.audio.downsample_32().1);
             }
-            "g_AudioSpectrum64Left" => {
-                write_std140_float_array(buf, off, u.size as usize, &ctx.audio.left_64);
+            UniformSource::Audio64Left => {
+                write_std140_float_array(buf, off, slot.size, &ctx.audio.left_64);
             }
-            "g_AudioSpectrum64Right" => {
-                write_std140_float_array(buf, off, u.size as usize, &ctx.audio.right_64);
+            UniformSource::Audio64Right => {
+                write_std140_float_array(buf, off, slot.size, &ctx.audio.right_64);
             }
-            "g_Texture0Rotation" => write_f32s(buf, off, &ctx.tex0_rotation),
-            "g_Texture0Translation" => write_f32s(buf, off, &ctx.tex0_translation),
-            "g_Color4" => write_f32s(
+            UniformSource::Texture0Rotation => write_f32s(buf, off, &ctx.tex0_rotation),
+            UniformSource::Texture0Translation => write_f32s(buf, off, &ctx.tex0_translation),
+            UniformSource::Color4 => write_f32s(
                 buf,
                 off,
                 &[
@@ -10322,7 +10652,7 @@ fn pack_uniform_buffer_into(
                     ctx.alpha,
                 ],
             ),
-            "g_Color" | "g_Color3" => write_f32s(
+            UniformSource::Color3 => write_f32s(
                 buf,
                 off,
                 &[
@@ -10331,12 +10661,11 @@ fn pack_uniform_buffer_into(
                     ctx.color[2] * ctx.brightness,
                 ],
             ),
-            "g_Brightness" => write_f32s(buf, off, &[ctx.brightness]),
-            "g_UserAlpha" | "g_Alpha" => write_f32s(buf, off, &[ctx.alpha]),
-            "g_Time" => write_f32s(buf, off, &[ctx.time_sec]),
-            "g_Daytime" => write_f32s(buf, off, &[0.5]),
-            "g_Frametime" => write_f32s(buf, off, &[ctx.frametime]),
-            "g_Screen" => write_f32s(
+            UniformSource::Brightness => write_f32s(buf, off, &[ctx.brightness]),
+            UniformSource::Alpha => write_f32s(buf, off, &[ctx.alpha]),
+            UniformSource::Time => write_f32s(buf, off, &[ctx.time_sec]),
+            UniformSource::Frametime => write_f32s(buf, off, &[ctx.frametime]),
+            UniformSource::Screen => write_f32s(
                 buf,
                 off,
                 &[
@@ -10345,7 +10674,7 @@ fn pack_uniform_buffer_into(
                     ctx.viewport[0] / ctx.viewport[1].max(1.0),
                 ],
             ),
-            "g_TexelSize" => write_f32s(
+            UniformSource::TexelSize => write_f32s(
                 buf,
                 off,
                 &[
@@ -10353,106 +10682,102 @@ fn pack_uniform_buffer_into(
                     1.0 / ctx.texel_viewport[1].max(1.0),
                 ],
             ),
-            "g_PointerPosition" => write_f32s(buf, off, &ctx.pointer),
-            "g_PointerPositionLast" => write_f32s(buf, off, &ctx.pointer_last),
-            "g_PointerState" => write_f32s(buf, off, &ctx.pointer_state),
-            name if name.starts_with("g_Texture") && name.ends_with("Resolution") => {
-                let slot = name
-                    .trim_start_matches("g_Texture")
-                    .trim_end_matches("Resolution")
-                    .parse::<usize>()
-                    .unwrap_or(0);
-                if let Some(tex) = ctx.textures.get(slot) {
-                    write_f32s(buf, off, &tex.we_resolution_vec4());
-                } else {
-                    write_f32s(buf, off, &[1.0, 1.0, 1.0, 1.0]);
+            UniformSource::Pointer => write_f32s(buf, off, &ctx.pointer),
+            UniformSource::PointerLast => write_f32s(buf, off, &ctx.pointer_last),
+            UniformSource::PointerState => write_f32s(buf, off, &ctx.pointer_state),
+            // Passes evaluated without their scripts or timelines (planar reflections) keep the
+            // load-time constant already in the template.
+            UniformSource::Scripted(index, count) => {
+                if let Some(&value) = ctx.scripted_constants.get(index) {
+                    write_f32s(buf, off, &[value; 4][..count]);
                 }
             }
-            name if name.starts_with("g_Texture") && name.ends_with("Texel") => {
-                let slot = name
-                    .trim_start_matches("g_Texture")
-                    .trim_end_matches("Texel")
-                    .parse::<usize>()
-                    .unwrap_or(0);
-                if let Some(tex) = ctx.textures.get(slot) {
-                    write_f32s(buf, off, &tex.we_texel_vec4());
-                } else {
-                    write_f32s(buf, off, &[1.0, 1.0, 1.0, 1.0]);
-                }
-            }
-            other => {
-                // Priority:
-                // 0. Live SceneScript-driven `constantshadervalues.*.script` overrides
-                // 1. `constantshadervalues` by inline `"material"` key (e.g. `"raylength"` -> `g_Length`)
-                // 2. `constantshadervalues` by exact uniform name or stripped `u_`/`g_` suffix
-                // 3. Inline shader `// {"default": ...}` metadata value!
-                if !ctx.scripted_constants.is_empty() {
-                    let stripped = other
-                        .strip_prefix("u_")
-                        .or_else(|| other.strip_prefix("g_"));
-                    let hit = ctx.scripted_constants.iter().find_map(|&(k, val)| {
-                        let matches_mk = u.material_key.as_deref() == Some(k);
-                        let matches_name = k == other
-                            || stripped.is_some_and(|s| s == k || s.eq_ignore_ascii_case(k));
-                        (matches_mk || matches_name).then_some(val)
-                    });
-                    if let Some(f32_v) = hit {
-                        let count = match u.glsl_type.as_str() {
-                            "vec2" => 2,
-                            "vec3" => 3,
-                            "vec4" => 4,
-                            _ => 1,
-                        };
-                        let arr = [f32_v; 4];
-                        write_f32s(buf, off, &arr[..count]);
-                        continue;
-                    }
-                }
-                if !ctx.animated_constants.is_empty() {
-                    let stripped = other
-                        .strip_prefix("u_")
-                        .or_else(|| other.strip_prefix("g_"));
-                    let hit = ctx.animated_constants.iter().find_map(|&(k, val)| {
-                        let matches_mk = u.material_key.as_deref() == Some(k);
-                        let matches_name = k == other
-                            || stripped.is_some_and(|s| s == k || s.eq_ignore_ascii_case(k));
-                        (matches_mk || matches_name).then_some(val)
-                    });
-                    if let Some(arr) = hit {
-                        let count = match u.glsl_type.as_str() {
-                            "vec2" => 2,
-                            "vec3" => 3,
-                            "vec4" => 4,
-                            _ => 1,
-                        };
-                        write_f32s(buf, off, &arr[..count]);
-                        continue;
-                    }
-                }
-                let val = u
-                    .material_key
-                    .as_deref()
-                    .and_then(|mk| ctx.constants.get(mk))
-                    .or_else(|| ctx.constants.get(other))
-                    .or_else(|| {
-                        other
-                            .strip_prefix("u_")
-                            .or_else(|| other.strip_prefix("g_"))
-                            .and_then(|s| ctx.constants.get(s))
-                    })
-                    .or_else(|| {
-                        other
-                            .strip_prefix("u_")
-                            .or_else(|| other.strip_prefix("g_"))
-                            .map(str::to_ascii_lowercase)
-                            .and_then(|low| ctx.constants.get(&low))
-                    })
-                    .or(u.default_value.as_ref());
-                if let Some(v) = val {
-                    write_json_uniform(buf, off, &u.glsl_type, v);
+            UniformSource::Animated(index, count) => {
+                if let Some(value) = ctx.animated_constants.get(index) {
+                    write_f32s(buf, off, &value[..count]);
                 }
             }
         }
+    }
+}
+
+fn glsl_components(glsl_type: &str) -> usize {
+    match glsl_type {
+        "vec2" => 2,
+        "vec3" => 3,
+        "vec4" => 4,
+        _ => 1,
+    }
+}
+
+/// `g_TextureN<suffix>` uniforms describe the bound texture, which never changes after load.
+fn texture_info_slot(name: &str, suffix: &str) -> Option<usize> {
+    (name.starts_with("g_Texture") && name.ends_with(suffix)).then(|| {
+        name.trim_start_matches("g_Texture")
+            .trim_end_matches(suffix)
+            .parse::<usize>()
+            .unwrap_or(0)
+    })
+}
+
+fn is_texture_info(name: &str) -> bool {
+    texture_info_slot(name, "Resolution").is_some() || texture_info_slot(name, "Texel").is_some()
+}
+
+/// Whether a scripted or animated `constantshadervalues` key drives this uniform, by its inline
+/// `"material"` key, its exact name, or its name without the `u_`/`g_` prefix.
+fn uniform_answers_to(u: &ReflectedUniform, key: &str) -> bool {
+    u.material_key.as_deref() == Some(key)
+        || u.name == key
+        || u.name
+            .strip_prefix("u_")
+            .or_else(|| u.name.strip_prefix("g_"))
+            .is_some_and(|s| s.eq_ignore_ascii_case(key))
+}
+
+/// Writes a uniform whose value is settled at load time.
+///
+/// Priority for material constants:
+/// 1. `constantshadervalues` by inline `"material"` key (e.g. `"raylength"` -> `g_Length`)
+/// 2. `constantshadervalues` by exact uniform name or stripped `u_`/`g_` suffix
+/// 3. Inline shader `// {"default": ...}` metadata value
+fn write_load_time_uniform(
+    dst: &mut [u8],
+    offset: usize,
+    u: &ReflectedUniform,
+    textures: &[Arc<GpuTexture>],
+    constants: &BTreeMap<String, Value>,
+) {
+    if u.name == "g_Daytime" {
+        write_f32s(dst, offset, &[0.5]);
+        return;
+    }
+    if let Some(slot) = texture_info_slot(&u.name, "Resolution") {
+        let value = textures
+            .get(slot)
+            .map_or([1.0; 4], |t| t.we_resolution_vec4());
+        write_f32s(dst, offset, &value);
+        return;
+    }
+    if let Some(slot) = texture_info_slot(&u.name, "Texel") {
+        let value = textures.get(slot).map_or([1.0; 4], |t| t.we_texel_vec4());
+        write_f32s(dst, offset, &value);
+        return;
+    }
+    let stripped = u
+        .name
+        .strip_prefix("u_")
+        .or_else(|| u.name.strip_prefix("g_"));
+    let value = u
+        .material_key
+        .as_deref()
+        .and_then(|mk| constants.get(mk))
+        .or_else(|| constants.get(&u.name))
+        .or_else(|| stripped.and_then(|s| constants.get(s)))
+        .or_else(|| stripped.and_then(|s| constants.get(&s.to_ascii_lowercase())))
+        .or(u.default_value.as_ref());
+    if let Some(value) = value {
+        write_json_uniform(dst, offset, &u.glsl_type, value);
     }
 }
 
@@ -10516,12 +10841,13 @@ fn write_json_uniform(dst: &mut [u8], offset: usize, glsl_type: &str, val: &Valu
 }
 
 fn create_stage_bindings(
-    device: &wgpu::Device,
+    uniforms: &UniformArena,
     shader: &TranslatedShader,
     visibility: wgpu::ShaderStages,
     layer_textures: &[Arc<GpuTexture>],
     fallback_white: &Arc<GpuTexture>,
-) -> (wgpu::BindGroupLayout, Option<wgpu::Buffer>, wgpu::BindGroup) {
+) -> (wgpu::BindGroupLayout, Option<UniformBlock>, wgpu::BindGroup) {
+    let device = uniforms.device();
     let mut layout_entries = Vec::new();
     let ubo = if !shader.uniforms.is_empty() {
         layout_entries.push(wgpu::BindGroupLayoutEntry {
@@ -10534,13 +10860,7 @@ fn create_stage_bindings(
             },
             count: None,
         });
-        let size = u64::from(shader.uniform_buffer_size.max(16));
-        Some(device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("we-stage-ubo"),
-            size,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }))
+        Some(uniforms.alloc(shader.uniform_buffer_size))
     } else {
         None
     };
@@ -10589,15 +10909,15 @@ fn create_stage_bind_group_with_layout(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     shader: &TranslatedShader,
-    ubo: Option<&wgpu::Buffer>,
+    ubo: Option<&UniformBlock>,
     layer_textures: &[Arc<GpuTexture>],
     fallback_white: &Arc<GpuTexture>,
 ) -> wgpu::BindGroup {
     let mut bg_entries: Vec<wgpu::BindGroupEntry<'_>> = Vec::new();
-    if let Some(buf) = ubo {
+    if let Some(block) = ubo {
         bg_entries.push(wgpu::BindGroupEntry {
             binding: 0,
-            resource: buf.as_entire_binding(),
+            resource: block.binding(),
         });
     }
     for s in &shader.samplers {
@@ -11985,6 +12305,161 @@ void main() {
             "expected farther blue 3D mesh visible around edges, got rgba={:?}",
             &rgba[corner..corner + 4]
         );
+    }
+
+    fn solid_tex(rgba: [u8; 4]) -> Vec<u8> {
+        build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &rgba.repeat(16))
+    }
+
+    fn pixel(rgba: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+        rgba[(y * width + x) * 4..][..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn every_output_shows_the_frame_advanced_once() {
+        let cfg = GpuContextConfig::default();
+        let instance = GpuContext::create_instance(cfg);
+        let gpu = GpuContext::new(instance, None, cfg).expect("headless gpu");
+        // Each script call moves the square 16 px to the right.
+        let scene_json = br#"{
+            "general": {
+                "clearcolor": "0 0 0",
+                "orthogonalprojection": { "width": 64, "height": 64 }
+            },
+            "objects": [{
+                "id": 1,
+                "name": "Counter",
+                "image": "models/red.json",
+                "size": "16 64",
+                "origin": {
+                    "value": "0 32 0",
+                    "script": "let calls = 0;\nexport function update(v) { calls += 1; v.x = calls * 16 - 8; return v; }"
+                }
+            }]
+        }"#;
+        let pkg_bytes = build_synthetic_pkg(
+            "PKGV0002",
+            &[
+                ("scene.json", scene_json),
+                ("models/red.json", br#"{"material":"materials/red.json"}"#),
+                (
+                    "materials/red.json",
+                    br#"{"passes":[{"shader":"fallback_test","textures":["red"]}]}"#,
+                ),
+                ("materials/red.tex", &solid_tex([255, 0, 0, 255])),
+            ],
+        );
+        let pkg = PkgArchive::from_bytes(pkg_bytes).unwrap();
+        let assets = SceneAssetSource::from_parts(Some(pkg), None, None);
+        let renderer = SceneRenderer::load_offscreen(&gpu, &assets).expect("load scripted scene");
+        assert_eq!(renderer.report().scripts_loaded, 1);
+
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let lead = create_offscreen_target(&gpu, 64, 64, usage);
+        let copied = create_offscreen_target(&gpu, 64, 64, usage | wgpu::TextureUsages::COPY_DST);
+        // Without `COPY_DST`, and in another size, the frame has to be painted again.
+        let repainted = create_offscreen_target(&gpu, 64, 64, usage);
+        let smaller = create_offscreen_target(&gpu, 32, 32, usage);
+        let view = |texture: &wgpu::Texture| texture.create_view(&Default::default());
+        for frame in 1..=3usize {
+            let lead_view = view(&lead);
+            renderer.render_to_view(&gpu, &lead_view, 64, 64, frame as f32 * 0.1, None);
+            for (output, texture) in [&copied, &repainted, &smaller].into_iter().enumerate() {
+                let size = texture.width();
+                let target = view(texture);
+                renderer.repeat_to_view(&gpu, &lead_view, &target, size, size, None, output + 1);
+            }
+            let expected = read_back_rgba(&gpu, &lead).unwrap();
+            let square = frame * 16 - 8;
+            assert!(
+                pixel(&expected, 64, square, 32)[0] > 200,
+                "frame {frame}: the script must have run {frame} times"
+            );
+            assert!(read_back_rgba(&gpu, &copied).unwrap() == expected);
+            assert!(read_back_rgba(&gpu, &repainted).unwrap() == expected);
+            let small = read_back_rgba(&gpu, &smaller).unwrap();
+            assert!(pixel(&small, 32, square / 2, 16)[0] > 200);
+        }
+    }
+
+    #[test]
+    fn effect_layers_keep_their_order_when_sharing_a_render_pass() {
+        let cfg = GpuContextConfig::default();
+        let instance = GpuContext::create_instance(cfg);
+        let gpu = GpuContext::new(instance, None, cfg).expect("headless gpu");
+        // Two layers of one size (they share render targets), then a smaller one on top of both.
+        let layer = |id: u32, color: &str, x: u32, size: u32| {
+            format!(
+                r#"{{"id":{id},"name":"{color}","image":"models/{color}.json","origin":"{x} 32 0","size":"{size} {size}","effects":[{{"file":"effects/keep/effect.json","visible":true}},{{"file":"effects/keep/effect.json","visible":true}}]}}"#
+            )
+        };
+        let scene_json = format!(
+            r#"{{"general":{{"clearcolor":"0 0 0","orthogonalprojection":{{"width":64,"height":64}}}},"objects":[{},{},{}]}}"#,
+            layer(1, "red", 20, 40),
+            layer(2, "green", 44, 40),
+            layer(3, "blue", 32, 8),
+        );
+        let material = |color: &str| {
+            format!(r#"{{"passes":[{{"shader":"genericimage2","textures":["{color}"]}}]}}"#)
+        };
+        let model = |color: &str| format!(r#"{{"material":"materials/{color}.json"}}"#);
+        let pkg_bytes = build_synthetic_pkg(
+            "PKGV0002",
+            &[
+                ("scene.json", scene_json.as_bytes()),
+                ("models/red.json", model("red").as_bytes()),
+                ("models/green.json", model("green").as_bytes()),
+                ("models/blue.json", model("blue").as_bytes()),
+                ("materials/red.json", material("red").as_bytes()),
+                ("materials/green.json", material("green").as_bytes()),
+                ("materials/blue.json", material("blue").as_bytes()),
+                ("materials/red.tex", &solid_tex([255, 0, 0, 255])),
+                ("materials/green.tex", &solid_tex([0, 255, 0, 255])),
+                ("materials/blue.tex", &solid_tex([0, 0, 255, 255])),
+                (
+                    "effects/keep/effect.json",
+                    br#"{"passes":[{"material":"materials/effects/keep.json"}]}"#,
+                ),
+                (
+                    "materials/effects/keep.json",
+                    br#"{"passes":[{"shader":"effects/keep"}]}"#,
+                ),
+                (
+                    "shaders/effects/keep.vert",
+                    b"uniform mat4 g_ModelViewProjectionMatrix;
+attribute vec3 a_Position;
+attribute vec2 a_TexCoord;
+varying vec2 v_TexCoord;
+void main() {
+    gl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix);
+    v_TexCoord = a_TexCoord;
+}
+",
+                ),
+                (
+                    "shaders/effects/keep.frag",
+                    b"uniform sampler2D g_Texture0;
+varying vec2 v_TexCoord;
+void main() {
+    gl_FragColor = texSample2D(g_Texture0, v_TexCoord);
+}
+",
+                ),
+            ],
+        );
+        let pkg = PkgArchive::from_bytes(pkg_bytes).unwrap();
+        let assets = SceneAssetSource::from_parts(Some(pkg), None, None);
+        let renderer = SceneRenderer::load_offscreen(&gpu, &assets).expect("load effect scene");
+        assert_eq!(renderer.report().effects_loaded, 6);
+
+        for frame in 1..=2u8 {
+            let time = f32::from(frame) * 0.1;
+            let rgba = renderer.render_to_rgba(&gpu, 64, 64, time, None).unwrap();
+            assert_eq!(pixel(&rgba, 64, 8, 32), [255, 0, 0, 255]);
+            assert_eq!(pixel(&rgba, 64, 32, 20), [0, 255, 0, 255]);
+            assert_eq!(pixel(&rgba, 64, 56, 32), [0, 255, 0, 255]);
+            assert_eq!(pixel(&rgba, 64, 32, 32), [0, 0, 255, 255]);
+        }
     }
 
     #[test]

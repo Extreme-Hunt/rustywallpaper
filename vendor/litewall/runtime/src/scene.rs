@@ -284,17 +284,22 @@ impl SceneSession {
         }
     }
 
+    /// Paints every monitor. Each renderer advances once, on the monitor that holds the cursor
+    /// (its scripts read the cursor there), and its other monitors show that same frame.
     fn present(&self) {
-        for (index, slot) in self.surfaces.iter().enumerate() {
-            let cursor = self
-                .cursor
-                .and_then(|(at, x, y)| (at == index).then_some((x, y)));
-            let _ = slot.surface.render_scene_frame(
-                &self.gpu,
-                &self.renderers[slot.renderer],
-                self.elapsed,
-                cursor,
-            );
+        let cursor_on = |index: usize| {
+            self.cursor
+                .and_then(|(at, x, y)| (at == index).then_some((x, y)))
+        };
+        for (renderer_index, renderer) in self.renderers.iter().enumerate() {
+            let shows = |index: &usize| self.surfaces[*index].renderer == renderer_index;
+            let lead = self.cursor.map(|(index, ..)| index).filter(shows);
+            let others = (0..self.surfaces.len()).filter(|index| Some(*index) != lead);
+            let outputs = lead
+                .into_iter()
+                .chain(others.filter(shows))
+                .map(|index| (&self.surfaces[index].surface, cursor_on(index)));
+            SceneMonitorSurface::render_scene_frame(&self.gpu, renderer, self.elapsed, outputs);
         }
     }
 
