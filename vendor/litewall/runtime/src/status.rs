@@ -177,7 +177,11 @@ impl Controller {
         let mut hosts = 0u32;
         for index in 0..self.targets.len() {
             let target = &self.targets[index];
-            let gates = target.media.admission.read(true, None).effective(now_us());
+            let mut gates = target.media.admission.read(true, None).effective(now_us());
+            if target.hidden {
+                // Scenes and web pages pause in their own sessions, not through the gates.
+                gates |= DESKTOP_COVERED;
+            }
             mask |= gates;
             eligible |= target.dynamic && gates == 0;
             let mut row = Json::object();
@@ -209,14 +213,8 @@ impl Controller {
                 )
                 .set("assignment", target.assignment.json())
                 .set("ready", target.ready)
-                .set(
-                    "web",
-                    litewall_core::config::media_kind_for_path(&target.assignment.path) == "web",
-                )
-                .set(
-                    "scene",
-                    litewall_core::config::media_kind_for_path(&target.assignment.path) == "scene",
-                )
+                .set("web", target.kind == "web")
+                .set("scene", target.kind == "scene")
                 .set(
                     "presenting",
                     target.dynamic
@@ -798,6 +796,9 @@ impl Controller {
             if let Some(radial_due) = self.radial.next_frame_deadline() {
                 deadline = Some(deadline.map_or(radial_due, |value| value.min(radial_due)));
             }
+            if let Some(web_due) = self.web_deadline() {
+                deadline = Some(deadline.map_or(web_due, |value| value.min(web_due)));
+            }
             if let Some(scene_due) = self.scene_deadline() {
                 deadline = Some(deadline.map_or(scene_due, |value| value.min(scene_due)));
             }
@@ -959,8 +960,11 @@ impl Controller {
             }
             let timeout = deadline
                 .map(|deadline| {
+                    // Rounded up: waking a fraction of a millisecond early would run the whole
+                    // loop twice for every deadline.
                     let remaining = deadline.saturating_duration_since(Instant::now());
-                    u32::try_from(remaining.as_millis().max(1)).unwrap_or(u32::MAX)
+                    let millis = remaining.as_nanos().div_ceil(1_000_000).max(1);
+                    u32::try_from(millis).unwrap_or(u32::MAX)
                 })
                 .unwrap_or(u32::MAX);
             // Controller stays on EcoQoS when settled, boosting temporarily only during active
@@ -1080,7 +1084,7 @@ impl Controller {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    fn recovery_backoff_ms(attempt: u32) -> u64 {
+    pub(crate) fn recovery_backoff_ms(attempt: u32) -> u64 {
         (250u64 << attempt.min(3)).min(2_000)
     }
 

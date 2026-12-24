@@ -14,7 +14,7 @@ use frame_render::{
     GpuContext, GpuContextConfig, SceneAssetSource, SceneMonitorSurface, SceneQualityConfig,
     SceneRenderer,
 };
-use litewall_core::config::{media_kind_for_path, Config};
+use litewall_core::config::Config;
 use litewall_core::{Error, Result};
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
@@ -47,6 +47,8 @@ struct SurfaceSlot {
     renderer: usize,
     /// Monitor rectangle in virtual desktop pixels (left, top, right, bottom).
     bounds: (i32, i32, i32, i32),
+    /// Hidden behind other windows: nothing is painted on it.
+    covered: bool,
 }
 
 /// True when the window under `(x, y)` is the desktop shell or one of our own
@@ -91,7 +93,12 @@ pub(crate) struct SceneSession {
     period: Duration,
     elapsed: f32,
     last_frame: Instant,
+    /// When the next frame is due. Advances by whole periods, so a late wake-up does not
+    /// lower the frame rate.
+    next_due: Instant,
+    /// Nothing runs: the policy paused the session or every monitor is covered.
     paused: bool,
+    policy_paused: bool,
     muted: bool,
     volume: f32,
     /// Cursor position: (surface index, normalized x, normalized y).
@@ -108,6 +115,17 @@ pub(crate) struct SceneSession {
 /// monitor) against the frame period: the same half second frame-tools' runner
 /// waits between events when it parks.
 const STILL_POLL: Duration = Duration::from_millis(500);
+
+/// The frame after the one due at `due` and painted at `now`: one period later, or a period
+/// from `now` when painting fell a whole period behind (a pause, a stall, a parked scene).
+fn next_due(due: Instant, now: Instant, period: Duration) -> Instant {
+    let next = due + period;
+    if next > now {
+        next
+    } else {
+        now + period
+    }
+}
 
 fn build_renderer(
     gpu: &GpuContext,
@@ -138,7 +156,7 @@ impl SceneSession {
         };
         let scene_targets: Vec<&Target> = targets
             .iter()
-            .filter(|t| t.dynamic && media_kind_for_path(&t.assignment.path) == "scene")
+            .filter(|t| t.dynamic && t.kind == "scene")
             .collect();
         let Some(first) = scene_targets.first().copied() else {
             return Err(Error::new("scene wallpaper: no output host"));
@@ -208,6 +226,7 @@ impl SceneSession {
             surface: first_monitor,
             renderer: index_of(&first.assignment.path),
             bounds: bounds_of(first),
+            covered: false,
         }];
         for (index, (surface, w, h)) in pending.into_iter().enumerate() {
             let monitor = SceneMonitorSurface::new(&gpu, surface, w, h)
@@ -216,6 +235,7 @@ impl SceneSession {
                 surface: monitor,
                 renderer: index_of(&scene_targets[index + 1].assignment.path),
                 bounds: bounds_of(scene_targets[index + 1]),
+                covered: false,
             });
         }
         let volume = (config.settings.audio.volume as f32 / 100.0).clamp(0.0, 1.0);
@@ -246,7 +266,9 @@ impl SceneSession {
             period: Duration::from_micros(1_000_000 / u64::from(fps.max(1))),
             elapsed: 0.0,
             last_frame: Instant::now(),
+            next_due: Instant::now(),
             paused: false,
+            policy_paused: false,
             muted,
             volume,
             cursor: None,
@@ -286,6 +308,9 @@ impl SceneSession {
 
     fn present(&self) {
         for (index, slot) in self.surfaces.iter().enumerate() {
+            if slot.covered {
+                continue;
+            }
             let cursor = self
                 .cursor
                 .and_then(|(at, x, y)| (at == index).then_some((x, y)));
@@ -341,6 +366,27 @@ impl SceneSession {
     }
 
     pub(crate) fn set_paused(&mut self, paused: bool) {
+        self.policy_paused = paused;
+        self.apply_pause();
+    }
+
+    /// Tells which monitors are hidden behind other windows, in the order of the session's
+    /// targets. Hidden monitors are not painted; when all are hidden the session pauses.
+    pub(crate) fn set_covered(&mut self, covered: impl Iterator<Item = bool>) {
+        let mut changed = false;
+        for (slot, covered) in self.surfaces.iter_mut().zip(covered) {
+            changed |= slot.covered != covered;
+            slot.covered = covered;
+        }
+        if changed {
+            // A still scene may have changed while this monitor was hidden.
+            self.still_painted = false;
+            self.apply_pause();
+        }
+    }
+
+    fn apply_pause(&mut self) {
+        let paused = self.policy_paused || self.surfaces.iter().all(|slot| slot.covered);
         if paused != self.paused {
             self.last_frame = Instant::now();
             // a resume paints again, also for a still scene that was parked
@@ -374,7 +420,7 @@ impl SceneSession {
         if self.still_painted {
             return Some(self.last_frame + STILL_POLL);
         }
-        Some(self.last_frame + self.period)
+        Some(self.next_due)
     }
 
     /// Samples the cursor and feeds cursor scripts / pointer buttons. Runs at
@@ -448,6 +494,7 @@ impl SceneSession {
             .as_secs_f32()
             .min(0.25);
         self.last_frame = now;
+        self.next_due = next_due(self.next_due, now, self.period);
         self.elapsed += dt;
         if let Some(audio) = &self.audio {
             let snapshot = audio.snapshot();
@@ -481,5 +528,20 @@ impl SceneSession {
         }
         self.present();
         self.settle_if_still();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_keep_their_rate_after_a_late_wake_up_and_skip_missed_ones() {
+        let period = Duration::from_millis(33);
+        let due = Instant::now();
+        let late = due + Duration::from_millis(14);
+        assert_eq!(next_due(due, late, period), due + period);
+        let stalled = due + Duration::from_secs(5);
+        assert_eq!(next_due(due, stalled, period), stalled + period);
     }
 }

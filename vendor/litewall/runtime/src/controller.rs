@@ -203,7 +203,7 @@ fn saved_scene_props(targets: &[Target]) -> BTreeMap<String, serde_json::Value> 
     let mut props = BTreeMap::new();
     let Some(dir) = targets
         .iter()
-        .find(|t| media_kind_for_path(&t.assignment.path) == "scene")
+        .find(|t| t.kind == "scene")
         .map(|t| std::path::PathBuf::from(&t.assignment.path))
     else {
         return props;
@@ -239,7 +239,7 @@ fn saved_web_state(
     let mut dirs = BTreeMap::new();
     let Some(dir) = targets
         .iter()
-        .find(|t| media_kind_for_path(&t.assignment.path) == "web")
+        .find(|t| t.kind == "web")
         .map(|t| std::path::PathBuf::from(&t.assignment.path))
     else {
         return (props, dirs);
@@ -298,6 +298,9 @@ fn saved_web_state(
 pub(crate) struct Target {
     pub(crate) mapping: OutputMapping,
     pub(crate) assignment: OutputAssignment,
+    /// `media_kind_for_path` of the assignment, kept because that call reads the disk and the
+    /// main loop asks on every wake-up.
+    pub(crate) kind: &'static str,
     pub(crate) media: Arc<OutputRecord>,
     pub(crate) host: DesktopHost,
     pub(crate) classifier: CoverageClassifier,
@@ -312,6 +315,33 @@ pub(crate) struct Target {
     pub(crate) topology_id: u64,
     pub(crate) notified_mask: u32,
     pub(crate) released: bool,
+    /// A web or scene output that other windows cover (see `sync_session_coverage`).
+    pub(crate) hidden: bool,
+}
+
+/// How often the audio spectrum is pushed to a web wallpaper that listens to it.
+const WEB_AUDIO_PERIOD: Duration = Duration::from_millis(33);
+/// How often the desktop cursor is sampled for web wallpapers.
+const WEB_MOUSE_PERIOD: Duration = Duration::from_millis(16);
+
+impl Target {
+    /// Whether this output plays a live wallpaper of `kind`.
+    fn shows(&self, kind: &str) -> bool {
+        self.dynamic && self.kind == kind
+    }
+
+    /// Web and scene outputs play in their own sessions, without the media presenter: coverage
+    /// reaches them through `sync_session_coverage` and not through the admission gates.
+    fn in_session(&self) -> bool {
+        self.shows("web") || self.shows("scene")
+    }
+
+    /// Whether other windows cover this output. Any event of the covering window revokes the
+    /// certificate until the next look, at most 50 ms later; the last answer stands meanwhile,
+    /// so that typing in a maximized window does not resume and pause the wallpaper each time.
+    fn covered_until_next_look(&self) -> bool {
+        self.certificate.positive || (self.hidden && self.coalescer.dirty)
+    }
 }
 
 pub(crate) struct Rotation {
@@ -353,6 +383,8 @@ pub(crate) struct Controller {
     pub(crate) media: Option<VideoSession>,
     /// WebView2 web wallpaper session (frame-web views on the output hosts).
     pub(crate) web: Option<crate::web::WebSession>,
+    /// Every web output is hidden behind other windows (see `sync_session_coverage`).
+    pub(crate) web_covered: bool,
     /// wgpu scene wallpaper session (frame-render swapchains on the output hosts).
     pub(crate) scene: Option<crate::scene::SceneSession>,
     /// User-property edits last sent for scene wallpapers; applied to the
@@ -547,6 +579,7 @@ impl Controller {
             targets: Vec::new(),
             media: None,
             web: None,
+            web_covered: false,
             scene: None,
             scene_props: BTreeMap::new(),
             web_props: BTreeMap::new(),
@@ -1707,7 +1740,7 @@ impl Controller {
         let wants = match self.web.as_mut() {
             Some(web) => {
                 web.pump();
-                web.wants_audio()
+                web.wants_audio() && !web.is_paused()
             }
             None => {
                 self.web_audio.set_enabled(false);
@@ -1721,7 +1754,7 @@ impl Controller {
         }
         let due = self
             .web_audio_pushed
-            .map(|at| at.elapsed() >= Duration::from_millis(33))
+            .map(|at| at.elapsed() >= WEB_AUDIO_PERIOD)
             .unwrap_or(true);
         if !due {
             return;
@@ -1862,10 +1895,13 @@ impl Controller {
             if web.take_dom_ready() {
                 self.web_mouse_last = None;
             }
+            if web.is_paused() {
+                return;
+            }
         }
         let due = self
             .web_mouse_at
-            .map(|t| t.elapsed() >= Duration::from_millis(16))
+            .map(|t| t.elapsed() >= WEB_MOUSE_PERIOD)
             .unwrap_or(true);
         if !due {
             return;
@@ -1882,9 +1918,6 @@ impl Controller {
         let Some(web) = &self.web else {
             return;
         };
-        if web.is_paused() {
-            return;
-        }
         if down != prev_down {
             web.forward_mouse_button(x, y, down);
         }
@@ -1909,6 +1942,20 @@ impl Controller {
         if let Some(web) = &mut self.web {
             web.poll_directories();
         }
+    }
+
+    /// When the web wallpaper's pollers have to run again. A paused page needs none; the slower
+    /// media and folder checks ride on the cursor's wake-ups.
+    pub(crate) fn web_deadline(&self) -> Option<Instant> {
+        let web = self.web.as_ref().filter(|web| !web.is_paused())?;
+        let after =
+            |last: Option<Instant>, period| last.map_or_else(Instant::now, |at| at + period);
+        let mouse = after(self.web_mouse_at, WEB_MOUSE_PERIOD);
+        Some(if web.wants_audio() {
+            mouse.min(after(self.web_audio_pushed, WEB_AUDIO_PERIOD))
+        } else {
+            mouse
+        })
     }
 
     /// Next scene frame deadline, when a scene session is live and running.
@@ -1980,14 +2027,19 @@ impl Controller {
             // A web or scene output has no media presenter to release (the
             // page or scene keeps its last frame); its local gates pause the
             // session instead.
-            let web_target = matches!(
-                media_kind_for_path(&target.assignment.path),
-                "web" | "scene"
-            );
+            let web_target = matches!(target.kind, "web" | "scene");
             let target = &mut self.targets[index];
             target.local_mask = decision.local;
             let mask = global | decision.local;
             target.media.admission.set_policy_gates(mask, None);
+            if web_target && target.dynamic {
+                // Window events are ignored while the output is gated, so look again at what
+                // covers it once it runs (and when it first starts).
+                if mask == 0 && target.notified_mask != 0 {
+                    target.coalescer.discover(now_us());
+                }
+                target.notified_mask = mask;
+            }
             if decision.release && !target.released && !web_target {
                 releases.push(index);
                 continue;
@@ -2006,9 +2058,7 @@ impl Controller {
                 }
                 continue;
             }
-            if target.dynamic
-                && !matches!(media_kind_for_path(&target.assignment.path), "web" | "scene")
-            {
+            if target.dynamic && !matches!(target.kind, "web" | "scene") {
                 if let Some(media) = &self.media {
                     let old_mask = target.notified_mask;
                     let gates = target.media.admission.read(false, None).gates;
@@ -2092,14 +2142,15 @@ impl Controller {
             self.ensure_hosts_attached();
         }
         if let Some(web) = &mut self.web {
-            let any_local = self.targets.iter().any(|t| {
-                media_kind_for_path(&t.assignment.path) == "web"
-                    && (t.local_mask != 0 || t.released)
-            });
+            let any_local = self
+                .targets
+                .iter()
+                .any(|t| t.kind == "web" && (t.local_mask != 0 || t.released));
             let paused = !self.config.active
                 || self.hibernated
                 || global != 0
                 || any_local
+                || self.web_covered
                 || self
                     .policy
                     .has(PAUSED | SUSPENDING | LOCKED | SAVER | REMOTE | policy::DISPLAY_OFF);
@@ -2107,10 +2158,10 @@ impl Controller {
             web.set_muted(self.config.settings.audio.muted);
         }
         if let Some(scene) = &mut self.scene {
-            let any_local = self.targets.iter().any(|t| {
-                media_kind_for_path(&t.assignment.path) == "scene"
-                    && (t.local_mask != 0 || t.released)
-            });
+            let any_local = self
+                .targets
+                .iter()
+                .any(|t| t.kind == "scene" && (t.local_mask != 0 || t.released));
             let paused = !self.config.active
                 || self.hibernated
                 || global != 0
@@ -2230,11 +2281,7 @@ impl Controller {
             let dynamic: Vec<_> = self
                 .targets
                 .iter()
-                .filter(|t| {
-                    t.dynamic
-                        && !t.released
-                        && !matches!(media_kind_for_path(&t.assignment.path), "web" | "scene")
-                })
+                .filter(|t| t.dynamic && !t.released && !matches!(t.kind, "web" | "scene"))
                 .collect();
             if !dynamic.is_empty()
                 && dynamic.iter().all(|t| {
@@ -2551,9 +2598,9 @@ impl Controller {
                 && !assignment.path.is_empty()
                 && !assignment.path.starts_with(r"\\")
                 && std::path::Path::new(&assignment.path).is_file();
-            if media_kind_for_path(&target.assignment.path) == "web"
+            if target.kind == "web"
                 || media_kind_for_path(&assignment.path) == "web"
-                || media_kind_for_path(&target.assignment.path) == "scene"
+                || target.kind == "scene"
                 || media_kind_for_path(&assignment.path) == "scene"
             {
                 // Web views and scene swapchains live in their own sessions,
@@ -2634,7 +2681,10 @@ impl Controller {
             let mapping = self.targets[idx].mapping.clone();
             let poster_changed = self.targets[idx].assignment.poster != assignment.poster
                 || self.targets[idx].assignment.fit != assignment.fit;
+            self.targets[idx].kind = media_kind_for_path(&assignment.path);
             self.targets[idx].assignment = assignment.clone();
+            // The new settings may pause under windows that are already there.
+            self.targets[idx].coalescer.discover(now_us());
             if poster_changed {
                 // The static poster (SPI_SETDESKWALLPAPER compose + broadcast, ~1.2 s for
                 // three outputs) is only ever seen when the live host is not up. On a hot
@@ -2787,20 +2837,58 @@ impl Controller {
     }
 
     pub(crate) fn service_coverage(&mut self) {
-        if self.shutdown || self.media.is_none() {
+        if self.shutdown || (self.media.is_none() && self.web.is_none() && self.scene.is_none()) {
             return;
         }
+        self.classify_coverage();
+        self.sync_session_coverage();
+    }
+
+    /// Pauses web and scene wallpapers hidden behind other windows, as video outputs already are
+    /// through their admission gates. A scene skips each hidden monitor; the web session has one
+    /// pause for all its pages, so it stops when every web output is hidden.
+    fn sync_session_coverage(&mut self) {
+        for target in &mut self.targets {
+            target.hidden = target.in_session() && target.covered_until_next_look();
+        }
+        if let Some(scene) = &mut self.scene {
+            scene.set_covered(
+                self.targets
+                    .iter()
+                    .filter(|target| target.shows("scene"))
+                    .map(|target| target.hidden),
+            );
+        }
+        let mut web_outputs = self
+            .targets
+            .iter()
+            .filter(|target| target.shows("web"))
+            .peekable();
+        let covered = self.web.is_some()
+            && web_outputs.peek().is_some()
+            && web_outputs.all(|target| target.hidden);
+        if covered != self.web_covered {
+            self.web_covered = covered;
+            self.publish_policy(false);
+        }
+    }
+
+    fn classify_coverage(&mut self) {
         let own_pid = unsafe { GetCurrentProcessId() };
         let threshold_pct = self.adaptive_profile.partial_occlusion_pct;
         for index in 0..self.targets.len() {
+            let in_session = self.targets[index].in_session();
             if !self.targets[index].dynamic
                 || self.targets[index].released
-                || matches!(
-                    media_kind_for_path(&self.targets[index].assignment.path),
-                    "web" | "scene"
-                )
                 || self.targets[index].assignment.settings.behavior.covered == "keep"
             {
+                // Nobody will look at this output: leaving the request pending would keep the
+                // loop's deadline in the past and wake it without pause.
+                if self.targets[index].certificate.positive && !self.targets[index].released {
+                    self.invalidate_target(index, true);
+                }
+                self.targets[index].coalescer.dirty = false;
+                self.targets[index].coalescer.deadline = i64::MAX;
                 continue;
             }
             if !self.targets[index].certificate.positive
@@ -2832,22 +2920,23 @@ impl Controller {
                     let accepted = valid
                         && drained
                         && token == captured.token
-                        && self
-                            .media
-                            .as_ref()
-                            .map(|media| {
-                                media.renew_output_coverage(
-                                    self.targets[index].media.identity,
-                                    &captured,
-                                    now,
-                                    token,
-                                    None,
-                                )
-                            })
-                            .transpose()
-                            .ok()
-                            .flatten()
-                            .unwrap_or(false);
+                        && (in_session
+                            || self
+                                .media
+                                .as_ref()
+                                .map(|media| {
+                                    media.renew_output_coverage(
+                                        self.targets[index].media.identity,
+                                        &captured,
+                                        now,
+                                        token,
+                                        None,
+                                    )
+                                })
+                                .transpose()
+                                .ok()
+                                .flatten()
+                                .unwrap_or(false));
                     if accepted {
                         self.targets[index].certificate.observed_at = now;
                         self.targets[index].certificate.expires_at = now + CERTIFICATE_AGE_US;
@@ -2886,8 +2975,8 @@ impl Controller {
             let token = self.coverage_token(index);
             self.targets[index].proof = token;
             self.targets[index].media.admission.scope(token);
-            let covered =
-                drained && is_effectively_covered(snapshot.result, threshold_pct);
+            let looks_covered = is_effectively_covered(snapshot.result, threshold_pct);
+            let covered = drained && looks_covered;
             let witnesses = self.targets[index].classifier.witness_count();
             let issued = self.targets[index].certificate.issue(
                 token,
@@ -2898,19 +2987,20 @@ impl Controller {
                 covered,
             );
             let accepted = issued
-                && self
-                    .media
-                    .as_ref()
-                    .map(|media| {
-                        media.issue_output_coverage(
-                            self.targets[index].media.identity,
-                            &self.targets[index].certificate,
-                        )
-                    })
-                    .transpose()
-                    .ok()
-                    .flatten()
-                    .unwrap_or(false);
+                && (in_session
+                    || self
+                        .media
+                        .as_ref()
+                        .map(|media| {
+                            media.issue_output_coverage(
+                                self.targets[index].media.identity,
+                                &self.targets[index].certificate,
+                            )
+                        })
+                        .transpose()
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false));
             if !accepted {
                 let has_cov = self.targets[index].certificate.positive
                     || (self.targets[index]
@@ -2944,6 +3034,11 @@ impl Controller {
                 },
                 hints,
             );
+            if in_session && looks_covered && !drained {
+                // Unrelated messages were waiting (a web page posts its own), and no window
+                // event has to follow them: look again.
+                self.targets[index].coalescer.discover(now_us());
+            }
             self.notify_ui();
         }
     }
@@ -3252,6 +3347,7 @@ impl Controller {
             media.admission.scope(proof);
             let mut target = Target {
                 mapping: mapping.clone(),
+                kind: media_kind_for_path(&assignment.path),
                 assignment: assignment.clone(),
                 media: media.clone(),
                 host: DesktopHost::default(),
@@ -3267,6 +3363,7 @@ impl Controller {
                 topology_id: self.topology_id,
                 notified_mask: u32::MAX,
                 released: false,
+                hidden: false,
             };
             // Cold start goes straight to the live host: the poster install
             // (compose + COM wallpaper call, ~600 ms per output, serial) was the
@@ -3365,10 +3462,7 @@ impl Controller {
         // host window, instead of the media session. A per-monitor assignment
         // can mix the two, so each session covers only the outputs whose
         // assignment is of its kind and both can be live at once.
-        let any_web_target = self
-            .targets
-            .iter()
-            .any(|t| t.dynamic && media_kind_for_path(&t.assignment.path) == "web");
+        let any_web_target = self.targets.iter().any(|t| t.dynamic && t.kind == "web");
         if any_web_target {
             // A cold start has no studio to push the saved property edits:
             // the overrides in web-props.json and the directory properties
@@ -3383,7 +3477,7 @@ impl Controller {
                     web.bind_directories(&self.web_dirs);
                     self.web = Some(web);
                     for target in &mut self.targets {
-                        if target.dynamic && media_kind_for_path(&target.assignment.path) == "web" {
+                        if target.dynamic && target.kind == "web" {
                             target.ready = true;
                             unsafe {
                                 let _ = ShowWindow(target.host.window(), SW_SHOWNOACTIVATE);
@@ -3400,10 +3494,7 @@ impl Controller {
                 }
             }
         }
-        let any_scene_target = self
-            .targets
-            .iter()
-            .any(|t| t.dynamic && media_kind_for_path(&t.assignment.path) == "scene");
+        let any_scene_target = self.targets.iter().any(|t| t.dynamic && t.kind == "scene");
         if any_scene_target {
             // Scene overrides saved by the studio key by the scene folder's
             // canonical path in the same web-props.json.
@@ -3417,9 +3508,7 @@ impl Controller {
                     }
                     self.scene = Some(scene);
                     for target in &mut self.targets {
-                        if target.dynamic
-                            && media_kind_for_path(&target.assignment.path) == "scene"
-                        {
+                        if target.dynamic && target.kind == "scene" {
                             target.ready = true;
                             unsafe {
                                 let _ = ShowWindow(target.host.window(), SW_SHOWNOACTIVATE);
@@ -3438,13 +3527,11 @@ impl Controller {
         }
         let mut bindings = Vec::new();
         for target in &self.targets {
-            if !target.dynamic
-                || matches!(media_kind_for_path(&target.assignment.path), "web" | "scene")
-            {
+            if !target.dynamic || matches!(target.kind, "web" | "scene") {
                 continue;
             }
             let mut asset = self.config.clone();
-            asset.kind = media_kind_for_path(&target.assignment.path).into();
+            asset.kind = target.kind.into();
             asset.assignments.clear();
             asset.path = target.assignment.path.clone();
             asset.poster = target.assignment.poster.clone();
@@ -4478,6 +4565,8 @@ impl Controller {
                             &command.settings.behavior,
                         );
                     }
+                    // They may pause under windows that are already there.
+                    target.coalescer.discover(now_us());
                 }
                 let only_changed =
                     prev_only_output != self.config.settings.behavior.only_output;

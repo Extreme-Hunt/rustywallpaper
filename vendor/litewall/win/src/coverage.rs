@@ -22,9 +22,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetDesktopWindow, GetTopWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, GA_ROOT, GWL_EXSTYLE,
-    GWL_STYLE, GW_HWNDNEXT, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WS_THICKFRAME,
+    GetWindowThreadProcessId, IsChild, IsIconic, IsWindow, IsWindowVisible, IsZoomed, GA_ROOT,
+    GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -82,6 +82,12 @@ pub struct CoverageClassifier {
     candidates: Vec<Identity>,
     rectangles: Vec<Rect>,
     region: HRGN,
+}
+
+/// Whether the wallpaper host still lives inside the window it was put in. That window is not
+/// always top-level: some shells keep the WorkerW inside Progman.
+fn behind_icons(topology: &Topology, host: HWND) -> bool {
+    unsafe { IsChild(topology.host_parent, host) }.as_bool()
 }
 
 impl Drop for CoverageClassifier {
@@ -204,7 +210,7 @@ impl CoverageClassifier {
         }
         !host.0.is_null()
             && unsafe { IsWindow(Some(host)) }.as_bool()
-            && unsafe { GetAncestor(host, GA_ROOT) } == topology.host_parent
+            && behind_icons(topology, host)
             && pid == topology.pid
             && unsafe { IsWindow(Some(topology.defview)) }.as_bool()
     }
@@ -488,7 +494,7 @@ impl CoverageClassifier {
         }
         if host.0.is_null()
             || !unsafe { IsWindow(Some(host)) }.as_bool()
-            || unsafe { GetAncestor(host, GA_ROOT) } != topology.host_parent
+            || !behind_icons(topology, host)
             || anchor_pid != topology.pid
             || !unsafe { IsWindow(Some(topology.defview)) }.as_bool()
             || area(target) == 0
@@ -814,4 +820,66 @@ pub fn coverage_event_relevant(event: u32, hwnd: HWND, object: i32, child: i32) 
 /// the covered target.
 pub fn fully_covered(rectangles: &[Rect], target: Rect) -> bool {
     classify(rectangles, target, false, true).state == State::Covered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CoverageClassifier;
+    use crate::desktop::Topology;
+    use windows::core::w;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_CHILD, WS_POPUP,
+    };
+
+    fn window(parent: Option<HWND>) -> HWND {
+        let style = if parent.is_some() { WS_CHILD } else { WS_POPUP };
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                style,
+                0,
+                0,
+                8,
+                8,
+                parent,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("test window")
+    }
+
+    #[test]
+    fn anchor_accepts_a_worker_nested_in_progman() {
+        let progman = window(None);
+        let defview = window(Some(progman));
+        let worker = window(Some(progman));
+        let other = window(None);
+        let desktop = |host_parent| Topology {
+            progman,
+            defview,
+            host_parent,
+            pid: std::process::id(),
+            ..Topology::default()
+        };
+        let classifier = CoverageClassifier::new().expect("classifier");
+
+        let nested = window(Some(worker));
+        assert!(classifier.anchor(&desktop(worker), nested));
+        let direct = window(Some(progman));
+        assert!(classifier.anchor(&desktop(progman), direct));
+
+        // A host that lost its place behind the icons proves nothing.
+        assert!(!classifier.anchor(&desktop(worker), direct));
+        assert!(!classifier.anchor(&desktop(worker), other));
+        assert!(!classifier.anchor(&desktop(worker), HWND::default()));
+
+        for top_level in [progman, other] {
+            let _ = unsafe { DestroyWindow(top_level) };
+        }
+    }
 }
