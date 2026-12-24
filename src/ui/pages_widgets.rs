@@ -422,7 +422,7 @@ impl Studio {
                 .cloned()
                 .unwrap_or_else(|| {
                     litewall_core::widgets::find_catalog(&kind)
-                        .map(|e| e.name.to_string())
+                        .map(|e| crate::i18n::t(e.name).to_string())
                         .unwrap_or_else(|| kind.clone())
                 });
             let on = self.widget_sel.as_deref() == Some(uid.as_str());
@@ -846,8 +846,8 @@ impl Studio {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_sm().truncate().child(name))
-                            .child(div().text_xs().text_color(muted).truncate().child(summary)),
+                            .child(div().text_sm().truncate().child(crate::i18n::t(&name).to_string()))
+                            .child(div().text_xs().text_color(muted).truncate().child(crate::i18n::t(&summary).to_string())),
                     )
                     .child(div().text_color(muted).child(glyph('\u{E710}', 12., muted)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -956,7 +956,7 @@ impl Studio {
                                     .justify_center()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child(litewall_core::widgets::find_catalog(&w.kind).map(|e| e.name.to_string()).unwrap_or_else(|| w.kind.clone()))
+                                    .child(litewall_core::widgets::find_catalog(&w.kind).map(|e| crate::i18n::t(e.name).to_string()).unwrap_or_else(|| w.kind.clone()))
                                     .into_any_element(),
                             ),
                         }
@@ -982,7 +982,7 @@ impl Studio {
                         .cloned()
                         .unwrap_or_else(|| {
                             litewall_core::widgets::find_catalog(&w.kind)
-                                .map(|e| e.name.to_string())
+                                .map(|e| crate::i18n::t(e.name).to_string())
                                 .unwrap_or_else(|| w.kind.clone())
                         });
                     pk.push(
@@ -1070,7 +1070,7 @@ impl Studio {
                     // A delete here too, same one-click as the row X.
                     let uid_del = w.uid.clone();
                     let del_name = litewall_core::widgets::find_catalog(&w.kind)
-                        .map(|e| e.name.to_string())
+                        .map(|e| crate::i18n::t(e.name).to_string())
                         .unwrap_or_else(|| w.kind.clone());
                         pk.push(
                             div()
@@ -1192,7 +1192,7 @@ impl Studio {
                         .cloned()
                         .unwrap_or_else(|| {
                             litewall_core::widgets::find_catalog(&w.kind)
-                                .map(|e| e.name.to_string())
+                                .map(|e| crate::i18n::t(e.name).to_string())
                                 .unwrap_or_else(|| w.kind.clone())
                         });
                     let eff_locked = w.locked || cfg.global_locked;
@@ -1219,7 +1219,7 @@ impl Studio {
                                                         &[(
                                                             "name",
                                                             litewall_core::widgets::find_catalog(&w.kind)
-                                                                .map(|e| e.name.to_string())
+                                                                .map(|e| crate::i18n::t(e.name).to_string())
                                                                 .unwrap_or_else(|| w.kind.clone()),
                                                         )],
                                                     )
@@ -1377,7 +1377,7 @@ impl Studio {
                             .text_color(if on { p.accent_text } else { p.text_secondary })
                             .when(on, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                             .when(!on, |d| d.hover(|s| s.bg(p.tile_hover)))
-                            .child(crate::i18n::t(*label))
+                            .child(crate::i18n::t(if *label == "Clear" { "Transparent" } else { *label }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(c) = this.widgets_cfg.as_mut() {
                                     if let Some(inst) = c.widgets.iter_mut().find(|x| x.uid == uid) {
