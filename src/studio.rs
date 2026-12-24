@@ -5585,7 +5585,7 @@ impl Render for Studio {
                                     .text_color(muted)
                                     .truncate()
                                     .child(if size.is_empty() {
-                                        "Video".to_string()
+                                        crate::i18n::t("Video").to_string()
                                     } else {
                                         crate::i18n::tf("Video · {size}", &[("size", format!("{}", size))])
                                     }),
