@@ -133,9 +133,9 @@ pub fn palette_results(query: &str, names: &[String]) -> Vec<PaletteRow> {
 /// The label a palette row shows.
 pub fn row_label(row: PaletteRow, names: &[String]) -> String {
     match row {
-        PaletteRow::Cmd(id) => label_of(id).to_string(),
+        PaletteRow::Cmd(id) => crate::i18n::t(label_of(id)).to_string(),
         PaletteRow::Wallpaper(i) => match names.get(i) {
-            Some(name) => format!("Wallpaper · {name}"),
+            Some(name) => crate::i18n::tf("Wallpaper · {name}", &[("name", name.clone())]),
             None => String::new(),
         },
     }
@@ -182,11 +182,11 @@ pub fn run_palette_row(studio: &mut Studio, id: CmdId, cx: &mut Context<Studio>)
         }
         CmdId::Fit(fit) => {
             studio.fit = fit;
-            studio.toast(format!("Fit: {}", fit.name()), cx);
+            studio.toast(&crate::i18n::tf("Fit: {name}", &[("name", crate::i18n::t(fit.name()).to_string())]), cx);
         }
         CmdId::Anim(pref) => {
             studio.set_anim_pref(pref, cx);
-            studio.toast(format!("Animations: {}", pref.code()), cx);
+            studio.toast(&crate::i18n::tf("Animations: {name}", &[("name", crate::i18n::t(pref.code()).to_string())]), cx);
         }
         CmdId::ResetDefaults => {
             let prev = studio.settings.clone();

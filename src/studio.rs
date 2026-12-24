@@ -905,8 +905,8 @@ impl Studio {
                 .step(1.0)
                 .default_value(SliderValue::Single(radial_cfg.glass_opacity as f32))
         });
-        let radial_label_state = cx.new(|cx| InputState::new(window, cx).placeholder("Label"));
-        let radial_target_state = cx.new(|cx| InputState::new(window, cx).placeholder("Target"));
+        let radial_label_state = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Label")));
+        let radial_target_state = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Target")));
         let radial_args_state = cx.new(|cx| InputState::new(window, cx).placeholder("Args (optional)"));
         let first_item = radial_cfg.items.first().cloned();
         if let Some(it) = &first_item {
@@ -973,9 +973,9 @@ impl Studio {
         let widget_accent_state =
             cx.new(|cx| InputState::new(window, cx).placeholder("#RRGGBB"));
         let widget_x_state =
-            cx.new(|cx| InputState::new(window, cx).placeholder("X px"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("X px")));
         let widget_y_state =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Y px"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Y px")));
         let widget_pos_subs: Vec<Subscription> = [&widget_x_state, &widget_y_state]
             .into_iter()
             .map(|state_ent| {
@@ -1157,9 +1157,9 @@ impl Studio {
                     hk_fail_key = Some(key);
                     let _ = this.update_in(cx, |this, _, cx| {
                         this.toast(
-                            format!(
-                                "Couldn't register {}. Another app is using it.",
-                                failed.join(", ")
+                            crate::i18n::tf(
+                                "Couldn't register {names}. Another app is using it.",
+                                &[("names", failed.join(", "))],
                             ),
                             cx,
                         );
@@ -1182,7 +1182,7 @@ impl Studio {
             .unwrap_or((60, false, true));
         let selected = (!videos.is_empty()).then_some(0);
         // Library search field: every keystroke re-filters the list.
-        let search_state = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
+        let search_state = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Search…")));
         let search_sub = cx.subscribe(
             &search_state,
             |_, _, ev: &InputEvent, cx| {
@@ -1889,7 +1889,10 @@ impl Studio {
             save_settings(&self.settings);
             if crate::hotkey::parse(&eff).is_none() {
                 self.toast(
-                    &format!("Couldn't read that shortcut. Still using {}.", crate::hotkey::LABEL),
+                    &crate::i18n::tf(
+                        "Couldn't read that shortcut. Still using {key}.",
+                        &[("key", crate::hotkey::LABEL.to_string())],
+                    ),
                     cx,
                 );
             } else if eff != crate::hotkey::DEFAULT_LABEL {
@@ -2838,7 +2841,7 @@ impl Studio {
                 crate::state::save_playlists(&lists);
             }
         }
-        self.toast("Undone", cx);
+        self.toast(crate::i18n::t("Undone"), cx);
     }
 
     /// Switches page; stamps the transition so the entering page animates.
@@ -2978,7 +2981,7 @@ impl Studio {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .hover(|s| s.bg(p.hover))
-                            .child("Undo")
+                            .child(crate::i18n::t("Undo"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.run_undo(cx);
                             })),
@@ -3242,8 +3245,9 @@ impl Studio {
                 .justify_center()
                 .text_sm()
                 .cursor_pointer()
+                .child(label.to_string())
         };
-        let cancel = btn("light-confirm-cancel", "Cancel")
+        let cancel = btn("light-confirm-cancel", crate::i18n::t("Cancel"))
             .border_1()
             .border_color(p.border)
             .text_color(p.text)
@@ -3331,6 +3335,7 @@ impl Studio {
                 .justify_center()
                 .text_sm()
                 .cursor_pointer()
+                .child(label.to_string())
         };
         let not_now = btn("light-ask-no", crate::i18n::t("Not now"))
             .border_1()
@@ -3372,13 +3377,15 @@ impl Studio {
                 div()
                     .text_sm()
                     .text_color(p.text_secondary)
-                    .child(format!(
-                        "{name} has no lighter copy yet. A copy is smaller and plays in its place; the original file is never changed."
+                    .child(crate::i18n::tf(
+                        "{name} has no lighter copy yet. A copy is smaller and plays in its place; the original file is never changed.",
+                        &[("name", format!("{name}"))],
                     )),
             )
             .child(
-                div().mt(px(8.)).text_sm().text_color(p.text_secondary).child(format!(
-                    "It encodes in the background at below normal priority on {threads} threads, and can take a minute. You can keep working while it runs."
+                div().mt(px(8.)).text_sm().text_color(p.text_secondary).child(crate::i18n::tf(
+                    "It encodes in the background at below normal priority on {threads} threads, and can take a minute. You can keep working while it runs.",
+                    &[("threads", format!("{threads}"))],
                 )),
             )
             .child(
@@ -4234,7 +4241,7 @@ impl Studio {
         self.settings.buffered_frames = preset.buffered_frames;
         self.settings.preload_neighbors = preset.preload_neighbors;
         save_settings(&self.settings);
-        self.toast(format!("Quality preset: {}", preset.label), cx);
+        self.toast(crate::i18n::tf("Quality preset: {name}", &[("name", crate::i18n::t(&preset.label).to_string())]), cx);
         cx.notify();
     }
 
@@ -4541,12 +4548,15 @@ impl Studio {
                     (Ok(_), before, after) if after > 0 => {
                         let pct = if before > 0 { after * 100 / before.max(1) } else { 0 };
                         this.toast(
-                            format!("Lighter copy saved ({pct}% of original size)"),
+                            &crate::i18n::tf(
+                                "Lighter copy saved ({pct}% of original size)",
+                                &[("pct", pct.to_string())],
+                            ),
                             cx,
                         );
                     }
-                    (Err(e), _, _) => this.toast(format!("Lighter copy failed: {e}"), cx),
-                    _ => this.toast("Lighter copy failed", cx),
+                    (Err(e), _, _) => this.toast(&crate::i18n::tf("Lighter copy failed: {e}", &[("e", e.to_string())]), cx),
+                    _ => this.toast(crate::i18n::t("Lighter copy failed"), cx),
                 }
                 cx.notify();
             });
@@ -4628,7 +4638,10 @@ impl Studio {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.note = if copied > 0 {
-                    Some(format!("Imported {copied} wallpaper{}", if copied == 1 { "" } else { "s" }))
+                    Some(crate::i18n::tf(
+                        "Imported {copied} wallpaper{plural}",
+                        &[("copied", copied.to_string()), ("plural", if copied == 1 { String::new() } else { "s".into() })],
+                    ))
                 } else {
                     Some(crate::i18n::t("Already in your library").into())
                 };
@@ -4947,7 +4960,7 @@ impl Studio {
                                         .child("R"),
                                 }
                             })
-                            .child(div().text_base().child("Wallpapers"))
+                            .child(div().text_base().child(crate::i18n::t("Wallpapers")))
                             .child(
                                 // The live filter query as an actual
                                 // field: the old header printed the typed
@@ -4965,15 +4978,15 @@ impl Studio {
                                     .text_sm()
                                     .when(self.selector_query.is_empty(), |d| {
                                         d.text_color(p.text_tertiary)
-                                            .child(format!(
-                                                "Search wallpapers · {}",
-                                                hotkey::label()
+                                            .child(crate::i18n::tf(
+                                                "Search wallpapers · {key}",
+                                                &[("key", format!("{}", hotkey::label()))],
                                             ))
                                     })
                                     .when(!self.selector_query.is_empty(), |d| {
-                                        d.text_color(fg).child(format!(
-                                            "{} · {} shown",
-                                            self.selector_query, n
+                                        d.text_color(fg).child(crate::i18n::tf(
+                                            "{query} · {n} shown",
+                                            &[("query", self.selector_query.clone()), ("n", n.to_string())],
                                         ))
                                     }),
                             )
@@ -4984,7 +4997,10 @@ impl Studio {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(format!("{} of {} · ↑↓←→/jk · Enter ⏎ · Esc", n, self.videos.len())),
+                            .child(crate::i18n::tf(
+                                "{n} of {total} · ↑↓←→/jk · Enter ⏎ · Esc",
+                                &[("n", n.to_string()), ("total", self.videos.len().to_string())],
+                            )),
                     ),
             )
             .child(
@@ -5332,7 +5348,7 @@ impl Render for Studio {
                                     .justify_center()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child(state::library_kind(video)),
+                                    .child(crate::i18n::t(state::library_kind(video))),
                             )
                         })
                         .child(
@@ -5351,10 +5367,10 @@ impl Render for Studio {
                                 .border_color(Hsla { h: 0.0, s: 0.0, l: 1.0, a: 0.16 })
                                 .text_size(px(10.))
                                 .text_color(gpui_kit::hsla(0., 0., 1., 0.92))
-                                .child(state::kind_badge(video).to_string())
+                                .child(crate::i18n::t(state::kind_badge(video)).to_string())
                                 .tooltip(crate::ui::tip::tip(
                                     &p,
-                                    format!("{} · {size}", state::kind_badge(video)),
+                                    format!("{} · {size}", crate::i18n::t(state::kind_badge(video))),
                                 )),
                         )
                         .child(
@@ -5605,7 +5621,7 @@ impl Render for Studio {
             || self.filter_custom_only
             || self.filter_mode != 0;
         let drawer_open_now = self.settings.filter_drawer_open;
-        let sort_label = ["Manual", "Name", "Size"][self.sort_mode.clamp(0, 2) as usize];
+        let sort_label = crate::i18n::t(["Manual", "Name", "Size"][self.sort_mode.clamp(0, 2) as usize]);
         let command_bar = h_flex()
             .flex_none()
             .w_full()
@@ -5715,7 +5731,7 @@ impl Render for Studio {
                                     .text_xs()
                                     .cursor_pointer()
                                     .hover(|s| s.bg(hover))
-                                    .child(div().child(name))
+                                    .child(div().child(crate::i18n::t(name)))
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.filter_mode = i as i32;
                                         cx.notify();
@@ -5911,7 +5927,7 @@ impl Render for Studio {
                         )
                         .child(check("f-audio", crate::i18n::t("Audio Responsive"), self.filter_audio_only, cx))
                         .child(check("f-media", crate::i18n::t("Media Integration"), self.filter_media_only, cx))
-                        .child(check("f-custom", "Customizable", self.filter_custom_only, cx)),
+                        .child(check("f-custom", crate::i18n::t("Customizable"), self.filter_custom_only, cx)),
                 )
                 .child(
                     v_flex()
@@ -5922,7 +5938,7 @@ impl Render for Studio {
                                 .text_sm()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(fg)
-                                .child("Type"),
+                                .child(crate::i18n::t("Type")),
                         )
                         .child(
                             div()
@@ -6091,8 +6107,9 @@ impl Render for Studio {
                 // display's reason and the wallpaper's name.
                 let mut reasons: Vec<String> = Vec::new();
                 for r in pl.pause_reasons.values() {
-                    if !reasons.contains(r) {
-                        reasons.push(r.clone());
+                    let r = crate::i18n::t(r).to_string();
+                    if !reasons.contains(&r) {
+                        reasons.push(r);
                     }
                 }
                 let reason_text = reasons.join(", ");
@@ -6108,9 +6125,12 @@ impl Render for Studio {
                             .monitors
                             .iter()
                             .position(|m| &m.0 == mon)
-                            .map(|i| format!("Display {}", i + 1))
+                            .map(|i| crate::i18n::tf("Display {n}", &[("n", (i + 1).to_string())]))
                             .unwrap_or_else(|| mon.clone());
-                        lines.push(format!("{label}: {r}"));
+                        lines.push(crate::i18n::tf(
+                            "{label}: {reason}",
+                            &[("label", label), ("reason", crate::i18n::t(r).to_string())],
+                        ));
                     }
                     if lines.is_empty() {
                         crate::i18n::tf("Paused · {name}", &[("name", format!("{}", name))])
@@ -6118,7 +6138,7 @@ impl Render for Studio {
                         format!("{name} · {}", lines.join(" · "))
                     }
                 } else {
-                    format!("{name} · {}", pl.fit)
+                    format!("{name} · {}", crate::i18n::t(&pl.fit))
                 };
                 div()
                     .id("live-pill")
@@ -6147,7 +6167,7 @@ impl Render for Studio {
                             } else if pl.paused {
                                 crate::i18n::tf("Paused · {name}", &[("name", format!("{}", name))])
                             } else {
-                                format!("{name} · {}", pl.fit)
+                                format!("{name} · {}", crate::i18n::t(&pl.fit))
                             }),
                     )
                     .into_any_element()
@@ -6907,7 +6927,12 @@ pub(crate) fn write_setup_file(settings: &Settings, library_files: &[String]) ->
         &path,
         serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?,
     )
-    .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    .map_err(|e| {
+        crate::i18n::tf(
+            "Could not write {path}: {error}",
+            &[("path", path.display().to_string()), ("error", e.to_string())],
+        )
+    })?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -6917,9 +6942,16 @@ pub(crate) fn write_setup_file(settings: &Settings, library_files: &[String]) ->
 pub(crate) fn read_setup_file() -> Result<(Settings, usize), String> {
     let path = setup_export_path();
     let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+        .map_err(|e| {
+            crate::i18n::tf(
+                "Could not read {path}: {error}",
+                &[("path", path.display().to_string()), ("error", e.to_string())],
+            )
+        })?;
     let bundle: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("Not a setup file: {e}"))?;
+        serde_json::from_str(&text).map_err(|e| {
+            crate::i18n::tf("Not a setup file: {e}", &[("e", e.to_string())])
+        })?;
     if bundle.get("app").and_then(|v| v.as_str()) != Some("RustyWallpaper") {
         return Err(crate::i18n::t("That file is not a RustyWallpaper setup file").into());
     }
@@ -6965,10 +6997,13 @@ pub(crate) fn read_setup_file() -> Result<(Settings, usize), String> {
 /// The toast and CLI line that follows a setup import.
 pub(crate) fn setup_summary(missing: usize) -> String {
     if missing > 0 {
-        format!(
-            "Setup imported. {missing} {} in the backup {} not on this PC.",
-            if missing == 1 { "library file" } else { "library files" },
-            if missing == 1 { "is" } else { "are" }
+        crate::i18n::tf(
+            "Setup imported. {missing} {noun} in the backup {verb} not on this PC.",
+            &[
+                ("missing", missing.to_string()),
+                ("noun", crate::i18n::t(if missing == 1 { "library file" } else { "library files" }).to_string()),
+                ("verb", crate::i18n::t(if missing == 1 { "is" } else { "are" }).to_string()),
+            ],
         )
     } else {
         crate::i18n::t("Setup imported").to_string()

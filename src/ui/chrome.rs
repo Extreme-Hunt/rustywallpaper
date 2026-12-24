@@ -230,7 +230,7 @@ impl Studio {
                     .child(chip(
                         sel_path
                             .as_ref()
-                            .map(|pp| crate::state::library_kind(pp).to_string())
+                            .map(|pp| crate::i18n::t(crate::state::library_kind(pp)).to_string())
                             .unwrap_or_default(),
                         0,
                     ))
@@ -238,15 +238,15 @@ impl Studio {
                     .when(is_playing_sel, |row| {
                         row.child(chip(
                             if is_paused_sel {
-                                "Paused".into()
+                                crate::i18n::t("Paused").into()
                             } else {
-                                "Playing".into()
+                                crate::i18n::t("Playing").into()
                             },
                             2,
                         ))
                     })
                     .when(self.is_favorite(sel_path.as_ref().unwrap()), |row| {
-                        row.child(chip("Favorite".into(), 1))
+                        row.child(chip(crate::i18n::t("Favorite").into(), 1))
                     }),
             )
         });

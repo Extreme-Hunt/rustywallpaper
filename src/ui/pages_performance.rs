@@ -47,7 +47,7 @@ impl Studio {
             .items_center()
             .justify_between()
             .gap_3()
-            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text_secondary).child(label.to_string()))
+            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text_secondary).child(crate::i18n::t(label).to_string()))
             .child(div().min_w_0().truncate().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(p.text).child(value))
             .into_any_element()
     }
@@ -67,10 +67,10 @@ impl Studio {
                     .text_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(p.text)
-                    .child(title.to_string()),
+                    .child(crate::i18n::t(title).to_string()),
             );
         if !sub.is_empty() {
-            col = col.child(div().text_xs().text_color(p.text_secondary).child(sub.to_string()));
+            col = col.child(div().text_xs().text_color(p.text_secondary).child(crate::i18n::t(sub).to_string()));
         }
         col = col.gap(px(4.)).children(rows);
         div()
@@ -108,7 +108,7 @@ impl Studio {
                     .text_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(p.text_secondary)
-                    .child(label.to_string()),
+                    .child(crate::i18n::t(label).to_string()),
             )
             .child(row)
             .into_any_element()
@@ -145,14 +145,14 @@ impl Studio {
             Some(n) if n.error.is_empty() && (n.state == "video" || n.state == "playing" || n.state == "static-gpu" || n.state == "web") => {
                 crate::i18n::t("Playing smoothly")
             }
-            Some(n) if !n.error.is_empty() => "Engine error",
-            Some(n) if n.state.is_empty() || n.state == "not-running" => "Nothing playing",
-            Some(_) => "Engine up, not presenting",
-            None => "Polling the engine…",
+            Some(n) if !n.error.is_empty() => crate::i18n::t("Engine error"),
+            Some(n) if n.state.is_empty() || n.state == "not-running" => crate::i18n::t("Nothing playing"),
+            Some(_) => crate::i18n::t("Engine up, not presenting"),
+            None => crate::i18n::t("Polling the engine…"),
         };
         let fps_now = self.perf_last_fps;
         let mem_now = n.map(|n| n.private_mb).unwrap_or(0.0);
-        let mem_word = if mem_now > 900.0 {
+        let mem_word = crate::i18n::t(if mem_now > 900.0 {
             "heavy"
         } else if mem_now > 450.0 {
             "healthy"
@@ -160,7 +160,7 @@ impl Studio {
             "light"
         } else {
             "–"
-        };
+        });
         let hist: Vec<(f32, f32)> = self.perf_hist.iter().rev().take(36).cloned().collect();
         let max_fps = hist.iter().map(|(f, _)| *f).fold(1.0f32, f32::max).max(30.0);
         let mut bars: Vec<AnyElement> = Vec::new();
@@ -196,14 +196,20 @@ impl Studio {
                     .text_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(p.text)
-                    .child("Trend"),
+                    .child(crate::i18n::t("Trend")),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(p.text_secondary)
-                    .child(format!(
-                        "{verdict} · {fps_now:.0} fps · {mem_now:.0} MB ({mem_word}) · last minute"
+                    .child(crate::i18n::tf(
+                        "{verdict} · {fps} fps · {mem} MB ({mem_word}) · last minute",
+                        &[
+                            ("verdict", verdict.to_string()),
+                            ("fps", format!("{fps_now:.0}")),
+                            ("mem", format!("{mem_now:.0}")),
+                            ("mem_word", mem_word.to_string()),
+                        ],
                     )),
             )
             .child(
@@ -342,13 +348,26 @@ impl Studio {
                 .unwrap_or(0.0);
             let ram_gb = crate::state::pc_total_ram_bytes() as f32 / (1024.0 * 1024.0 * 1024.0);
             let cost_line = if ram_gb > 0.0 {
-                format!(
-                    "RustyWallpaper's engine only: {last_pct:.1}% of one core out of {cores} cores ({pc_cpu:.2}% of this PC's CPU), and {priv_mb:.0} MB private memory, {:.1}% of this PC's {ram_gb:.1} GB RAM. The studio and other apps are not counted.",
-                    priv_mb / (ram_gb * 1024.0) * 100.0
+                crate::i18n::tf(
+                    "RustyWallpaper's engine only: {core_pct}% of one core out of {cores} cores ({pc_cpu}% of this PC's CPU), and {priv_mb} MB private memory, {ram_pct}% of this PC's {ram_gb} GB RAM. The studio and other apps are not counted.",
+                    &[
+                        ("core_pct", format!("{last_pct:.1}")),
+                        ("cores", cores.to_string()),
+                        ("pc_cpu", format!("{pc_cpu:.2}")),
+                        ("priv_mb", format!("{priv_mb:.0}")),
+                        ("ram_pct", format!("{:.1}", priv_mb / (ram_gb * 1024.0) * 100.0)),
+                        ("ram_gb", format!("{ram_gb:.1}")),
+                    ],
                 )
             } else {
-                format!(
-                    "RustyWallpaper's engine only: {last_pct:.1}% of one core out of {cores} cores ({pc_cpu:.2}% of this PC's CPU), and {priv_mb:.0} MB private memory. The studio and other apps are not counted."
+                crate::i18n::tf(
+                    "RustyWallpaper's engine only: {core_pct}% of one core out of {cores} cores ({pc_cpu}% of this PC's CPU), and {priv_mb} MB private memory. The studio and other apps are not counted.",
+                    &[
+                        ("core_pct", format!("{last_pct:.1}")),
+                        ("cores", cores.to_string()),
+                        ("pc_cpu", format!("{pc_cpu:.2}")),
+                        ("priv_mb", format!("{priv_mb:.0}")),
+                    ],
                 )
             };
             let peak = hist.iter().cloned().fold(1.0_f32, f32::max).max(20.0);
@@ -384,7 +403,10 @@ impl Studio {
                 .child(Self::card(
                     &p,
                     Some('\u{E9D9}'),
-                    &format!("{pc_cpu:.2}% of this PC's CPU · {priv_mb:.0} MB RAM"),
+                    &crate::i18n::tf(
+                        "{pc_cpu}% of this PC's CPU · {priv_mb} MB RAM",
+                        &[("pc_cpu", format!("{pc_cpu:.2}")), ("priv_mb", format!("{priv_mb:.0}"))],
+                    ),
                     &cost_line,
                     v_flex()
                         .w_full()
@@ -400,7 +422,13 @@ impl Studio {
                                 .child(Self::card_button(
                                     &p,
                                     "perf-recommended",
-                                    format!("Use {} · {}", rec.label, rec.blurb),
+                                    crate::i18n::tf(
+                                        "Use {preset} · {blurb}",
+                                        &[
+                                            ("preset", crate::i18n::t(rec.label).to_string()),
+                                            ("blurb", crate::i18n::t(rec.blurb).to_string()),
+                                        ],
+                                    ),
                                     cx,
                                     move |this, cx| {
                                         this.apply_quality_preset(&rec_name, cx);
@@ -445,13 +473,13 @@ impl Studio {
                                         .text_sm()
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(p.text)
-                                        .child(preset.label.to_string()),
+                                        .child(crate::i18n::t(preset.label).to_string()),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(p.text_secondary)
-                                        .child(preset.blurb.to_string()),
+                                        .child(crate::i18n::t(preset.blurb).to_string()),
                                 ),
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -715,22 +743,30 @@ impl Studio {
         {
             let playing = self.playing.as_ref();
             let state_word = if err_txt.is_empty() {
-                if state_txt == "video" || state_txt == "playing" || state_txt == "static-gpu" || state_txt == "web" { "Playing" }
-                else if state_txt == "not running" { "Stopped" }
-                else { "Running" }
+                if state_txt == "video" || state_txt == "playing" || state_txt == "static-gpu" || state_txt == "web" { crate::i18n::t("Playing") }
+                else if state_txt == "not running" || state_txt == crate::i18n::t("not running") { crate::i18n::t("Stopped") }
+                else { crate::i18n::t("Running") }
             } else { crate::i18n::t("Attention needed") };
             let fps_now = self.perf_last_fps;
-            let smooth_word = if fps_now >= 55.0 { "buttery" }
-                else if fps_now >= 28.0 { "smooth" }
+            let smooth_word = if fps_now >= 55.0 { crate::i18n::t("buttery") }
+                else if fps_now >= 28.0 { crate::i18n::t("smooth") }
                 else if fps_now > 0.0 { crate::i18n::t("choppy, raise the cap or waiting frames") }
                 else { "–" };
             let mem_mb: f64 = playing.map(|n| n.private_mb).unwrap_or(0.0);
             let mem_word = if mem_mb > 900.0 { crate::i18n::t("heavy, try Battery Saver") }
-                else if mem_mb > 450.0 { "healthy" }
-                else if mem_mb > 0.0 { "light" } else { "–" };
+                else if mem_mb > 450.0 { crate::i18n::t("healthy") }
+                else if mem_mb > 0.0 { crate::i18n::t("light") } else { "–" };
             let disp_word = playing
-                .map(|n| if n.monitors.is_empty() { "no screens".to_string() }
-                    else { format!("{} screen{}", n.monitors.len(), if n.monitors.len()==1 {""} else {"s"}) })
+                .map(|n| if n.monitors.is_empty() { crate::i18n::t("no screens").to_string() }
+                    else {
+                        crate::i18n::tf(
+                            "{n} screen{plural}",
+                            &[
+                                ("n", n.monitors.len().to_string()),
+                                ("plural", if n.monitors.len() == 1 { String::new() } else { "s".into() }),
+                            ],
+                        )
+                    })
                 .unwrap_or_else(|| "–".into());
             let rows = vec![
                 Self::perf_row(&p, "Wallpaper", state_word.to_string()),
@@ -835,7 +871,7 @@ impl Studio {
                 v_flex().w_full().gap(px(2.)).px_1()
                     .child(div().text_sm().text_color(p.text_secondary).child(crate::i18n::t("Render scale")))
                     .child(Self::perf_bar(&p, scale_pct / 100.0))
-                    .child(div().text_xs().text_color(p.text).child(format!("{scale_pct:.0}% of full size")))
+                    .child(div().text_xs().text_color(p.text).child(crate::i18n::tf("{pct}% of full size", &[("pct", format!("{scale_pct:.0}"))])))
                     .into_any_element(),
             );
             gov_rows.push(Self::perf_row(&p, crate::i18n::t("Adaptive FPS cap"), num("adaptive", "adaptive_fps_cap")));
@@ -883,20 +919,28 @@ impl Studio {
                                 div()
                                     .text_sm()
                                     .truncate()
-                                    .child(format!("{} {}×{} · {}", i + 1, w, h, short)),
+                                    .child(crate::i18n::tf(
+                                        "{n} {w}×{h} · {name}",
+                                        &[
+                                            ("n", (i + 1).to_string()),
+                                            ("w", w.to_string()),
+                                            ("h", h.to_string()),
+                                            ("name", short),
+                                        ],
+                                    )),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(if *primary { p.accent } else { muted })
-                                    .child(if *primary { "Primary" } else { "" }),
+                                    .child(if *primary { crate::i18n::t("Primary") } else { "" }),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(p.danger)
                                     .child(
-                                        n.pause_reasons.get(name).cloned().unwrap_or_default(),
+                                        n.pause_reasons.get(name).map(|r| crate::i18n::t(r).to_string()).unwrap_or_default(),
                                     ),
                             )
                             .into_any_element(),
@@ -961,10 +1005,12 @@ impl Studio {
             .child(Self::card(
                 &p,
                 Some('\u{E946}'),
-                &format!(
-                    "RustyWallpaper {} · engine {}",
-                    env!("CARGO_PKG_VERSION"),
-                    litewall_core::build::VERSION
+                &crate::i18n::tf(
+                    "RustyWallpaper {app} · engine {engine}",
+                    &[
+                        ("app", env!("CARGO_PKG_VERSION").to_string()),
+                        ("engine", litewall_core::build::VERSION.to_string()),
+                    ],
                 ),
                 "Live wallpapers: video, images, GIFs, web pages and Wallpaper Engine scenes. Fade and circle-reveal transitions, one shared decoder across monitors.",
                 div().into_any_element(),
@@ -995,7 +1041,7 @@ impl Studio {
                     n.error.clone(),
                 )
             }
-            None => ("polling…".into(), "–".into(), "–".into(), "–".into(), "–".into(), String::new()),
+            None => (crate::i18n::t("polling…").into(), "–".into(), "–".into(), "–".into(), "–".into(), String::new()),
         };
         let state_dot = if !err_txt.is_empty() {
             p.danger

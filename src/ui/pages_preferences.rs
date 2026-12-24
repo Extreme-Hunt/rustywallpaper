@@ -116,7 +116,7 @@ impl Studio {
                     .flex_none()
                     .text_xs()
                     .text_color(p.text_secondary)
-                    .child(label.to_string()),
+                    .child(crate::i18n::t(label).to_string()),
             )
             .child(
                 div()
@@ -234,7 +234,7 @@ impl Studio {
                     .active(|s| s.bg(p.pressed));
             }
             let seg = seg
-                .child(label.to_string())
+                .child(crate::i18n::t(label).to_string())
                 .on_click(cx.listener({
                     let value = value.clone();
                     move |this, _: &ClickEvent, _, cx| {
@@ -326,14 +326,14 @@ impl Studio {
                         .flex_1()
                         .min_w_0()
                         .gap_0p5()
-                        .child(div().text_sm().whitespace_normal().child(title.to_string()))
+                        .child(div().text_sm().whitespace_normal().child(crate::i18n::t(title).to_string()))
                         .when(!desc.is_empty(), |col| {
                             col.child(
                                 div()
                                     .text_xs()
                                     .text_color(p.text_secondary)
                                     .whitespace_normal()
-                                    .child(desc.to_string()),
+                                    .child(crate::i18n::t(desc).to_string()),
                             )
                         })
                         .into_any_element(),
@@ -468,17 +468,23 @@ impl Studio {
                     "av1" => "AV1",
                     _ => "H.264",
                 };
-                let width = match self.settings.lighten_width.as_str() {
+                let width = crate::i18n::t(match self.settings.lighten_width.as_str() {
                     "source" => "original size",
                     "1280" => "720p",
                     "1920" => "1080p",
                     "2560" => "1440p",
                     "3840" => "4K",
                     _ => "screen width",
-                };
-                format!("{selected_name} plays its lighter copy ({codec}, {width}).")
+                });
+                crate::i18n::tf(
+                    "{name} plays its lighter copy ({codec}, {width}).",
+                    &[("name", selected_name.clone()), ("codec", codec.to_string()), ("width", width.to_string())],
+                )
             } else {
-                format!("{selected_name} has a lighter copy. Turn on to play it instead; the original file is never changed.")
+                crate::i18n::tf(
+                    "{name} has a lighter copy. Turn on to play it instead; the original file is never changed.",
+                    &[("name", selected_name.clone())],
+                )
             }
         };
         let light_selected = self
@@ -540,24 +546,26 @@ impl Studio {
                     format!("≈ {:.0} KB", est.bytes / 1024.0)
                 };
                 let pct_txt = if orig_bytes > 0 {
-                    format!(
-                        "{}% of the {:.1} MB original",
-                        (est.bytes / orig_bytes as f64 * 100.0).clamp(1.0, 999.0).round(),
-                        orig_bytes as f64 / 1_048_576.0
+                    crate::i18n::tf(
+                        "{pct}% of the {mb} MB original",
+                        &[
+                            ("pct", format!("{:.0}", (est.bytes / orig_bytes as f64 * 100.0).clamp(1.0, 999.0).round())),
+                            ("mb", format!("{:.1}", orig_bytes as f64 / 1_048_576.0)),
+                        ],
                     )
                 } else {
                     String::new()
                 };
                 let time_txt = if est.encode_secs < 60.0 {
-                    format!("~{:.0} s to encode", est.encode_secs.max(1.0))
+                    crate::i18n::tf("~{s} s to encode", &[("s", format!("{:.0}", est.encode_secs.max(1.0)))])
                 } else {
-                    format!("~{:.1} min to encode", est.encode_secs / 60.0)
+                    crate::i18n::tf("~{m} min to encode", &[("m", format!("{:.1}", est.encode_secs / 60.0))])
                 };
-                let decode = match estimate_opts.codec {
+                let decode = crate::i18n::t(match estimate_opts.codec {
                     crate::state::LightenCodec::H264 => "plays on any PC",
                     crate::state::LightenCodec::Hevc => "needs HEVC hardware decode",
                     crate::state::LightenCodec::Av1 => "needs AV1 hardware decode",
-                };
+                });
                 v_flex()
                     .w_full()
                     .gap_0p5()
@@ -588,9 +596,15 @@ impl Studio {
                         div()
                             .text_xs()
                             .text_color(p.text_secondary)
-                            .child(format!(
-                                "{}×{} · {:.0} fps · {time_txt} · {decode}",
-                                est.width, est.height, est.fps
+                            .child(crate::i18n::tf(
+                                "{w}×{h} · {fps} fps · {time_txt} · {decode}",
+                                &[
+                                    ("w", est.width.to_string()),
+                                    ("h", est.height.to_string()),
+                                    ("fps", format!("{:.0}", est.fps)),
+                                    ("time_txt", time_txt.clone()),
+                                    ("decode", decode.to_string()),
+                                ],
                             )),
                     )
                     .into_any_element()
@@ -953,7 +967,7 @@ impl Studio {
                         div()
                             .text_xs()
                             .text_color(p.text_secondary)
-                            .child("On: you confirm before a video without a lighter copy gets one when you pick it. Off: it starts on its own after you settle on the wallpaper."),
+                            .child(crate::i18n::t("On: you confirm before a video without a lighter copy gets one when you pick it. Off: it starts on its own after you settle on the wallpaper.")),
                     ),
             )
             .child(self.switch_control(
@@ -1196,7 +1210,7 @@ impl Studio {
                         .flex_none()
                         .text_xs()
                         .text_color(muted)
-                        .child(label.to_string()),
+                        .child(crate::i18n::t(label).to_string()),
                 )
                 .child(div().flex_1().min_w_0().child(self.pref_field(
                     &p, field, state,
@@ -1223,7 +1237,7 @@ impl Studio {
                             .flex_none()
                             .text_xs()
                             .text_color(muted)
-                            .child("Mode"),
+                            .child(crate::i18n::t("Mode")),
                     )
                     .child(
                         div()
@@ -1268,7 +1282,7 @@ impl Studio {
                                 Self::pref_button(
                                     &p,
                                     "pref-day-hour",
-                                    format!("Day {}", self.settings.day_hour),
+                                    crate::i18n::tf("Day {hour}", &[("hour", self.settings.day_hour.to_string())]),
                                     false,
                                     cx,
                                     |this, cx| {
@@ -1282,7 +1296,7 @@ impl Studio {
                                 Self::pref_button(
                                     &p,
                                     "pref-night-hour",
-                                    format!("Night {}", self.settings.night_hour),
+                                    crate::i18n::tf("Night {hour}", &[("hour", self.settings.night_hour.to_string())]),
                                     false,
                                     cx,
                                     |this, cx| {
@@ -1304,10 +1318,22 @@ impl Studio {
             &p,
             IC[14],
             "Hotkeys",
-            &format!(
-                "{} · Selector: {}. Enter applies. An unknown combo keeps the old one.",
-                automation_summary(&self.settings),
-                crate::hotkey::label()
+            &crate::i18n::tf(
+                "{summary} · Selector: {selector}. Enter applies. An unknown combo keeps the old one.",
+                &[
+                    (
+                        "summary",
+                        crate::i18n::tf(
+                            "Hotkeys: {hotkeys} · Day: {day} · Night: {night}",
+                            &[
+                                ("hotkeys", crate::i18n::t(if self.settings.hotkeys { "On" } else { "Disabled" }).to_string()),
+                                ("day", crate::i18n::t(if self.settings.day_path.is_empty() { "Unassigned" } else { "Set" }).to_string()),
+                                ("night", crate::i18n::t(if self.settings.night_path.is_empty() { "Unassigned" } else { "Set" }).to_string()),
+                            ],
+                        ),
+                    ),
+                    ("selector", format!("{}", crate::hotkey::label())),
+                ],
             ),
             vec![
                 self.switch_control(&p, "pref-hotkeys", self.settings.hotkeys, cx, |this, cx| {
@@ -1502,8 +1528,9 @@ impl Studio {
         // ---- Setup backup (Links tab) --------------------------------
         let setup_card = {
             let path = crate::setup_export_path().to_string_lossy().into_owned();
-            let desc = format!(
-                "Export writes settings, widget layouts, playlists and favorites to {path}. Import reads that same file back. Library media files stay where they are."
+            let desc = crate::i18n::tf(
+                "Export writes settings, widget layouts, playlists and favorites to {path}. Import reads that same file back. Library media files stay where they are.",
+                &[("path", path.clone())],
             );
             Self::card(
                 &p,
@@ -1513,7 +1540,7 @@ impl Studio {
                 h_flex().w_full().gap_1().children([
                     Self::card_button(&p, "pref-setup-export", "Export setup".into(), cx, |this, cx| {
                         match this.export_setup() {
-                            Ok(path) => this.toast(&format!("Setup exported to {path}"), cx),
+                            Ok(path) => this.toast(&crate::i18n::tf("Setup exported to {path}", &[("path", path)]), cx),
                             Err(e) => this.note = Some(e),
                         }
                         cx.notify();
@@ -1611,7 +1638,10 @@ impl Studio {
             link_rows.push(Self::card(
                 &p,
                 Some(IC[19]),
-                &format!("{} · {}", link.name, link.subtitle),
+                &crate::i18n::tf(
+                    "{name} · {subtitle}",
+                    &[("name", link.name.to_string()), ("subtitle", crate::i18n::t(link.subtitle).to_string())],
+                ),
                 link.url,
                 Self::card_button(&p, format!("pref-link-{}", link.name), "Open".into(), cx, move |this, cx| {
                     Self::open_url(&url);
@@ -1624,7 +1654,7 @@ impl Studio {
             link_rows.push(Self::card(
                 &p,
                 Some(IC[20]),
-                &format!("Get wallpapers · {}", src.name),
+                &crate::i18n::tf("Get wallpapers · {name}", &[("name", src.name.to_string())]),
                 src.url,
                 Self::card_button(&p, format!("pref-src-{}", src.name), "Open".into(), cx, move |this, cx| {
                     Self::open_url(&url);

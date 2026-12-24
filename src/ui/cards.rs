@@ -44,7 +44,7 @@ impl Studio {
             .text_sm()
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(p.text)
-            .child(title.to_string())
+            .child(crate::i18n::t(title).to_string())
             .into_any_element()
     }
 
@@ -88,7 +88,7 @@ impl Studio {
                 .text_sm()
                 .whitespace_normal()
                 .truncate()
-                .child(title.to_string()),
+                .child(crate::i18n::t(title).to_string()),
         );
         if !desc.is_empty() {
             text = text.child(
@@ -96,7 +96,7 @@ impl Studio {
                     .text_xs()
                     .text_color(p.text_secondary)
                     .whitespace_normal()
-                    .child(desc.to_string()),
+                    .child(crate::i18n::t(desc).to_string()),
             );
         }
         words = words.child(text);
@@ -149,7 +149,7 @@ impl Studio {
                         div()
                             .text_sm()
                             .whitespace_normal()
-                            .child(title.to_string()),
+                            .child(crate::i18n::t(title).to_string()),
                     )
                     .when(!desc.is_empty(), |col| {
                         col.child(
@@ -157,7 +157,7 @@ impl Studio {
                                 .text_xs()
                                 .text_color(p.text_secondary)
                                 .whitespace_normal()
-                                .child(desc.to_string()),
+                                .child(crate::i18n::t(desc).to_string()),
                         )
                     }),
             )
@@ -207,7 +207,7 @@ impl Studio {
                 div()
                     .text_sm()
                     .text_color(p.text_secondary)
-                    .child(if on { "On" } else { "Off" }),
+                    .child(crate::i18n::t(if on { "On" } else { "Off" }).to_string()),
             )
             .child(track)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
@@ -236,7 +236,7 @@ impl Studio {
             .cursor_pointer()
             .tab_index(0)
             .active(|s| s.opacity(0.8))
-            .child(label)
+            .child(crate::i18n::t(&label).to_string())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)));
         btn = if p.liquid {
             btn.bg(crate::ui::liquid::dropdown_fill(p.dark, false))
@@ -282,7 +282,7 @@ impl Studio {
             .justify_center()
             .text_sm()
             .cursor_pointer()
-            .child(div().min_w_0().truncate().child(label))
+            .child(div().min_w_0().truncate().child(crate::i18n::t(&label).to_string()))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)));
         btn = if p.liquid {
             btn.bg(crate::ui::liquid::dropdown_fill(p.dark, false))
@@ -319,7 +319,7 @@ impl Studio {
             .text_xs()
             .text_color(p.text_secondary)
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(caption.to_string())
+            .child(crate::i18n::t(caption).to_string())
             .into_any_element()
     }
 
@@ -332,7 +332,7 @@ impl Studio {
         pick: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         Button::new(id)
-            .label(label)
+            .label(crate::i18n::t(&label.into()).to_string())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
             .into_any_element()
     }
@@ -379,7 +379,7 @@ impl Studio {
                     .hover(|s| s.text_color(p.text))
             };
             row.push(
-                seg.child(label.to_string())
+                seg.child(crate::i18n::t(label).to_string())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         pk(this, i);
                         cx.notify();

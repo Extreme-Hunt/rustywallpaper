@@ -415,7 +415,7 @@ impl Studio {
         let word = div()
             .text_sm()
             .text_color(p.text_secondary)
-            .child(if on { "On" } else { "Off" });
+            .child(crate::i18n::t(if on { "On" } else { "Off" }));
         h_flex()
             .id(ElementId::from((id, "row")))
             .w_full()
@@ -428,7 +428,7 @@ impl Studio {
             .border_color(p.divider)
             .bg(p.tile_bg)
             .hover(|s| s.bg(p.tile_hover))
-            .child(div().flex_1().min_w_0().text_sm().text_color(p.text).child(label.to_string()))
+            .child(div().flex_1().min_w_0().text_sm().text_color(p.text).child(crate::i18n::t(label).to_string()))
             .child(word)
             .child(track)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))

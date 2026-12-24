@@ -240,13 +240,13 @@ impl Studio {
             let playing_path = self.playing.as_ref().map(|n| n.path.clone()).unwrap_or_default();
             let live = self.live_layout_key(&playing_path);
             let edit_label = match &self.widget_edit {
-                WidgetLayoutKey::General => "Layout: General".to_string(),
+                WidgetLayoutKey::General => crate::i18n::tf("Layout: {name}", &[("name", crate::i18n::t("General").to_string())]),
                 WidgetLayoutKey::Wallpaper(k) => {
                     let name = std::path::Path::new(k)
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| k.clone());
-                    format!("Layout: {}", Self::short_name(&name))
+                    crate::i18n::tf("Layout: {name}", &[("name", Self::short_name(&name))])
                 }
             };
             let is_live = self.widget_edit == live;
@@ -299,7 +299,7 @@ impl Studio {
                             if has_specific {
                                 Self::short_name(&pname)
                             } else {
-                                format!("+ New for {}", Self::short_name(&pname))
+                                crate::i18n::tf("+ New for {name}", &[("name", Self::short_name(&pname))])
                             },
                             on_specific,
                             cx,
@@ -346,8 +346,9 @@ impl Studio {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(format!(
-                                "{pname} has its own layout. Edits to General don't affect it."
+                            .child(crate::i18n::tf(
+                                "{name} has its own layout. Edits to General don't affect it.",
+                                &[("name", pname.clone())],
                             ))
                             .into_any_element(),
                     );
@@ -400,7 +401,7 @@ impl Studio {
 
         left_kids.push(Self::wgt_caption(
             &p,
-            &format!("ACTIVE ON DESKTOP · {}", cfg.widgets.len()),
+            &crate::i18n::tf("ACTIVE ON DESKTOP · {n}", &[("n", cfg.widgets.len().to_string())]),
         ));
         let mut act_rows: Vec<AnyElement> = Vec::new();
         for (i, w) in cfg.widgets.iter().enumerate() {
@@ -487,12 +488,14 @@ impl Studio {
                                     .text_xs()
                                     .text_color(muted)
                                     .truncate()
-                                    .child(format!(
-                                            "{} · {}% · @{},{}",
-                                            if w.enabled { "shown" } else { "hidden" },
-                                            w.scale_pct,
-                                            w.x,
-                                            w.y,
+                                    .child(crate::i18n::tf(
+                                        "{state} · {scale}% · @{x},{y}",
+                                        &[
+                                            ("state", crate::i18n::t(if w.enabled { "shown" } else { "hidden" }).to_string()),
+                                            ("scale", w.scale_pct.to_string()),
+                                            ("x", w.x.to_string()),
+                                            ("y", w.y.to_string()),
+                                        ],
                                     ))
                                     .when(w.locked || cfg.global_locked, |d| {
                                         d.child(crate::i18n::t(" · locked"))
@@ -971,25 +974,29 @@ impl Studio {
                     let (nw, nh) = entry
                         .map(|e| widget_native_px(e, w))
                         .unwrap_or((240, 120));
+                    let label_txt = self
+                        .widget_profiles
+                        .labels
+                        .get(&w.uid)
+                        .filter(|s| !s.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            litewall_core::widgets::find_catalog(&w.kind)
+                                .map(|e| e.name.to_string())
+                                .unwrap_or_else(|| w.kind.clone())
+                        });
                     pk.push(
                         div()
                             .text_sm()
                             .text_color(p.text)
-                            .child(format!(
-                                "{} · {} · native {}x{} px",
-                                self.widget_profiles
-                                    .labels
-                                    .get(&w.uid)
-                                    .filter(|s| !s.is_empty())
-                                    .cloned()
-                                    .unwrap_or_else(|| {
-                                        litewall_core::widgets::find_catalog(&w.kind)
-                                            .map(|e| e.name.to_string())
-                                            .unwrap_or_else(|| w.kind.clone())
-                                    }),
-                                w.uid,
-                                nw,
-                                nh
+                            .child(crate::i18n::tf(
+                                "{label} · {uid} · native {w}x{h} px",
+                                &[
+                                    ("label", label_txt),
+                                    ("uid", w.uid.clone()),
+                                    ("w", nw.to_string()),
+                                    ("h", nh.to_string()),
+                                ],
                             ))
                             .into_any_element(),
                     );
@@ -1197,22 +1204,30 @@ impl Studio {
                                 div()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child(format!(
-                                        "{} · {} · @{},{}{}",
-                                        if w.enabled { "shown" } else { "hidden" },
-                                        if eff_locked { "locked" } else { crate::i18n::t("unlocked · drag on desktop") },
-                                        w.x,
-                                        w.y,
-                                        if self.widget_profiles.labels.get(&w.uid).map(|s| !s.is_empty()).unwrap_or(false) {
-                                            format!(
-                                                " · {}",
-                                                litewall_core::widgets::find_catalog(&w.kind)
-                                                    .map(|e| e.name)
-                                                    .unwrap_or(w.kind.as_str())
-                                            )
-                                        } else {
-                                            String::new()
-                                        }
+                                    .child(crate::i18n::tf(
+                                        "{state} · {lock} · @{x},{y}{label}",
+                                        &[
+                                            ("state", crate::i18n::t(if w.enabled { "shown" } else { "hidden" }).to_string()),
+                                            ("lock", if eff_locked { crate::i18n::t("locked").to_string() } else { crate::i18n::t("unlocked · drag on desktop").to_string() }),
+                                            ("x", w.x.to_string()),
+                                            ("y", w.y.to_string()),
+                                            (
+                                                "label",
+                                                if self.widget_profiles.labels.get(&w.uid).map(|s| !s.is_empty()).unwrap_or(false) {
+                                                    crate::i18n::tf(
+                                                        " · {name}",
+                                                        &[(
+                                                            "name",
+                                                            litewall_core::widgets::find_catalog(&w.kind)
+                                                                .map(|e| e.name.to_string())
+                                                                .unwrap_or_else(|| w.kind.clone()),
+                                                        )],
+                                                    )
+                                                } else {
+                                                    String::new()
+                                                },
+                                            ),
+                                        ],
                                     )),
                             )
                             .into_any_element(),
@@ -1286,12 +1301,14 @@ impl Studio {
                     .map(|n| n.monitors.clone())
                     .unwrap_or_default();
                 let mon_label = |m: &(String, u32, u32, bool, i32, i32), i: usize| -> String {
-                    format!(
-                        "Monitor {} {}x{}{}",
-                        i + 1,
-                        m.1,
-                        m.2,
-                        if m.3 { " (primary)" } else { "" }
+                    crate::i18n::tf(
+                        "Monitor {n} {w}x{h}{primary}",
+                        &[
+                            ("n", (i + 1).to_string()),
+                            ("w", m.1.to_string()),
+                            ("h", m.2.to_string()),
+                            ("primary", if m.3 { crate::i18n::t(" (primary)").to_string() } else { String::new() }),
+                        ],
                     )
                 };
                 let mut mon_btns: Vec<AnyElement> = Vec::new();
@@ -1313,7 +1330,7 @@ impl Studio {
                         let (ml, mt, mw, mh) = (m.4, m.5, m.1 as i32, m.2 as i32);
                         let on_m = w.monitor == m.0;
                         let uid_b = w.uid.clone();
-                        mon_btns.push(Self::wgt_button(&p, format!("wgt-mon-{i}"), mon_label(m, i).replace("Monitor ", "M"), on_m, cx, move |this, cx| {
+                        mon_btns.push(Self::wgt_button(&p, format!("wgt-mon-{i}"), mon_label(m, i), on_m, cx, move |this, cx| {
                             let uid = uid_b.clone();
                             if let Some(c) = this.widgets_cfg.as_mut() {
                                 if let Some(inst) = c.widgets.iter_mut().find(|x| x.uid == uid).cloned() {
@@ -1360,7 +1377,7 @@ impl Studio {
                             .text_color(if on { p.accent_text } else { p.text_secondary })
                             .when(on, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                             .when(!on, |d| d.hover(|s| s.bg(p.tile_hover)))
-                            .child(*label)
+                            .child(crate::i18n::t(*label))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(c) = this.widgets_cfg.as_mut() {
                                     if let Some(inst) = c.widgets.iter_mut().find(|x| x.uid == uid) {
@@ -1407,7 +1424,7 @@ impl Studio {
                                     .border_color(if on { p.accent } else { border })
                                     .bg(sw),
                             )
-                            .child(*label)
+                            .child(crate::i18n::t(*label))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(c) = this.widgets_cfg.as_mut() {
                                     if let Some(inst) = c.widgets.iter_mut().find(|x| x.uid == uid) {
@@ -1424,7 +1441,10 @@ impl Studio {
                     &p,
                     None,
                     "Accent",
-                    &format!("Current colour #{:06X}. Pick a preset, or type a hex code.", w.accent_rgb),
+                    &crate::i18n::tf(
+                        "Current colour #{hex}. Pick a preset, or type a hex code.",
+                        &[("hex", format!("{:06X}", w.accent_rgb))],
+                    ),
                     h_flex()
                         .flex_1().min_w_0().flex_wrap()
                         .gap_1()
@@ -1510,7 +1530,7 @@ impl Studio {
                             .bg(p.tile_bg)
                             .text_color(p.text_secondary)
                             .hover(|s| s.bg(p.tile_hover))
-                            .child(*label)
+                            .child(crate::i18n::t(*label))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(c) = this.widgets_cfg.as_mut() {
                                     if let Some(inst) = c.widgets.iter_mut().find(|x| x.uid == uid).cloned() {
@@ -1673,7 +1693,7 @@ impl Studio {
                             .gap_1()
                             .items_center()
                             .child(minus)
-                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(format!("{cur} minutes")))
+                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(crate::i18n::tf("{n} minutes", &[("n", cur.to_string())])))
                             .child(plus)
                             .into_any_element()
                     }
@@ -1701,7 +1721,7 @@ impl Studio {
                                 .border_color(border)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(p.tile_hover))
-                                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(if cur.is_empty() { format!("City {}", slot + 1) } else { cur.clone() }))
+                                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(if cur.is_empty() { crate::i18n::tf("City {n}", &[("n", (slot + 1).to_string())]) } else { cur.clone() }))
                                 .child(glyph('\u{E70D}', 10., muted))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let open = this.widget_wx_menu != Some(slot);
@@ -1711,7 +1731,7 @@ impl Studio {
                                     }
                                     cx.notify();
                                 }));
-                            let mut col = v_flex().gap_1().child(h_flex().gap_1().items_center().child(div().w(px(56.)).flex_none().text_xs().text_color(muted).child(format!("City {}", slot + 1))).child(btn));
+                            let mut col = v_flex().gap_1().child(h_flex().gap_1().items_center().child(div().w(px(56.)).flex_none().text_xs().text_color(muted).child(crate::i18n::tf("City {n}", &[("n", (slot + 1).to_string())]))).child(btn));
                             if menu_open {
                                 let mut items: Vec<AnyElement> = Vec::new();
                                 let mut add_city = |name: String, label: String| {
@@ -1728,7 +1748,7 @@ impl Studio {
                                             .text_xs()
                                             .when(sel, |d| d.bg(p.selection).text_color(p.text))
                                             .when(!sel, |d| d.text_color(muted).hover(|s| s.bg(p.hover)))
-                                            .child(label)
+                                            .child(crate::i18n::t(&label).to_string())
                                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                                 if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
                                                     if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
@@ -1748,7 +1768,7 @@ impl Studio {
                                     );
                                 };
                                 if !slotv.is_empty() {
-                                    add_city(String::new(), "Clear".to_string());
+                                    add_city(String::new(), crate::i18n::t("Clear").to_string());
                                 }
                                 let mut shown = 0usize;
                                 for k in litewall_core::widgets::WORLD_CITY_NAMES.iter() {
@@ -1814,7 +1834,7 @@ impl Studio {
                             .border_color(border)
                             .cursor_pointer()
                             .hover(|s| s.bg(p.tile_hover))
-                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(if is_auto { "Auto".to_string() } else { cur.clone() }))
+                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(if is_auto { crate::i18n::t("Auto").to_string() } else { cur.clone() }))
                             .child(glyph('\u{E70D}', 10., muted))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 let open = this.widget_wx_menu != Some(0);
@@ -2026,7 +2046,7 @@ impl Studio {
                 rk.push(Self::card_block(
                     &p,
                     "Scale",
-                    &format!("{}% of native size.", w.scale_pct),
+                    &crate::i18n::tf("{pct}% of native size.", &[("pct", w.scale_pct.to_string())]),
                     div()
                         .w_full()
                         .min_w_0()
@@ -2036,7 +2056,7 @@ impl Studio {
                 rk.push(Self::card_block(
                     &p,
                     "Opacity",
-                    &format!("{}% opaque.", w.opacity_pct),
+                    &crate::i18n::tf("{pct}% opaque.", &[("pct", w.opacity_pct.to_string())]),
                     div()
                         .w_full()
                         .min_w_0()
@@ -2069,7 +2089,7 @@ impl Studio {
                             .border_color(p.border)
                             .text_color(p.text)
                             .hover(|s| s.bg(p.pressed))
-                            .child("Duplicate")
+                            .child(crate::i18n::t("Duplicate"))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 if let Some(entry) = litewall_core::widgets::find_catalog(&wdup.kind) {
                                     let mut new_uid: Option<String> = None;

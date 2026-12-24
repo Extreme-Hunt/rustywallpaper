@@ -83,7 +83,7 @@ impl Studio {
         } else {
             let label = sel_pl
                 .as_ref()
-                .map(|pl| format!("{} ({} items)", pl.name, pl.items.len()))
+                .map(|pl| crate::i18n::tf("{name} ({n} items)", &[("name", pl.name.clone()), ("n", pl.items.len().to_string())]))
                 .unwrap_or_else(|| "Choose a playlist".into());
             Self::pl_field(&p, "pl-pick", cx, |this, cx| {
                 if this.playlists.is_empty() {
@@ -101,7 +101,7 @@ impl Studio {
             60 => "Every minute".to_string(),
             300 => "Every 5 min".to_string(),
             900 => "Every 15 min".to_string(),
-            _ => format!("Every {} min", self.playlist_secs / 60),
+            _ => crate::i18n::tf("Every {n} min", &[("n", (self.playlist_secs / 60).to_string())]),
         };
         let interval = Self::pl_field(&p, "pl-interval", cx, |this, cx| {
             this.playlist_secs = match this.playlist_secs {
@@ -156,7 +156,7 @@ impl Studio {
                 }
             }
             cx.notify();
-        }, |row| row.justify_center().gap_2().child(glyph('\u{E710}', 11., muted)).child("Add selected"));
+        }, |row| row.justify_center().gap_2().child(glyph('\u{E710}', 11., muted)).child(crate::i18n::t("Add selected")));
 
         let mut item_rows: Vec<AnyElement> = Vec::new();
         match &sel_pl {
@@ -421,7 +421,7 @@ impl Studio {
                     )
                     .children([
                         Button::new("pl-nav-prev")
-                            .label("Previous")
+                            .label(crate::i18n::t("Previous"))
                             .w_full()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.spawn(async move |this, cx| {
@@ -442,7 +442,7 @@ impl Studio {
                             }))
                             .into_any_element(),
                         Button::new("pl-nav-next")
-                            .label("Next")
+                            .label(crate::i18n::t("Next"))
                             .w_full()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.spawn(async move |this, cx| {

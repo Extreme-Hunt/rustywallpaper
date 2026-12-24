@@ -80,7 +80,7 @@ fn friendly_display_name(raw: &str, idx: usize, primary: bool) -> String {
     // buried in the device path (`&uid4358`) read as "Display 4358",
     // which is worse than useless; the raw path lives in the tooltip.
     let _ = raw;
-    let mut base = format!("Display {}", idx + 1);
+    let mut base = crate::i18n::tf("Display {n}", &[("n", (idx + 1).to_string())]);
     if primary {
         base.push_str(crate::i18n::t(" · Primary"));
     }
@@ -314,7 +314,7 @@ impl Studio {
                             .font_weight(gpui::FontWeight::MEDIUM)
                     })
                     .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.text_color(p.text)))
-                    .child(label)
+                    .child(crate::i18n::t(label))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set_display_mode(value, cx);
                     }))
@@ -345,12 +345,12 @@ impl Studio {
             let cur_fit = fit_override
                 .clone()
                 .unwrap_or_else(|| self.fit.name().to_string());
-            let fit_title = match cur_fit.as_str() {
+            let fit_title = crate::i18n::t(match cur_fit.as_str() {
                 "fit" => "Fit",
                 "stretch" => "Stretch",
                 "center" => "Center",
                 _ => "Fill",
-            };
+            });
             let step = |this: &mut Self, name: &str, dir: i32, cx: &mut Context<Self>| {
                 let lists = load_playlists();
                 let total = this.videos.len() + lists.len();
@@ -412,7 +412,7 @@ impl Studio {
                                 .border_color(p.divider)
                                 .text_size(px(11.5))
                                 .text_color(p.text_secondary)
-                                .child(kind),
+                                .child(crate::i18n::t(kind)),
                         )
                         .child(Self::pref_button(
                             &p,
@@ -463,7 +463,7 @@ impl Studio {
                         .child(Self::pref_button(
                             &p,
                             format!("disp-clear-{idx}"),
-                            if assigned { "Shared".into() } else { "–".into() },
+                            if assigned { crate::i18n::t("Shared").into() } else { "–".into() },
                             assigned,
                             cx,
                             {
@@ -538,7 +538,7 @@ impl Studio {
                                     .justify_center()
                                     .text_xs()
                                     .text_color(p.text_secondary)
-                                    .child(kind),
+                                    .child(crate::i18n::t(kind)),
                             )
                         })
                         .child(
@@ -570,7 +570,10 @@ impl Studio {
                         )
                         .tooltip(crate::ui::tip::tip(
                             &p,
-                            format!("{name} · drag onto a display, or click to pick it"),
+                            crate::i18n::tf(
+                                "{name} · drag onto a display, or click to pick it",
+                                &[("name", name.clone())],
+                            ),
                         ))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.selected = Some(i);
@@ -674,7 +677,7 @@ impl Studio {
                                                     div()
                                                         .text_xs()
                                                         .text_color(p.text_secondary)
-                                                        .child("These monitors come from the studio because the engine isn't hosting video right now. Assignments apply once a wallpaper is playing."),
+                                                        .child(crate::i18n::t("These monitors come from the studio because the engine isn't hosting video right now. Assignments apply once a wallpaper is playing.")),
                                                 )
                                                 .child(Self::card_button(
                                                     &p,

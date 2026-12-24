@@ -74,12 +74,12 @@ fn settings_card(p: &Palette, title: &str, desc: &str, control: AnyElement) -> A
                 .gap_0p5()
                 .text_sm()
                 .text_color(p.text)
-                .child(title.to_string())
+                .child(crate::i18n::t(title).to_string())
                 .child(
                     div()
                         .text_xs()
                         .text_color(p.text_secondary)
-                        .child(desc.to_string()),
+                        .child(crate::i18n::t(desc).to_string()),
                 ),
         )
         .child(h_flex().w_full().justify_end().child(control));
@@ -106,7 +106,7 @@ fn settings_section(p: &Palette, title: &str) -> AnyElement {
         .text_sm()
         .text_color(p.text)
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(title.to_string())
+        .child(crate::i18n::t(title).to_string())
         .into_any_element()
 }
 
@@ -139,7 +139,7 @@ fn segment(p: &Palette, id: impl Into<ElementId>, label: &str, on: bool, cx: &mu
             .hover(|s| s.bg(p.hover))
             .active(|s| s.bg(p.pressed));
     }
-    let out = seg.child(label.to_string())
+    let out = seg.child(crate::i18n::t(label).to_string())
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)));
     if on {
         out.with_animation(
@@ -198,7 +198,7 @@ fn fit_segment(p: &Palette, kind: Fit, on: bool, label: &str, cx: &mut Context<S
             div()
                 .text_xs()
                 .text_color(if on { p.accent_text } else { p.text_secondary })
-                .child(label.to_string()),
+                .child(crate::i18n::t(label).to_string()),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.fit = kind;

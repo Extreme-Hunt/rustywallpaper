@@ -59,7 +59,7 @@ impl Studio {
                             .text_xs()
                             .text_color(p.text_secondary)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(caption.to_string()),
+                            .child(crate::i18n::t(caption).to_string()),
                     )
                     .child(div().text_xs().text_color(p.text_secondary).child(value)),
             )
@@ -324,7 +324,7 @@ impl Studio {
                         .into_any_element(),
                 );
             }
-            kids.push(Self::desk_caption(&p, &format!("{} · {}", label, label_txt)));
+            kids.push(Self::desk_caption(&p, &crate::i18n::tf("{name} · {target}", &[("name", crate::i18n::t(label).to_string()), ("target", label_txt)])));
             kids.push(h_flex().w_full().gap_1().children(row).into_any_element());
         }
         kids.push(Self::desk_caption(&p, crate::i18n::t("REFRESH & LAYOUT")));
@@ -710,7 +710,7 @@ impl Studio {
             div()
                 .text_xs()
                 .text_color(muted)
-                .child(if cfg.hotkey.is_empty() { "none".to_string() } else { cfg.hotkey.clone() })
+                .child(if cfg.hotkey.is_empty() { crate::i18n::t("none").to_string() } else { cfg.hotkey.clone() })
                 .into_any_element(),
         );
         kids.push(Self::desk_caption(&p, "ITEMS"));
@@ -733,7 +733,7 @@ impl Studio {
                     .items_center()
                     .justify_between()
                     .text_sm()
-                    .child(format!("{} · {}", label, id_txt))
+                    .child(crate::i18n::tf("{name} · {id}", &[("name", crate::i18n::t(&label).to_string()), ("id", id_txt)]))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.radial_sel = Some(i);
                         if let Some(it) = this.radial_cfg.as_ref().and_then(|c| c.items.get(i).cloned()) {
