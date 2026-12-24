@@ -18,6 +18,7 @@ mod glass;
 mod hotkey;
 mod instance;
 mod layout;
+mod look_file;
 mod motion;
 #[allow(dead_code)]
 mod social_links;
@@ -159,6 +160,8 @@ pub(crate) struct UndoToast {
 
 pub(crate) struct Studio {
     look: Look,
+    /// rustyfiles' `look.json` (when there is one), watched while the studio runs.
+    look_watch: crate::look_file::Watch,
     settings: Settings,
     /// set by the tray's Quit: the window close is then allowed to go through
     quitting: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -679,7 +682,7 @@ impl Render for WallpaperGhost {
 }
 
 impl Studio {
-    fn new(look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(look: Look, look_watch: crate::look_file::Watch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // frame-rust single-instance: a second launch signals our activation
         // event; this watcher brings the window forward instead of a second
         // Studio opening. Event handle comes from the guard stashed in main().
@@ -1027,6 +1030,13 @@ impl Studio {
             loop {
                 cx.background_executor().timer(Duration::from_millis(1200)).await;
                 let now = cx.background_executor().spawn(async { engine::status() }).await;
+                // rustyfiles rewrites look.json on every look change; follow it while we run
+                let look_text = this.update(cx, |this, _| this.look_watch.poll()).unwrap_or(None);
+                if let Some(text) = look_text {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.apply_look_text(text, window, cx);
+                    });
+                }
                 // folder watch, poll-style: library dir mtime changed -> rescan
                 let stamp = std::fs::metadata(library_dir())
                     .and_then(|m| m.modified())
@@ -1352,6 +1362,7 @@ impl Studio {
         let start_palette = look.palette.clone();
         let this = Studio {
             look,
+            look_watch,
             settings: settings0,
             quitting,
             focus: cx.focus_handle(),
@@ -2478,14 +2489,7 @@ impl Studio {
         // liquid way (rustyfiles' `glass::liquid(hwnd)`), over Mica classic.
         self.p.liquid = shown;
         if shown {
-            let (w, c) = glass_washes(self.p.dark, self.look.surface);
-            self.p.window_bg.a = w;
-            self.p.content_bg.a = c;
-            // Cards take a wash one step stronger than the content veil so
-            // they still read as raised surfaces over the live glass.
-            self.p.card_bg.a = (c + 0.18).min(0.92);
-            self.p.sidebar_bg.a = 0.0;
-            self.p.titlebar_bg.a = 0.0;
+            self.glass_washes_into_palette();
             window.set_background_appearance(WindowBackgroundAppearance::Transparent);
         } else {
             self.p = self.look.palette;
@@ -2493,6 +2497,29 @@ impl Studio {
         }
         sync_kit_theme(cx, &self.p);
         cx.notify();
+    }
+
+    /// The washes over HyperGlass, the way rustyfiles lays them (`theme.rs`, glass shown):
+    /// the window and content veils thin to the surface-wash strength, the sidebar and title
+    /// bar go clear, and cards keep their own fill. The look file's `card` is opaque in
+    /// rustyfiles, so text on a card stays readable over a moving picture; washing the card
+    /// down with the content veil left every label on it dim.
+    fn glass_washes_into_palette(&mut self) {
+        let (w, c) = glass_washes(self.p.dark, self.look.surface);
+        self.p.window_bg.a = w;
+        self.p.content_bg.a = c;
+        self.p.sidebar_bg.a = 0.0;
+        self.p.titlebar_bg.a = 0.0;
+    }
+
+    /// The fill of the top tab strip: over the glass it is the card colour with at least
+    /// `glass_bar_wash` opacity (rustyfiles' `bar_bg`), so the tab labels stay readable.
+    fn chrome_bar_bg(&self) -> Hsla {
+        if self.glass_shown {
+            Hsla { a: glass_bar_wash(self.look.surface), ..self.p.card_bg }
+        } else {
+            self.p.window_bg
+        }
     }
 
     fn tray_action(&mut self, action: tray::Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -2526,6 +2553,72 @@ impl Studio {
         cx.set_reduce_motion(!self.animations());
     }
 
+    /// A rewritten (or removed) `look.json`: follow it now. The file wins over the studio's own
+    /// accent/font/text settings while it is there; without it the studio returns to them.
+    fn apply_look_text(&mut self, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let build = litewall_win::session::windows_build();
+        let resolved = text
+            .as_deref()
+            .and_then(|t| serde_json::from_str::<crate::look_file::LookFile>(t).ok())
+            .map(|f| crate::look_file::resolve(&f, build))
+            .unwrap_or_else(|| {
+                let system_dark = matches!(
+                    window.appearance(),
+                    gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                );
+                crate::look_file::fallback(None, system_dark, &self.settings, build)
+            });
+        self.apply_resolved_look(resolved, window, cx);
+    }
+
+    /// Puts a resolved look on the live window: palette, theme, font, text size, material and
+    /// HyperGlass. The same path the startup goes through.
+    fn apply_resolved_look(
+        &mut self,
+        r: crate::look_file::Resolved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let want = r
+            .font_family
+            .clone()
+            .unwrap_or_else(|| self.settings.font_family.clone());
+        crate::ui_font::prepare(&want, cx);
+        let family = crate::ui_font::font(cx, &want).to_string();
+        let text_px = crate::state::rem_for_percent(
+            r.text_percent.unwrap_or(self.settings.text_percent),
+        );
+        Theme::change(if r.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+        // A fresh material or glass look: take down any glass the old look attached, so the
+        // next render attaches it again with the new numbers (or not at all).
+        if self.look.glass || r.glass {
+            self.glass.stop();
+            self.glass_started = false;
+            self.glass_shown = false;
+        }
+        self.look = Look {
+            palette: r.palette,
+            material: r.material,
+            glass: r.glass,
+            hg: r.hg,
+            hg_freeze: self.look.hg_freeze,
+            surface: r.hg[4],
+            accent_base: r.accent_base,
+            font_family: family.clone(),
+            text_px,
+        };
+        if r.glass {
+            Glass::set_look(self.look.hg, self.look.hg_freeze);
+        }
+        self.p = self.look.palette;
+        window.set_background_appearance(self.look.material);
+        sync_kit_theme(cx, &self.p);
+        crate::ui_font::apply_to_theme(cx, &family, text_px);
+        crate::app_icon::set_app_icon(r.accent_base);
+        crate::app_icon::apply_to_windows(r.accent_base);
+        cx.notify();
+    }
+
     /// The accent base colour currently worn (0xRRGGBB).
     pub(crate) fn accent_base(&self) -> u32 {
         self.look.accent_base
@@ -2548,12 +2641,7 @@ impl Studio {
         // (a rebuilt palette is classic again; restore the liquid state)
         self.p.liquid = self.glass_shown;
         if self.glass_shown {
-            let (w, c) = glass_washes(dark, self.look.surface);
-            self.p.window_bg.a = w;
-            self.p.content_bg.a = c;
-            self.p.card_bg.a = (c + 0.18).min(0.92);
-            self.p.sidebar_bg.a = 0.0;
-            self.p.titlebar_bg.a = 0.0;
+            self.glass_washes_into_palette();
         }
         sync_kit_theme(cx, &self.p);
         crate::app_icon::set_app_icon(base);
@@ -6026,7 +6114,7 @@ impl Render for Studio {
             // overflow. No giant filled tab blocks: the active tab is
             // text + a 2px accent underline, so the row reads calm.
             .child(
-                TitleBar::new().bg(p.window_bg).child(
+                TitleBar::new().bg(self.chrome_bar_bg()).child(
                     h_flex()
                         .w_full()
                         .h(px(38.))
@@ -6349,32 +6437,12 @@ impl Render for Studio {
     }
 }
 
-/// rustyfiles' own settings.toml (`%APPDATA%\rustyfiles\settings.toml`): the `theme` and
-/// `backdrop` keys decide how the studio looks.
-fn rustyfiles_settings() -> String {
-    std::env::var_os("APPDATA")
-        .map(|a| PathBuf::from(a).join("rustyfiles").join("settings.toml"))
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_default()
-}
-
-fn settings_value(text: &str, key: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let (k, v) = line.split_once('=')?;
-        (k.trim() == key).then(|| v.trim().trim_matches('"').to_string())
-    })
-}
-
-fn settings_u32(text: &str, key: &str) -> Option<u32> {
-    settings_value(text, key)?.trim().parse().ok()
-}
-
-fn settings_bool(text: &str, key: &str) -> Option<bool> {
-    match settings_value(text, key)?.trim() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
+/// The value after `--flag` in the argument list (`--theme dark`), when present.
+fn flag_value(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 /// rustyfiles' surface wash over HyperGlass (`theme::glass_washes` there, and in HyperTask):
@@ -6395,6 +6463,12 @@ fn glass_washes(dark: bool, surface: u8) -> (f32, f32) {
         let t = (v - 50.0) / 50.0;
         (lerp(w50, w100, t), lerp(c50, c100, t))
     }
+}
+
+/// The opacity of a bar over HyperGlass (rustyfiles' `glass_bar_wash`): 0.40 at surface 0,
+/// 0.55 at the default 50 and 0.70 at 100, so a bar's text reads whatever picture is behind.
+fn glass_bar_wash(surface: u8) -> f32 {
+    0.40 + 0.30 * f32::from(surface.min(100)) / 100.0
 }
 
 /// Brings the studio window back from the tray (or the taskbar) and to the front.
@@ -6448,18 +6522,6 @@ fn hwnd_of(window: &Window) -> isize {
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
         _ => 0,
-    }
-}
-
-/// The window material rustyfiles asks for. `glass` is rustyfiles' own HyperGlass lens (rf-glass)
-/// which the studio does not draw; it falls back to Mica, the material its palette washes are
-/// made for.
-fn material(name: &str) -> WindowBackgroundAppearance {
-    match name {
-        "acrylic" => WindowBackgroundAppearance::Blurred,
-        "tabbed" => WindowBackgroundAppearance::MicaAltBackdrop,
-        "none" | "solid" => WindowBackgroundAppearance::Opaque,
-        _ => WindowBackgroundAppearance::MicaBackdrop,
     }
 }
 
@@ -6758,55 +6820,63 @@ fn main() {
     }
     // frame-rust log discipline: cap studio.log at 2 MiB (rotated once here).
     updater::rotate_studio_log(2 * 1024 * 1024);
+    // rustyfiles starts add-ons with `--theme <system|light|dark|black> --lang <code>`;
+    // the look file (when rustyfiles wrote one) is read first, the flag is its fallback.
+    let theme_arg = flag_value(&args, "--theme");
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             // Inal Sans registers lazily when the setting (or the font
             // list) names it — no boot-time register_fonts (RF story).
-            let rusty_text = rustyfiles_settings();
-            let text = rusty_text.as_str();
-            // studio settings: accent + font + text size (RustyFiles' story)
             let ui_settings = load_settings();
-            let accent_base = crate::state::parse_hex_color(&ui_settings.accent_color);
-            let p = Palette::of_accent(
-                &settings_value(text, "theme").unwrap_or_else(|| "dark".into()),
-                accent_base,
+            // The look: rustyfiles' look.json when there is one (the add-on list's rule: the
+            // theme, accent, font, text size, material and HyperGlass come from it), else the
+            // --theme argument (`system` = Windows' own light/dark) with the studio's own
+            // accent/font/text settings.
+            let build = litewall_win::session::windows_build();
+            let look_path = crate::look_file::resolve_path(
+                std::env::var_os("RUSTYFILES_LOOK").as_deref(),
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                    .as_deref(),
             );
-            let (accent_base, font_family, text_px) = {
-                let base = accent_base.unwrap_or(if p.dark { 0x2DD4BF } else { 0x0F766E });
-                crate::ui_font::prepare(&ui_settings.font_family, cx);
-                let fam = crate::ui_font::font(cx, &ui_settings.font_family).to_string();
-                let px = crate::state::rem_for_percent(ui_settings.text_percent);
-                (base, fam, px)
+            let resolved = match look_path.as_deref().and_then(crate::look_file::load) {
+                Some(f) => crate::look_file::resolve(&f, build),
+                None => {
+                    let system_dark = matches!(
+                        cx.window_appearance(),
+                        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                    );
+                    crate::look_file::fallback(theme_arg.as_deref(), system_dark, &ui_settings, build)
+                }
             };
-            Theme::change(
-                if p.dark { ThemeMode::Dark } else { ThemeMode::Light },
-                None,
-                cx,
+            let want_font = resolved
+                .font_family
+                .clone()
+                .unwrap_or_else(|| ui_settings.font_family.clone());
+            crate::ui_font::prepare(&want_font, cx);
+            let font_family = crate::ui_font::font(cx, &want_font).to_string();
+            let text_px = crate::state::rem_for_percent(
+                resolved.text_percent.unwrap_or(ui_settings.text_percent),
             );
+            let p = resolved.palette;
+            Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
             sync_kit_theme(cx, &p);
             crate::ui_font::apply_to_theme(cx, &font_family, text_px);
-            let backdrop = settings_value(text, "backdrop").unwrap_or_else(|| "mica".into());
-            // rustyfiles' HyperGlass look, 0-100 each; its defaults for keys the file lacks
-            let hg = [
-                settings_u32(text, "hg_frost").unwrap_or(52) as u8,
-                settings_u32(text, "hg_tint").unwrap_or(50) as u8,
-                settings_u32(text, "hg_refraction").unwrap_or(67) as u8,
-                settings_u32(text, "hg_saturation").unwrap_or(62) as u8,
-                settings_u32(text, "hg_surface").unwrap_or(50) as u8,
-            ];
             let look = Look {
                 palette: p,
-                material: material(&backdrop),
-                glass: backdrop == "glass",
-                hg,
-                hg_freeze: settings_bool(text, "hg_freeze_behind").unwrap_or(false),
-                surface: hg[4],
-                accent_base,
+                material: resolved.material,
+                glass: resolved.glass,
+                hg: resolved.hg,
+                hg_freeze: false,
+                surface: resolved.hg[4],
+                accent_base: resolved.accent_base,
                 font_family: font_family.clone(),
                 text_px,
             };
+            let look_watch = crate::look_file::Watch::new(look_path);
             cx.on_window_closed(|cx, _| {
                 glass::detach_attached();
                 cx.quit();
@@ -6828,7 +6898,7 @@ fn main() {
             titlebar.title = Some("RustyWallpaper".into());
             options.titlebar = Some(titlebar);
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Studio::new(look, window, cx))
+                cx.new(|cx| Studio::new(look, look_watch, window, cx))
             })
                 .detach_and_log_err(cx);
         });
