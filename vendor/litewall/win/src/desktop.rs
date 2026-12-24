@@ -127,6 +127,8 @@ fn class_name(hwnd: HWND) -> String {
 
 struct Inventory {
     shells: Vec<HWND>,
+    /// Visible Progman windows, decided together with the DefView owner (see pick_progman).
+    progmans: Vec<HWND>,
     progs: u32,
     views: u32,
     owner: HWND,
@@ -137,19 +139,16 @@ unsafe extern "system" fn collect_shells(hwnd: HWND, opaque: LPARAM) -> windows:
     let class = class_name(hwnd);
     // RustyFiles' shell leaves a hidden Progman of its own behind, so only a visible
     // Progman is a shell: the hidden one would make the desktop "ambiguous".
-    // ShellAppRuntime's bare Progman is also reported visible by IsWindowVisible
-    // on this machine, yet it has no SHELLDLL_DefView child and its owner is not a
-    // supported shell process. Count a Progman only when it owns a DefView; a bare
-    // Progman is not an alternative shell candidate.
+    // A visible bare Progman is decided later: ShellAppRuntime reports one visible
+    // without a DefView, while on Windows 10 the real shell Progman has no DefView after
+    // Explorer (or RustyFiles) moved it into a WorkerW. Only the process that owns the
+    // DefView counts as a shell Progman (see pick_progman).
     let progman = class == "Progman"
         && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool();
     if class == "WorkerW" || progman {
         inventory.shells.push(hwnd);
-        if progman && !owns_defview(hwnd) {
-            return windows::core::BOOL(1);
-        }
         if progman {
-            inventory.progs += 1;
+            inventory.progmans.push(hwnd);
         }
     }
     windows::core::BOOL(1)
@@ -167,6 +166,30 @@ fn owns_defview(owner: HWND) -> bool {
         child = unsafe { GetWindow(window, GW_HWNDNEXT) }.ok();
     }
     false
+}
+
+/// Chooses the shell Progman among visible ones from `(window, owns_defview, process_id)`.
+/// Returns the number of Progmans that are shell candidates and the one to use.
+///
+/// A Progman that owns the DefView always counts (Windows 11 raised desktop, and
+/// Explorer/RustyFiles before the first 0x052C). On Windows 10 and Windows 11 <= 23H2 the
+/// DefView moves into a top-level WorkerW when any wallpaper app asks for one, leaving the
+/// shell Progman visible with no child view; it still counts when its process is the one
+/// that owns the DefView. A bare Progman of another process (ShellAppRuntime's, which
+/// RustyFiles leaves visible without a DefView) is not a shell candidate.
+fn pick_progman(candidates: &[(HWND, bool, u32)], view_pid: u32) -> (u32, HWND) {
+    let mut count = 0u32;
+    let mut chosen = HWND::default();
+    for (window, owns_defview, pid) in candidates {
+        let same_process = *pid != 0 && *pid == view_pid;
+        if *owns_defview || same_process {
+            count += 1;
+            if chosen.0.is_null() {
+                chosen = *window;
+            }
+        }
+    }
+    (count, chosen)
 }
 
 unsafe extern "system" fn count_monitors(
@@ -450,6 +473,7 @@ pub fn inspect_topology(prepare_host: bool) -> Topology {
     topology.sdr = crate::mapping::all_active_sdr();
     let mut inventory = Inventory {
         shells: Vec::new(),
+        progmans: Vec::new(),
         progs: 0,
         views: 0,
         owner: HWND::default(),
@@ -461,9 +485,6 @@ pub fn inspect_topology(prepare_host: bool) -> Topology {
         );
     }
     for shell in &inventory.shells {
-        if class_name(*shell) == "Progman" && owns_defview(*shell) {
-            topology.progman = *shell;
-        }
         let mut child = unsafe { GetWindow(*shell, GW_CHILD) }.ok();
         while let Some(window) = child.filter(|value| !value.0.is_null()) {
             if class_name(window) == "SHELLDLL_DefView" {
@@ -474,6 +495,26 @@ pub fn inspect_topology(prepare_host: bool) -> Topology {
             child = unsafe { GetWindow(window, GW_HWNDNEXT) }.ok();
         }
     }
+    let mut view_pid = 0u32;
+    if !topology.defview.0.is_null() {
+        unsafe {
+            GetWindowThreadProcessId(topology.defview, Some(&mut view_pid));
+        }
+    }
+    let candidates: Vec<(HWND, bool, u32)> = inventory
+        .progmans
+        .iter()
+        .map(|progman| {
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(*progman, Some(&mut pid));
+            }
+            (*progman, owns_defview(*progman), pid)
+        })
+        .collect();
+    let (progs, progman) = pick_progman(&candidates, view_pid);
+    inventory.progs = progs;
+    topology.progman = progman;
     if inventory.progs != 1
         || inventory.views != 1
         || topology.progman.0.is_null()
@@ -484,10 +525,8 @@ pub fn inspect_topology(prepare_host: bool) -> Topology {
         return topology;
     }
     let mut pid = 0u32;
-    let mut view_pid = 0u32;
     unsafe {
         GetWindowThreadProcessId(topology.progman, Some(&mut pid));
-        GetWindowThreadProcessId(topology.defview, Some(&mut view_pid));
     }
     topology.pid = pid;
     let image = executable_name(pid);
@@ -1250,10 +1289,11 @@ pub const CONTROLLER_CLASS: &str = "QuietWallRuntimeController";
 #[cfg(test)]
 mod tests {
     use super::{
-        cover, is_desktop_shell_overlay, is_non_app_toolwindow, supported_shell_process,
+        cover, is_desktop_shell_overlay, is_non_app_toolwindow, pick_progman,
+        supported_shell_process,
     };
     use litewall_core::coverage::Rect;
-    use windows::Win32::Foundation::{HANDLE, RECT};
+    use windows::Win32::Foundation::{HANDLE, HWND, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, RemovePropW, SetPropW, HWND_MESSAGE, WINDOW_EX_STYLE,
         WINDOW_STYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
@@ -1289,6 +1329,29 @@ mod tests {
                 bottom: 2160,
             }
         ));
+    }
+
+    #[test]
+    fn shell_progman_follows_the_defview_on_win10_and_win11_layouts() {
+        let fake = |n: usize| HWND(n as *mut core::ffi::c_void);
+        // Windows 11 raised desktop: Progman owns the DefView.
+        let (count, chosen) = pick_progman(&[(fake(1), true, 100)], 100);
+        assert_eq!((count, chosen), (1, fake(1)));
+        // Windows 10 classic after 0x052C: the DefView sits in a WorkerW of the same process
+        // and Progman is visible with no child.
+        let (count, chosen) = pick_progman(&[(fake(1), false, 100)], 100);
+        assert_eq!((count, chosen), (1, fake(1)));
+        // ShellAppRuntime's bare Progman belongs to another process and is not a shell.
+        let (count, chosen) = pick_progman(&[(fake(9), false, 200)], 100);
+        assert_eq!(count, 0);
+        assert!(chosen.0.is_null());
+        // Bare ShellAppRuntime beside the real Windows 10 shell Progman.
+        let (count, chosen) =
+            pick_progman(&[(fake(9), false, 200), (fake(1), false, 100)], 100);
+        assert_eq!((count, chosen), (1, fake(1)));
+        // Two candidate Progmans stay ambiguous instead of guessing.
+        let (count, _) = pick_progman(&[(fake(1), true, 100), (fake(2), false, 100)], 100);
+        assert_eq!(count, 2);
     }
 
     #[test]
