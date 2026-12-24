@@ -127,6 +127,23 @@ fn next_due(due: Instant, now: Instant, period: Duration) -> Instant {
     }
 }
 
+/// Indices of the surfaces one renderer paints this frame: its visible monitors only, the
+/// monitor holding the cursor first when that monitor is visible, then the rest in order.
+/// Empty when every monitor of the renderer is covered.
+fn visible_outputs<'a>(
+    count: usize,
+    cursor: Option<usize>,
+    renderer: usize,
+    renderer_of: impl Fn(usize) -> usize + 'a,
+    covered: impl Fn(usize) -> bool + 'a,
+) -> impl Iterator<Item = usize> + 'a {
+    let visible =
+        move |index: usize| index < count && renderer_of(index) == renderer && !covered(index);
+    let lead = cursor.filter(|index| *index < count && visible(*index));
+    lead.into_iter()
+        .chain((0..count).filter(move |index| Some(*index) != lead && visible(*index)))
+}
+
 fn build_renderer(
     gpu: &GpuContext,
     path: &std::path::Path,
@@ -316,18 +333,18 @@ impl SceneSession {
                 .and_then(|(at, x, y)| (at == index).then_some((x, y)))
         };
         for (renderer_index, renderer) in self.renderers.iter().enumerate() {
-            let visible = |index: &usize| {
-                self.surfaces[*index].renderer == renderer_index && !self.surfaces[*index].covered
-            };
-            if !(0..self.surfaces.len()).any(|index| visible(&index)) {
+            let mut order = visible_outputs(
+                self.surfaces.len(),
+                self.cursor.map(|(index, ..)| index),
+                renderer_index,
+                |index| self.surfaces[index].renderer,
+                |index| self.surfaces[index].covered,
+            )
+            .peekable();
+            if order.peek().is_none() {
                 continue;
             }
-            let lead = self.cursor.map(|(index, ..)| index).filter(visible);
-            let others = (0..self.surfaces.len()).filter(|index| Some(*index) != lead);
-            let outputs = lead
-                .into_iter()
-                .chain(others.filter(visible))
-                .map(|index| (&self.surfaces[index].surface, cursor_on(index)));
+            let outputs = order.map(|index| (&self.surfaces[index].surface, cursor_on(index)));
             SceneMonitorSurface::render_scene_frame(&self.gpu, renderer, self.elapsed, outputs);
         }
     }
@@ -552,5 +569,40 @@ mod tests {
         assert_eq!(next_due(due, late, period), due + period);
         let stalled = due + Duration::from_secs(5);
         assert_eq!(next_due(due, stalled, period), stalled + period);
+    }
+
+    #[test]
+    fn covered_monitors_are_skipped_and_the_cursor_monitor_leads() {
+        let renderers = [0, 0, 0];
+        let covered = [true, false, false];
+        let order = |covered: &[bool], cursor: Option<usize>, renderer: usize| {
+            visible_outputs(
+                renderers.len(),
+                cursor,
+                renderer,
+                |index| renderers[index],
+                |index| covered[index],
+            )
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&covered, Some(0), 0), vec![1, 2]);
+        assert_eq!(order(&covered, Some(2), 0), vec![2, 1]);
+        assert!(order(&[true, true, true], Some(1), 0).is_empty());
+
+        let split = [0, 1, 0];
+        let order = |covered: &[bool], cursor: Option<usize>, renderer: usize| {
+            visible_outputs(
+                split.len(),
+                cursor,
+                renderer,
+                |index| split[index],
+                |index| covered[index],
+            )
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&[false, false, false], Some(1), 0), vec![0, 2]);
+        assert_eq!(order(&[true, false, true], Some(0), 0), Vec::<usize>::new());
+        assert_eq!(order(&[true, false, false], Some(0), 0), vec![2]);
+        assert_eq!(order(&[false, false, false], Some(1), 1), vec![1]);
     }
 }
