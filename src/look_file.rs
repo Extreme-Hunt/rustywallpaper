@@ -9,8 +9,9 @@
 //! `<add-ons folder>`). Without it the studio keeps its own settings and follows the system's
 //! light/dark preference.
 //!
-//! The language is read and kept, but the studio has no translations yet, so English is the
-//! fallback the list's rule allows.
+//! The language picks the studio's UI translation (Turkish, German, Spanish, French,
+//! Portuguese, Russian, Chinese, Japanese, Hindi, Malayalam or Gujarati); English is the
+//! fallback when the file names a language the studio does not have.
 //!
 //! A RustyFiles from before the file existed (1.3.3 and earlier) writes none: then the
 //! handful of top-level keys in `%APPDATA%\rustyfiles\settings.toml` that make up the look
