@@ -50,11 +50,11 @@
 <a id="install"></a>
 ## इंस्टॉल
 
-**Windows 10 (संस्करण 2004 या नया) या Windows 11, x64, Direct3D 11 GPU के साथ।** वेब वॉलपेपर WebView2 का उपयोग करते हैं। [v0.5.1 रिलीज](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.1) से डाउनलोड करें:
+**Windows 10 (संस्करण 2004 या नया) या Windows 11, x64, Direct3D 11 GPU के साथ।** वेब वॉलपेपर WebView2 का उपयोग करते हैं। [v0.5.2 रिलीज](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.2) से डाउनलोड करें:
 
-| [इंस्टॉलर](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-setup-x64.exe) | [Zip](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-x64.zip) |
+| [इंस्टॉलर](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-setup-x64.exe) | [Zip](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-x64.zip) |
 |---|---|
-| `rustywallpaper-0.5.1-setup-x64.exe` | `rustywallpaper-0.5.1-x64.zip` |
+| `rustywallpaper-0.5.2-setup-x64.exe` | `rustywallpaper-0.5.2-x64.zip` |
 | प्रति-उपयोगकर्ता `%LOCALAPPDATA%\Programs\RustyWallpaper` पर इंस्टॉल करें, स्टार्ट मेनू शॉर्टकट, वैकल्पिक डेस्कटॉप आइकन और एक अनइंस्टॉल प्रविष्टि। कोई व्यवस्थापक अधिकार नहीं. | कहीं भी अनज़िप करें और `rustywallpaper.exe` चलाएँ। `rustywallpaper.exe` और `rustywallpaper-engine.exe` को एक साथ रखें; स्टूडियो स्वयं इंजन शुरू करता है। |
 
 `%LOCALAPPDATA%\RustyWallpaper` में आपकी लाइब्रेरी और सेटिंग्स अनइंस्टॉल से बच जाती हैं। बायनेरिज़ कोड-हस्ताक्षरित नहीं हैं, इसलिए SmartScreen एक बार पूछ सकता है।
@@ -171,7 +171,7 @@
 cargo build --release
 ```
 
-`rustywallpaper.exe` (स्टूडियो, रूट पैकेज) और `rustywallpaper-engine.exe` (`litewall-runtime`) बनते हैं। `python tools/make_installer.py --version 0.5.1` इन दो बाइनरी से सेटअप exe बनाता है (Inno Setup 6 चाहिए); `python tools/package_addon.py` zip बनाता है। `--selector`, `--resident`, `--export-setup` और `--import-setup` स्टूडियो के फ़्लैग हैं; `rustywallpaper-engine.exe --status` बिल्ड और हालत छापता है और `--help` इंजन की कमांड गिनाता है।
+`rustywallpaper.exe` (स्टूडियो, रूट पैकेज) और `rustywallpaper-engine.exe` (`litewall-runtime`) बनते हैं। `python tools/make_installer.py --version 0.5.2` इन दो बाइनरी से सेटअप exe बनाता है (Inno Setup 6 चाहिए); `python tools/package_addon.py` zip बनाता है। `--selector`, `--resident`, `--export-setup` और `--import-setup` स्टूडियो के फ़्लैग हैं; `rustywallpaper-engine.exe --status` बिल्ड और हालत छापता है और `--help` इंजन की कमांड गिनाता है।
 
 ## कम्युनिटी
 

@@ -50,11 +50,11 @@
 <a id="install"></a>
 ## Installation
 
-**Windows 10 (version 2004 ou ultérieure) ou Windows 11, x64, avec un GPU Direct3D 11.** Les fonds d'écran Web utilisent WebView2. Téléchargez depuis la [version v0.5.1](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.1) :
+**Windows 10 (version 2004 ou ultérieure) ou Windows 11, x64, avec un GPU Direct3D 11.** Les fonds d'écran Web utilisent WebView2. Téléchargez depuis la [version v0.5.2](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.2) :
 
-| [Programme d'installation](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-setup-x64.exe) | [Zip](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-x64.zip) |
+| [Programme d'installation](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-setup-x64.exe) | [Zip](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-x64.zip) |
 |---|---|
-| `rustywallpaper-0.5.1-setup-x64.exe` | `rustywallpaper-0.5.1-x64.zip` |
+| `rustywallpaper-0.5.2-setup-x64.exe` | `rustywallpaper-0.5.2-x64.zip` |
 | Installation par utilisateur sur `%LOCALAPPDATA%\Programs\RustyWallpaper`, raccourci du menu Démarrer, icône de bureau facultative et entrée de désinstallation. Aucun droit d'administrateur. | Décompressez n'importe où et exécutez `rustywallpaper.exe`. Gardez `rustywallpaper.exe` et `rustywallpaper-engine.exe` ensemble ; le studio démarre le moteur lui-même. |
 
 Votre bibliothèque et vos paramètres dans `%LOCALAPPDATA%\RustyWallpaper` sont conservés après une désinstallation. Les binaires ne sont pas signés, donc SmartScreen peut le demander une seule fois.
@@ -171,7 +171,7 @@ Vraie scène Wallpaper Engine : « Stray Feline » (Workshop 3085606089 : 13 cal
 cargo build --release
 ```
 
-Produit `rustywallpaper.exe` (le studio, paquet racine) et `rustywallpaper-engine.exe` (`litewall-runtime`). `python tools/make_installer.py --version 0.5.1` construit l'exe d'installation à partir de ces deux binaires (demande Inno Setup 6) ; `python tools/package_addon.py` construit le zip. `--selector`, `--resident`, `--export-setup` et `--import-setup` sont les options du studio ; `rustywallpaper-engine.exe --status` affiche la version et l'état, `--help` liste les commandes du moteur.
+Produit `rustywallpaper.exe` (le studio, paquet racine) et `rustywallpaper-engine.exe` (`litewall-runtime`). `python tools/make_installer.py --version 0.5.2` construit l'exe d'installation à partir de ces deux binaires (demande Inno Setup 6) ; `python tools/package_addon.py` construit le zip. `--selector`, `--resident`, `--export-setup` et `--import-setup` sont les options du studio ; `rustywallpaper-engine.exe --status` affiche la version et l'état, `--help` liste les commandes du moteur.
 
 ## Communauté
 

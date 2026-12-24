@@ -4313,14 +4313,14 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "litewall-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "windows-core 0.62.2",
 ]
 
 [[package]]
 name = "litewall-media"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "litewall-core",
  "litewall-win",
@@ -4330,7 +4330,7 @@ dependencies = [
 
 [[package]]
 name = "litewall-runtime"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "frame-audio",
  "frame-render",
@@ -4346,7 +4346,7 @@ dependencies = [
 
 [[package]]
 name = "litewall-win"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "image",
  "litewall-core",
@@ -6601,7 +6601,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustywallpaper"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "embed-resource",
  "gpui-kit",

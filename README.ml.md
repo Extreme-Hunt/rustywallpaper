@@ -50,11 +50,11 @@
 <a id="install"></a>
 ## ഇൻസ്റ്റാൾ
 
-**Windows 10 (പതിപ്പ് 2004 അല്ലെങ്കിൽ പുതിയത്) അല്ലെങ്കിൽ Windows 11, x64, Direct3D 11 GPU.** വെബ് വാൾപേപ്പറുകൾ WebView2 ഉപയോഗിക്കുന്നു. [v0.5.1 റിലീസ്](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.1) നിന്ന് ഡൗൺലോഡ് ചെയ്യുക:
+**Windows 10 (പതിപ്പ് 2004 അല്ലെങ്കിൽ പുതിയത്) അല്ലെങ്കിൽ Windows 11, x64, Direct3D 11 GPU.** വെബ് വാൾപേപ്പറുകൾ WebView2 ഉപയോഗിക്കുന്നു. [v0.5.2 റിലീസ്](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.2) നിന്ന് ഡൗൺലോഡ് ചെയ്യുക:
 
-| [ഇൻസ്റ്റാളർ](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-setup-x64.exe) | [Zip](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-x64.zip) |
+| [ഇൻസ്റ്റാളർ](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-setup-x64.exe) | [Zip](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-x64.zip) |
 |---|---|
-| `rustywallpaper-0.5.1-setup-x64.exe` | `rustywallpaper-0.5.1-x64.zip` |
+| `rustywallpaper-0.5.2-setup-x64.exe` | `rustywallpaper-0.5.2-x64.zip` |
 | ഓരോ ഉപയോക്താവിനും `%LOCALAPPDATA%\Programs\RustyWallpaper`-ലേക്ക് ഇൻസ്റ്റാൾ ചെയ്യുക, ആരംഭ മെനു കുറുക്കുവഴി, ഓപ്ഷണൽ ഡെസ്ക്ടോപ്പ് ഐക്കൺ, ഒരു അൺഇൻസ്റ്റാൾ എൻട്രി. അഡ്മിനിസ്ട്രേറ്റർ അവകാശങ്ങളില്ല. | എവിടെയും അൺസിപ്പ് ചെയ്‌ത് `rustywallpaper.exe` പ്രവർത്തിപ്പിക്കുക. `rustywallpaper.exe`, `rustywallpaper-engine.exe` എന്നിവ ഒരുമിച്ച് സൂക്ഷിക്കുക; സ്റ്റുഡിയോ എഞ്ചിൻ തന്നെ ആരംഭിക്കുന്നു. |
 
 `%LOCALAPPDATA%\RustyWallpaper`-ലെ നിങ്ങളുടെ ലൈബ്രറിയും ക്രമീകരണങ്ങളും ഒരു അൺഇൻസ്റ്റാളിനെ അതിജീവിക്കും. ബൈനറികൾ കോഡ്-സൈൻ ചെയ്തിട്ടില്ല, അതിനാൽ SmartScreen ഒരിക്കൽ ചോദിച്ചേക്കാം.
@@ -171,7 +171,7 @@
 cargo build --release
 ```
 
-`rustywallpaper.exe` (സ്റ്റുഡിയോ, റൂട്ട് പാക്കേജ്), `rustywallpaper-engine.exe` (`litewall-runtime`) എന്നിവ ഉണ്ടാകും. `python tools/make_installer.py --version 0.5.1` ഈ രണ്ട് ബൈനറികളിൽ നിന്ന് സെറ്റപ്പ് exe ഉണ്ടാക്കുന്നു (Inno Setup 6 വേണം); `python tools/package_addon.py` zip ഉണ്ടാക്കുന്നു. `--selector`, `--resident`, `--export-setup`, `--import-setup` എന്നിവ സ്റ്റുഡിയോയുടെ ഫ്ലാഗുകളാണ്; `rustywallpaper-engine.exe --status` നിർമ്മാണവും നിലയും അച്ചടിക്കുന്നു, `--help` എൻജിന്റെ കമാൻഡുകൾ കാണിക്കുന്നു.
+`rustywallpaper.exe` (സ്റ്റുഡിയോ, റൂട്ട് പാക്കേജ്), `rustywallpaper-engine.exe` (`litewall-runtime`) എന്നിവ ഉണ്ടാകും. `python tools/make_installer.py --version 0.5.2` ഈ രണ്ട് ബൈനറികളിൽ നിന്ന് സെറ്റപ്പ് exe ഉണ്ടാക്കുന്നു (Inno Setup 6 വേണം); `python tools/package_addon.py` zip ഉണ്ടാക്കുന്നു. `--selector`, `--resident`, `--export-setup`, `--import-setup` എന്നിവ സ്റ്റുഡിയോയുടെ ഫ്ലാഗുകളാണ്; `rustywallpaper-engine.exe --status` നിർമ്മാണവും നിലയും അച്ചടിക്കുന്നു, `--help` എൻജിന്റെ കമാൻഡുകൾ കാണിക്കുന്നു.
 
 ## കമ്മ്യൂണിറ്റി
 

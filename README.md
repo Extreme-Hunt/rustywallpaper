@@ -49,11 +49,11 @@
 
 ## Install
 
-**Windows 10 (version 2004 or newer) or Windows 11, x64, with a Direct3D 11 GPU.** Web wallpapers use WebView2. Download from the [v0.5.1 release](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.1):
+**Windows 10 (version 2004 or newer) or Windows 11, x64, with a Direct3D 11 GPU.** Web wallpapers use WebView2. Download from the [v0.5.2 release](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.2):
 
-| [Installer](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-setup-x64.exe) | [Portable zip](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-x64.zip) |
+| [Installer](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-setup-x64.exe) | [Portable zip](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-x64.zip) |
 |---|---|
-| `rustywallpaper-0.5.1-setup-x64.exe` | `rustywallpaper-0.5.1-x64.zip` |
+| `rustywallpaper-0.5.2-setup-x64.exe` | `rustywallpaper-0.5.2-x64.zip` |
 | Per-user install to `%LOCALAPPDATA%\Programs\RustyWallpaper`, Start menu shortcut, optional desktop icon and an uninstall entry. No administrator rights. | Unzip anywhere and run `rustywallpaper.exe`. Keep `rustywallpaper.exe` and `rustywallpaper-engine.exe` together; the studio starts the engine itself. |
 
 Your library and settings in `%LOCALAPPDATA%\RustyWallpaper` survive an uninstall. The binaries are not code-signed, so SmartScreen may ask once.
@@ -93,6 +93,18 @@ Your library and settings in `%LOCALAPPDATA%\RustyWallpaper` survive an uninstal
 - **Lighter copies.** Make a lighter ffmpeg copy for oversized videos and play that instead.
 - **Undo mistakes.** Deleting or clearing a playlist, removing a playlist item and Reset defaults leave a six-second Undo toast.
 - **Keep a setup portable.** Assign wallpapers, save a playlist, export a setup file and import it on another PC. The update check only reports a newer version; nothing downloads or installs itself.
+
+### New in 0.5.2
+
+- The whole studio speaks 12 languages: Turkish, German, Spanish, French, Brazilian Portuguese, Russian, Simplified and Traditional Chinese, Japanese, Hindi, Malayalam and Gujarati. It follows `look.json`'s `language`, then `--lang`, then Windows; unknown languages fall back to English.
+- The studio follows rustyfiles' `look.json`: theme and colours, accent, font and text size, language, window material and HyperGlass. Without a file it still reads an older RustyFiles `settings.toml`. Windows 10 2004 and newer is supported, with a solid window where Mica is not available.
+- Web and scene wallpapers pause while windows cover them, and a fully covered output advances no frames. Visible monitors in one renderer share a decode and a single advance.
+- The selected glass tab gets a clearer lens and sits flat when the window is maximized.
+- Lighter copies encode at below-normal priority on half the cores, and a confirm appears before a copy is made when asked.
+- Live cost reports the engine's own CPU and private memory as a share of this PC, with total RAM and core count.
+- Diagnostics: `studio.log`, `crash.log` and `glass.log`, an Open log folder button, and GitHub bug and feature forms.
+- Windows 10 classic shell detection is fixed, so a Progman that lost its DefView still counts as the shell.
+- The README has a new front page with a logo, screenshots and highlights, translated into all 12 languages.
 
 ### New in 0.5.1
 
@@ -166,7 +178,7 @@ Real Wallpaper Engine scene: "Stray Feline" (Workshop 3085606089: 13 layers, 2 e
 cargo build --release
 ```
 
-Produces `rustywallpaper.exe` (studio, the root package) and `rustywallpaper-engine.exe` (`litewall-runtime`). `python tools/make_installer.py --version 0.5.1` builds the setup exe from those two binaries (needs Inno Setup 6); `python tools/package_addon.py` builds the zip. `--selector`, `--resident`, `--export-setup` and `--import-setup` are the studio's flags; `rustywallpaper-engine.exe --status` prints the build and state and `--help` lists the engine's verbs.
+Produces `rustywallpaper.exe` (studio, the root package) and `rustywallpaper-engine.exe` (`litewall-runtime`). `python tools/make_installer.py --version 0.5.2` builds the setup exe from those two binaries (needs Inno Setup 6); `python tools/package_addon.py` builds the zip. `--selector`, `--resident`, `--export-setup` and `--import-setup` are the studio's flags; `rustywallpaper-engine.exe --status` prints the build and state and `--help` lists the engine's verbs.
 
 ## Community
 

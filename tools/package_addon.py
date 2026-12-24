@@ -5,7 +5,7 @@ The release gate applies: this script only *prepares* the artifact.
 It never uploads, tags, or pushes. Run it after a release build:
 
     python tools/package_addon.py            # uses F:/rw-target-f exes
-    python tools/package_addon.py --version 0.5.1
+    python tools/package_addon.py --version 0.5.2
 
 Output: dist/rustywallpaper-<version>-x64.zip (studio exe at the zip
 root named rustywallpaper.exe, engine beside it) and a printed JSON
@@ -27,7 +27,7 @@ RELEASE = os.path.join(TARGET, "release")
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", default="0.5.1")
+    ap.add_argument("--version", default="0.5.2")
     ap.add_argument("--out", default=os.path.join(ROOT, "dist"))
     args = ap.parse_args()
     studio = os.path.join(RELEASE, "rustywallpaper.exe")

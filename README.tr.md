@@ -50,11 +50,11 @@
 <a id="install"></a>
 ## Kurulum
 
-**Windows 10 (sürüm 2004 veya daha yeni) veya Direct3D 11 GPU ile Windows 11, x64.** Web duvar kağıtları WebView2 kullanır. [v0.5.1 sürümünden](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.1) indirin:
+**Windows 10 (sürüm 2004 veya daha yeni) veya Direct3D 11 GPU ile Windows 11, x64.** Web duvar kağıtları WebView2 kullanır. [v0.5.2 sürümünden](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.2) indirin:
 
-| [Kurulum dosyası](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-setup-x64.exe) | [Zip](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-x64.zip) |
+| [Kurulum dosyası](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-setup-x64.exe) | [Zip](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-x64.zip) |
 |---|---|
-| `rustywallpaper-0.5.1-setup-x64.exe` | `rustywallpaper-0.5.1-x64.zip` |
+| `rustywallpaper-0.5.2-setup-x64.exe` | `rustywallpaper-0.5.2-x64.zip` |
 | `%LOCALAPPDATA%\Programs\RustyWallpaper`'ye kullanıcı başına kurulum, Başlat menüsü kısayolu, isteğe bağlı masaüstü simgesi ve kaldırma girişi. Yönetici hakları yok. | `rustywallpaper.exe`'yi herhangi bir yerde açın ve çalıştırın. `rustywallpaper.exe` ve `rustywallpaper-engine.exe`'yi bir arada tutun; stüdyo motoru kendisi başlatır. |
 
 `%LOCALAPPDATA%\RustyWallpaper` içindeki kitaplığınız ve ayarlarınız kaldırmadan sonra da korunur. İkili dosyalar imzalı olmadığı için SmartScreen bir kez sorabilir.
@@ -171,7 +171,7 @@ Gerçek Wallpaper Engine sahnesi: "Stray Feline" (Atölye 3085606089: 13 katman,
 cargo build --release
 ```
 
-`rustywallpaper.exe` (stüdyo, kök paket) ve `rustywallpaper-engine.exe` (`litewall-runtime`) üretilir. `python tools/make_installer.py --version 0.5.1` bu iki dosyadan kurulum exe'sini oluşturur (Inno Setup 6 gerekir); `python tools/package_addon.py` zip dosyasını oluşturur. `--selector`, `--resident`, `--export-setup` ve `--import-setup` stüdyonun bayraklarıdır; `rustywallpaper-engine.exe --status` derlemeyi ve durumu yazdırır, `--help` moturun komutlarını listeler.
+`rustywallpaper.exe` (stüdyo, kök paket) ve `rustywallpaper-engine.exe` (`litewall-runtime`) üretilir. `python tools/make_installer.py --version 0.5.2` bu iki dosyadan kurulum exe'sini oluşturur (Inno Setup 6 gerekir); `python tools/package_addon.py` zip dosyasını oluşturur. `--selector`, `--resident`, `--export-setup` ve `--import-setup` stüdyonun bayraklarıdır; `rustywallpaper-engine.exe --status` derlemeyi ve durumu yazdırır, `--help` moturun komutlarını listeler.
 
 ## Topluluk
 

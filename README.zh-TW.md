@@ -50,11 +50,11 @@
 <a id="install"></a>
 ## 安裝
 
-**Windows 10（2004 年版或更高版本）或 Windows 11、x64，附 Direct3D 11 GPU。 ** 網頁桌布使用 WebView2。從 [v0.5.1 版本](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.1) 下載：
+**Windows 10（2004 年版或更高版本）或 Windows 11、x64，附 Direct3D 11 GPU。 ** 網頁桌布使用 WebView2。從 [v0.5.2 版本](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.2) 下載：
 
-| [安裝程式](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-setup-x64.exe) | [壓縮檔](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-x64.zip) |
+| [安裝程式](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-setup-x64.exe) | [壓縮檔](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-x64.zip) |
 |---|---|
-| `rustywallpaper-0.5.1-setup-x64.exe` | `rustywallpaper-0.5.1-x64.zip` |
+| `rustywallpaper-0.5.2-setup-x64.exe` | `rustywallpaper-0.5.2-x64.zip` |
 | 每位使用者安裝到 `%LOCALAPPDATA%\Programs\RustyWallpaper`、開始功能表捷徑、選用桌面圖示和解除安裝項目。沒有管理員權限。 | 解壓縮到任意位置並執行 `rustywallpaper.exe`。將 `rustywallpaper.exe` 和`rustywallpaper-engine.exe`放在一起；工作室自行啟動引擎。 |
 
 `%LOCALAPPDATA%\RustyWallpaper` 中的媒體庫與設定在卸載後仍然有效。二進位檔案沒有程式碼簽章，因此 SmartScreen 可能會詢問一次。
@@ -171,7 +171,7 @@
 cargo build --release
 ```
 
-產出 `rustywallpaper.exe`（工作室，根套件）和 `rustywallpaper-engine.exe`（`litewall-runtime`）。`python tools/make_installer.py --version 0.5.1` 用這兩個檔案產生安裝程式（需要 Inno Setup 6）；`python tools/package_addon.py` 產生壓縮檔。`--selector`、`--resident`、`--export-setup` 和 `--import-setup` 是工作室的參數；`rustywallpaper-engine.exe --status` 列印版本和狀態，`--help` 列出引擎的命令。
+產出 `rustywallpaper.exe`（工作室，根套件）和 `rustywallpaper-engine.exe`（`litewall-runtime`）。`python tools/make_installer.py --version 0.5.2` 用這兩個檔案產生安裝程式（需要 Inno Setup 6）；`python tools/package_addon.py` 產生壓縮檔。`--selector`、`--resident`、`--export-setup` 和 `--import-setup` 是工作室的參數；`rustywallpaper-engine.exe --status` 列印版本和狀態，`--help` 列出引擎的命令。
 
 ## 社群
 

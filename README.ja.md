@@ -50,11 +50,11 @@
 <a id="install"></a>
 ## インストール
 
-**Windows 10 (バージョン 2004 以降) または Direct3D 11 GPU を搭載した Windows 11、x64。** Web 壁紙は WebView2 を使用します。 [v0.5.1 リリース](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.1) からダウンロードします。
+**Windows 10 (バージョン 2004 以降) または Direct3D 11 GPU を搭載した Windows 11、x64。** Web 壁紙は WebView2 を使用します。 [v0.5.2 リリース](https://github.com/pham-noah/rustywallpaper/releases/tag/v0.5.2) からダウンロードします。
 
-| [インストーラー](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-setup-x64.exe) | [ZIP](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.1/rustywallpaper-0.5.1-x64.zip) |
+| [インストーラー](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-setup-x64.exe) | [ZIP](https://github.com/pham-noah/rustywallpaper/releases/download/v0.5.2/rustywallpaper-0.5.2-x64.zip) |
 |---|---|
-| `rustywallpaper-0.5.1-setup-x64.exe` | `rustywallpaper-0.5.1-x64.zip` |
+| `rustywallpaper-0.5.2-setup-x64.exe` | `rustywallpaper-0.5.2-x64.zip` |
 | `%LOCALAPPDATA%\Programs\RustyWallpaper` へのユーザーごとのインストール、[スタート] メニューのショートカット、オプションのデスクトップ アイコン、およびアンインストール エントリ。管理者権限がありません。 | 任意の場所に解凍して、`rustywallpaper.exe` を実行します。 `rustywallpaper.exe` と `rustywallpaper-engine.exe` は一緒に保管してください。スタジオ自体がエンジンを始動します。 |
 
 `%LOCALAPPDATA%\RustyWallpaper` のライブラリと設定はアンインストール後も残ります。バイナリはコード署名されていないため、SmartScreen は一度尋ねる可能性があります。
@@ -171,7 +171,7 @@
 cargo build --release
 ```
 
-`rustywallpaper.exe`（スタジオ、ルートパッケージ）と `rustywallpaper-engine.exe`（`litewall-runtime`）ができます。`python tools/make_installer.py --version 0.5.1` でこの 2 つからセットアップ exe を作り（Inno Setup 6 が必要）、`python tools/package_addon.py` で zip を作ります。`--selector`、`--resident`、`--export-setup`、`--import-setup` はスタジオのフラグです。`rustywallpaper-engine.exe --status` はビルドと状態を出力し、`--help` はエンジンのコマンドを一覧します。
+`rustywallpaper.exe`（スタジオ、ルートパッケージ）と `rustywallpaper-engine.exe`（`litewall-runtime`）ができます。`python tools/make_installer.py --version 0.5.2` でこの 2 つからセットアップ exe を作り（Inno Setup 6 が必要）、`python tools/package_addon.py` で zip を作ります。`--selector`、`--resident`、`--export-setup`、`--import-setup` はスタジオのフラグです。`rustywallpaper-engine.exe --status` はビルドと状態を出力し、`--help` はエンジンのコマンドを一覧します。
 
 ## コミュニティ
 

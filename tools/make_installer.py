@@ -5,7 +5,7 @@ The release gate applies: this script only *prepares* the artifact. It never
 uploads, tags, or pushes. Run it after a release build:
 
     python tools/make_installer.py            # uses F:/rw-target-f exes
-    python tools/make_installer.py --version 0.5.1
+    python tools/make_installer.py --version 0.5.2
 
 Output: dist/rustywallpaper-<version>-setup-x64.exe, a per-user install of the
 studio and the engine (no administrator prompt). Needs ISCC.exe from Inno
@@ -41,7 +41,7 @@ def find_iscc() -> str | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", default="0.5.1")
+    ap.add_argument("--version", default="0.5.2")
     ap.add_argument("--out", default=os.path.join(ROOT, "dist"))
     ap.add_argument("--source", default=RELEASE)
     args = ap.parse_args()
