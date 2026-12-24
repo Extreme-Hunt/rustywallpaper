@@ -6137,8 +6137,10 @@ impl Render for Studio {
                             .into_iter()
                             .map(|(label, page_id, count)| {
                                 let on = self.page == page_id;
+                                let lens = self.glass_shown && on;
                                 div()
                                     .id(("top-tab", page_id as u32))
+                                    .relative()
                                     .h_full()
                                     .px(px(10.))
                                     .flex()
@@ -6152,6 +6154,14 @@ impl Render for Studio {
                                     .when(!on, |d| {
                                         d.hover(|s| s.text_color(fg))
                                     })
+                                    // Over HyperGlass the selected tab is a lens of clear
+                                    // glass the engine draws behind the scene; while the
+                                    // tab moves it paints the stand-in pill instead
+                                    // (rustyfiles' tab lens).
+                                    .when(lens && crate::glass::tab_lens_phase() != crate::glass::LensPhase::Rest, |d| {
+                                        d.child(crate::glass::tab_lens_stand_in(p.dark))
+                                    })
+                                    .when(lens, |d| d.child(crate::glass::tab_lens_probe(page_id as u32)))
                                     .child(div().text_sm().child(label))
                                     .when_some(count, |d, n| {
                                         d.child(
@@ -6518,11 +6528,7 @@ fn show_window(window: &Window) {
 
 /// The window's HWND (0 without one), for HyperGlass.
 fn hwnd_of(window: &Window) -> isize {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
-        _ => 0,
-    }
+    crate::glass::window_hwnd(window)
 }
 
 /// Points the kit's controls (buttons, list selection, scrollbars) at the palette's colours.
