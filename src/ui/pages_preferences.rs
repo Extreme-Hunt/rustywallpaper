@@ -1587,7 +1587,7 @@ impl Studio {
             buttons.push(Self::card_button(
                 &p,
                 "pref-update-check",
-                if self.update_checking { "Checking…".into() } else { crate::i18n::t("Check now").into() },
+                if self.update_checking { crate::i18n::t("Checking…").into() } else { crate::i18n::t("Check now").into() },
                 cx,
                 |this, cx| {
                     if this.update_checking {

@@ -272,7 +272,7 @@ impl Studio {
                     )
                 }
                 None => (
-                    "polling…".into(),
+                    crate::i18n::t("polling…").into(),
                     "–".into(),
                     "–".into(),
                     "–".into(),

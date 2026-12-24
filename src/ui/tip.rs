@@ -32,7 +32,8 @@ impl Render for TipView {
 /// Attaches a text tooltip. `text` is full (untruncated) — used for the
 /// names the UI middle-truncates and for icon-only controls.
 pub fn tip(p: &Palette, text: impl Into<String>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text = text.into();
+    let text: String = text.into();
+    let text = crate::i18n::t(&text).to_string();
     let p = p.clone();
     move |window, cx| {
         let view = TipView { text: text.clone(), p: p.clone() };

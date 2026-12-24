@@ -907,7 +907,7 @@ impl Studio {
         });
         let radial_label_state = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Label")));
         let radial_target_state = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Target")));
-        let radial_args_state = cx.new(|cx| InputState::new(window, cx).placeholder("Args (optional)"));
+        let radial_args_state = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Args (optional)")));
         let first_item = radial_cfg.items.first().cloned();
         if let Some(it) = &first_item {
             radial_label_state.update(cx, |st, cx| st.set_value(&it.label, window, cx));
@@ -941,7 +941,7 @@ impl Studio {
                 .default_value(SliderValue::Single(85.0))
         });
         let palette_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Type a command…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Type a command…")));
         let palette_input_sub = cx.subscribe(
             &palette_input,
             |this, input, ev: &InputEvent, cx| {
@@ -953,13 +953,13 @@ impl Studio {
             },
         );
         let widget_param_state =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Widget option"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Widget option")));
         let widget_label_state =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Widget name"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Widget name")));
         let widget_city_query =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search city…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Search city…")));
         let font_query_state =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search font…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Search font…")));
         let query_subs: Vec<Subscription> = [&widget_city_query, &font_query_state]
             .into_iter()
             .map(|st| {
@@ -1013,7 +1013,7 @@ impl Studio {
             },
         );
         let web_prop_state =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Property value"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Property value")));
         let web_prop_sub = cx.subscribe(
             &web_prop_state,
             |this, input, ev: &InputEvent, cx| {
