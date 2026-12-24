@@ -227,7 +227,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
             out.push(Self::settings_card(
                 p,
                 "Fit",
-                "How the wallpaper fills each display.",
+                crate::i18n::t("How the wallpaper fills each display."),
                 h_flex()
                     .w_full()
                     .p(px(2.))
@@ -280,7 +280,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
                                 div()
                                     .text_xs()
                                     .text_color(p.text_secondary)
-                                    .child(format!("Editing {label} · press Enter to save")),
+                                    .child(crate::i18n::tf("Editing {label} · press Enter to save", &[("label", format!("{}", label))])),
                             )
                             .child(self.pref_field(
                                 p,
@@ -454,7 +454,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
                 out.push(Self::settings_card(
                     p,
                     "Properties",
-                    "Wallpaper Engine user properties for this web wallpaper. Changes are sent to the running wallpaper.",
+                    crate::i18n::t("Wallpaper Engine user properties for this web wallpaper. Changes are sent to the running wallpaper."),
                     v_flex().w_full().gap_2().children(rows).into_any_element(),
                 ));
             }
@@ -463,8 +463,8 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
         out.push(Self::settings_section(p, "Motion"));
         out.push(Self::settings_card(
             p,
-            "Playback speed",
-            "How fast the wallpaper plays. 1× is normal speed.",
+            crate::i18n::t("Playback speed"),
+            crate::i18n::t("How fast the wallpaper plays. 1× is normal speed."),
             h_flex()
                 .w_full()
                 .items_center()
@@ -509,11 +509,11 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
         out.push(Self::settings_section(p, "Color"));
         let names = ["Brightness", "Contrast", "Saturation", "Hue", "Sharpness"];
         let descs = [
-            "How bright the picture is.",
-            "Difference between dark and light areas.",
-            "How vivid the colours are.",
-            "Shifts all colours around the wheel.",
-            "Higher looks crisper, lower softer.",
+            crate::i18n::t("How bright the picture is."),
+            crate::i18n::t("Difference between dark and light areas."),
+            crate::i18n::t("How vivid the colours are."),
+            crate::i18n::t("Shifts all colours around the wheel."),
+            crate::i18n::t("Higher looks crisper, lower softer."),
         ];
         for i in 0..5usize {
             let v = self.settings.visual[i];
@@ -542,7 +542,7 @@ pub(crate) fn inspector_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec
                 .pt_2()
                 .child(
                     Button::new("adjust-reset")
-                        .label("Reset adjustment")
+                        .label(crate::i18n::t("Reset adjustment"))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.settings.visual = [0.0; 5];
                             for (i, st) in this.visual_sliders.iter().enumerate() {

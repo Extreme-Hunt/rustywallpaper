@@ -17,6 +17,7 @@ mod engine;
 mod fit;
 mod glass;
 mod hotkey;
+mod i18n;
 mod instance;
 mod layout;
 mod look_file;
@@ -740,7 +741,7 @@ impl Studio {
                     }
                     let _ = this.update_in(cx, |this, window, cx| {
                         show_window(window);
-                        this.toast("Studio already open", cx);
+                        this.toast(crate::i18n::t("Studio already open"), cx);
                         cx.notify();
                     });
                 }
@@ -809,7 +810,7 @@ impl Studio {
             .map(|v| {
                 cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder("e.g. Ctrl+Alt+M")
+                        .placeholder(crate::i18n::t("e.g. Ctrl+Alt+M"))
                         .default_value(v.clone())
                 })
             })
@@ -825,12 +826,12 @@ impl Studio {
         // Preferences: auto-switch day/night paths.
         let day_path_state = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Day wallpaper path")
+                .placeholder(crate::i18n::t("Day wallpaper path"))
                 .default_value(settings0.day_path.clone())
         });
         let night_path_state = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Night wallpaper path")
+                .placeholder(crate::i18n::t("Night wallpaper path"))
                 .default_value(settings0.night_path.clone())
         });
         let mut auto_path_subs: Vec<Subscription> = Vec::new();
@@ -1198,7 +1199,7 @@ impl Studio {
                 settings0.hotkey_selector.clone()
             };
             InputState::new(window, cx)
-                .placeholder("e.g. Ctrl+Alt+W")
+                .placeholder(crate::i18n::t("e.g. Ctrl+Alt+W"))
                 .default_value(cur)
         });
         let selector_hotkey_sub = cx.subscribe(
@@ -1892,7 +1893,7 @@ impl Studio {
                     cx,
                 );
             } else if eff != crate::hotkey::DEFAULT_LABEL {
-                self.toast(&format!("Selector shortcut set to {eff}"), cx);
+                self.toast(&crate::i18n::tf("Selector shortcut set to {eff}", &[("eff", format!("{}", eff))]), cx);
             }
             cx.notify();
             return;
@@ -2067,7 +2068,7 @@ impl Studio {
                 }
             }
             if changed {
-                self.toast("Widget option saved", cx);
+                self.toast(crate::i18n::t("Widget option saved"), cx);
                 self.send_widgets_config(cx);
                 cx.notify();
             }
@@ -2130,9 +2131,9 @@ impl Studio {
         self.web_prop_editing = None;
         self.send_web_props(&dir, cx);
         if crate::state::media_kind(&dir) == "scene" {
-            self.toast("Scene property saved", cx);
+            self.toast(crate::i18n::t("Scene property saved"), cx);
         } else {
-            self.toast("Web property saved", cx);
+            self.toast(crate::i18n::t("Web property saved"), cx);
         }
         cx.notify();
     }
@@ -2196,9 +2197,9 @@ impl Studio {
             Some(serde_json::Value::Object(dirs))
         };
         let fail_text = if is_scene {
-            "Scene properties failed"
+            crate::i18n::t("Scene properties failed")
         } else {
-            "Web properties failed"
+            crate::i18n::t("Web properties failed")
         };
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -2590,6 +2591,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(lang) = r.language.as_deref() {
+            crate::i18n::set_language(lang);
+        }
         let want = r
             .font_family
             .clone()
@@ -3075,9 +3079,9 @@ impl Studio {
                                 this.selected = Some(idx);
                                 this.toast(
                                     if on {
-                                        "Lighter copies on. Playing the light copy."
+                                        crate::i18n::t("Lighter copies on. Playing the light copy.")
                                     } else {
-                                        "Lighter copies off. Playing the original."
+                                        crate::i18n::t("Lighter copies off. Playing the original.")
                                     },
                                     cx,
                                 );
@@ -3114,13 +3118,13 @@ impl Studio {
             .border_color(p.border)
             .bg(p.card_bg)
             .shadow_lg()
-            .child(row("ctx-apply", "Apply wallpaper".into(), false, "apply", cx))
+            .child(row("ctx-apply", crate::i18n::t("Apply wallpaper").into(), false, "apply", cx))
             .child(row(
                 "ctx-fav",
                 if fav {
-                    "Remove from Favorites".into()
+                    crate::i18n::t("Remove from Favorites").into()
                 } else {
-                    "Add to Favorites".into()
+                    crate::i18n::t("Add to Favorites").into()
                 },
                 false,
                 "favorite",
@@ -3128,18 +3132,18 @@ impl Studio {
             ))
             .child(row(
                 "ctx-folder",
-                "Open in File Explorer".into(),
+                crate::i18n::t("Open in File Explorer").into(),
                 false,
                 "folder",
                 cx,
             ))
-            .child(row("ctx-copy", "Copy path".into(), false, "copy", cx))
+            .child(row("ctx-copy", crate::i18n::t("Copy path").into(), false, "copy", cx))
             .child(row(
                 "ctx-light-make",
                 if crate::state::light_copy_exists(&video) {
-                    "Re-make lighter copy…".into()
+                    crate::i18n::t("Re-make lighter copy…").into()
                 } else {
-                    "Make lighter copy…".into()
+                    crate::i18n::t("Make lighter copy…").into()
                 },
                 false,
                 "light-make",
@@ -3149,12 +3153,12 @@ impl Studio {
                 "ctx-light-use",
                 if crate::state::light_copy_exists(&video) {
                     if self.settings.use_light_copies {
-                        "Use original instead".into()
+                        crate::i18n::t("Use original instead").into()
                     } else {
-                        "Use lighter copy".into()
+                        crate::i18n::t("Use lighter copy").into()
                     }
                 } else {
-                    "Make + use lighter copy".into()
+                    crate::i18n::t("Make + use lighter copy").into()
                 },
                 false,
                 "light-use",
@@ -3163,7 +3167,7 @@ impl Studio {
             .child(div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(p.divider))
             .child(row(
                 "ctx-reset",
-                "Reset Properties".into(),
+                crate::i18n::t("Reset Properties").into(),
                 false,
                 "reset",
                 cx,
@@ -3171,9 +3175,9 @@ impl Studio {
             .child(row(
                 "ctx-remove",
                 if armed {
-                    format!("Click again to delete {name}")
+                    crate::i18n::tf("Click again to delete {name}", &[("name", format!("{}", name))])
                 } else {
-                    format!("Remove {name} from library")
+                    crate::i18n::tf("Remove {name} from library", &[("name", format!("{}", name))])
                 },
                 true,
                 "remove",
@@ -3226,7 +3230,7 @@ impl Studio {
             )
             .child(
                 div().mt(px(8.)).child(
-                    "Sizes vary with the video. Turn it off at any time; the originals play again.",
+                    crate::i18n::t("Sizes vary with the video. Turn it off at any time; the originals play again."),
                 ),
             );
         let btn = |id: &'static str, label: &'static str| {
@@ -3250,7 +3254,7 @@ impl Studio {
                 this.light_confirm = false;
                 cx.notify();
             }));
-        let turn_on = btn("light-confirm-on", "Turn on")
+        let turn_on = btn("light-confirm-on", crate::i18n::t("Turn on"))
             .bg(p.accent)
             .text_color(p.accent_text)
             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -3277,7 +3281,7 @@ impl Studio {
                     .text_base()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(p.text)
-                    .child("Turn on lighter copies?"),
+                    .child(crate::i18n::t("Turn on lighter copies?")),
             )
             .child(body)
             .child(
@@ -3330,7 +3334,7 @@ impl Studio {
                 .text_sm()
                 .cursor_pointer()
         };
-        let not_now = btn("light-ask-no", "Not now")
+        let not_now = btn("light-ask-no", crate::i18n::t("Not now"))
             .border_1()
             .border_color(p.border)
             .text_color(p.text)
@@ -3340,7 +3344,7 @@ impl Studio {
                 cx.notify();
             }));
         let src_yes = src.clone();
-        let make = btn("light-ask-yes", "Make copy")
+        let make = btn("light-ask-yes", crate::i18n::t("Make copy"))
             .bg(p.accent)
             .text_color(p.accent_text)
             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -3364,7 +3368,7 @@ impl Studio {
                     .text_base()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(p.text)
-                    .child("Make a lighter copy?"),
+                    .child(crate::i18n::t("Make a lighter copy?")),
             )
             .child(
                 div()
@@ -3438,12 +3442,12 @@ impl Studio {
                             .text_color(p.accent)
                             .child(glyph('\u{E8E5}', 28., p.accent)),
                     )
-                    .child(div().text_sm().child("Drop files or folders to import"))
+                    .child(div().text_sm().child(crate::i18n::t("Drop files or folders to import")))
                     .child(
                         div()
                             .text_xs()
                             .text_color(p.text_secondary)
-                            .child("Copies the files into the library and makes posters."),
+                            .child(crate::i18n::t("Copies the files into the library and makes posters.")),
                     ),
             )
             .into_any_element()
@@ -3755,7 +3759,7 @@ impl Studio {
         self.light_atom.store(0, std::sync::atomic::Ordering::Relaxed);
         let atom = self.light_atom.clone();
         self.light_ticker(cx, atom.clone());
-        self.toast("Making a lighter copy. This can take a minute…", cx);
+        self.toast(crate::i18n::t("Making a lighter copy. This can take a minute…"), cx);
         cx.notify();
         let replay_src = src.clone();
         cx.spawn(async move |this, cx| {
@@ -3775,7 +3779,7 @@ impl Studio {
                 this.light_pct = None;
                 match result {
                     Ok(_) => {
-                        this.toast("Lighter copy ready", cx);
+                        this.toast(crate::i18n::t("Lighter copy ready"), cx);
                         // Only switch to the copy if the user is still on
                         // this wallpaper; switching them back to something
                         // they already left would undo their pick.
@@ -3795,7 +3799,7 @@ impl Studio {
                         }
                     }
                     Err(e) => {
-                        this.note = Some(format!("Lighter copy failed: {e}"));
+                        this.note = Some(crate::i18n::tf("Lighter copy failed: {e}", &[("e", format!("{}", e))]));
                         cx.notify();
                     }
                 }
@@ -3825,7 +3829,7 @@ impl Studio {
                     this.busy = None;
                     this.note = result.err();
                     if this.note.is_none() {
-                        this.toast("Settings applied", cx);
+                        this.toast(crate::i18n::t("Settings applied"), cx);
                     }
                     this.playing = now;
                     cx.notify();
@@ -3835,7 +3839,7 @@ impl Studio {
             return;
         }
         let Some(i) = self.selected else {
-            self.note = Some("Pick a video from the library first".into());
+            self.note = Some(crate::i18n::t("Pick a video from the library first").into());
             cx.notify();
             return;
         };
@@ -3909,7 +3913,7 @@ impl Studio {
                 this.busy = None;
                 this.note = result.err();
                 if this.note.is_none() {
-                    this.toast("Wallpaper applied", cx);
+                    this.toast(crate::i18n::t("Wallpaper applied"), cx);
                 }
                 this.playing = now;
                 cx.notify();
@@ -3936,7 +3940,7 @@ impl Studio {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
-                this.toast("Wallpaper restored", cx);
+                this.toast(crate::i18n::t("Wallpaper restored"), cx);
                 this.playing = now;
                 cx.notify();
             });
@@ -4075,7 +4079,7 @@ impl Studio {
                 this.note = result.err();
                 if this.note.is_none() {
                     this.monitor_fits_dirty = false;
-                    this.toast("Per-monitor wallpapers applied", cx);
+                    this.toast(crate::i18n::t("Per-monitor wallpapers applied"), cx);
                 }
                 this.playing = now;
                 cx.notify();
@@ -4115,7 +4119,7 @@ impl Studio {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
-                this.toast(if paused { "Wallpaper resumed" } else { "Wallpaper paused" }, cx);
+                this.toast(if paused { crate::i18n::t("Wallpaper resumed") } else { crate::i18n::t("Wallpaper paused") }, cx);
                 this.playing = now;
                 cx.notify();
             });
@@ -4146,9 +4150,9 @@ impl Studio {
                 this.busy = None;
                 this.toast(
                     if this.settings.audio_muted {
-                        "Wallpaper muted"
+                        crate::i18n::t("Wallpaper muted")
                     } else {
-                        "Wallpaper audio on"
+                        crate::i18n::t("Wallpaper audio on")
                     },
                     cx,
                 );
@@ -4183,10 +4187,10 @@ impl Studio {
     pub(crate) fn toggle_favorite(&mut self, path: &Path, cx: &mut Context<Self>) {
         if let Some(pos) = self.favorites.iter().position(|p| p == path) {
             self.favorites.remove(pos);
-            self.toast("Removed from Favorites", cx);
+            self.toast(crate::i18n::t("Removed from Favorites"), cx);
         } else {
             self.favorites.push(path.to_path_buf());
-            self.toast("Added to Favorites", cx);
+            self.toast(crate::i18n::t("Added to Favorites"), cx);
         }
         state::save_favorite_paths(&self.favorites);
         cx.notify();
@@ -4293,7 +4297,7 @@ impl Studio {
         }
         self.settings.quality_preset = "high".into();
         save_settings(&self.settings);
-        self.toast("Properties reset", cx);
+        self.toast(crate::i18n::t("Properties reset"), cx);
         cx.notify();
     }
 
@@ -4324,7 +4328,7 @@ impl Studio {
             state::save_favorite_paths(&self.favorites);
         }
         self.refresh(cx);
-        self.toast("Removed from library", cx);
+        self.toast(crate::i18n::t("Removed from library"), cx);
         cx.notify();
     }
 
@@ -4435,7 +4439,7 @@ impl Studio {
                                 .flex_1()
                                 .text_sm()
                                 .text_color(p.text)
-                                .child("Making a lighter copy"),
+                                .child(crate::i18n::t("Making a lighter copy")),
                         )
                         .child(
                             div()
@@ -4491,7 +4495,7 @@ impl Studio {
         self.light_atom.store(0, std::sync::atomic::Ordering::Relaxed);
         let atom = self.light_atom.clone();
         self.light_ticker(cx, atom.clone());
-        self.toast("Making a lighter copy. This can take a minute…", cx);
+        self.toast(crate::i18n::t("Making a lighter copy. This can take a minute…"), cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -4558,7 +4562,7 @@ impl Studio {
         cx.write_to_clipboard(ClipboardItem::new_string(
             path.to_string_lossy().into_owned(),
         ));
-        self.toast("Copied path", cx);
+        self.toast(crate::i18n::t("Copied path"), cx);
         cx.notify();
     }
 
@@ -4628,7 +4632,7 @@ impl Studio {
                 this.note = if copied > 0 {
                     Some(format!("Imported {copied} wallpaper{}", if copied == 1 { "" } else { "s" }))
                 } else {
-                    Some("Already in your library".into())
+                    Some(crate::i18n::t("Already in your library").into())
                 };
                 this.refresh(cx);
             });
@@ -4655,7 +4659,7 @@ impl Studio {
                     .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(p.text)
-                    .child(if library_empty { "Nothing here yet" } else { "Nothing matches" }),
+                    .child(if library_empty { crate::i18n::t("Nothing here yet") } else { crate::i18n::t("Nothing matches") }),
             )
             .child(
                 div()
@@ -4663,16 +4667,16 @@ impl Studio {
                     .text_xs()
                     .text_color(p.text_secondary)
                     .child(if library_empty {
-                        "Drop a video, GIF, image, web page or scene folder on this window. It is copied into the library and shows up here."
+                        crate::i18n::t("Drop a video, GIF, image, web page or scene folder on this window. It is copied into the library and shows up here.")
                     } else {
-                        "Try another search, or clear the filter."
+                        crate::i18n::t("Try another search, or clear the filter.")
                     }),
             );
         if library_empty {
             col = col.child(Self::card_button(
                 &p,
                 "empty-open-library",
-                "Open library folder".into(),
+                crate::i18n::t("Open library folder").into(),
                 cx,
                 |this, cx| {
                     open_folder(&library_dir());
@@ -5569,7 +5573,7 @@ impl Render for Studio {
                                     .child(if size.is_empty() {
                                         "Video".to_string()
                                     } else {
-                                        format!("Video · {size}")
+                                        crate::i18n::tf("Video · {size}", &[("size", format!("{}", size))])
                                     }),
                             ),
                     )
@@ -5752,7 +5756,7 @@ impl Render for Studio {
                         d.bg(hover).text_color(fg).hover(|st| st.bg(sel))
                     })
                     .child(glyph('\u{E72B}', 13., if drawer_open_now || filter_active { accent } else { muted }))
-                    .child("Filter results")
+                    .child(crate::i18n::t("Filter results"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.settings.filter_drawer_open = !this.settings.filter_drawer_open;
                         save_settings(&this.settings);
@@ -5806,7 +5810,7 @@ impl Render for Studio {
             )
             .child(
                 Button::new("add-wallpaper")
-                    .label("+ Add")
+                    .label(crate::i18n::t("+ Add"))
                     .flex_none()
                     .h(px(32.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -5884,7 +5888,7 @@ impl Render for Studio {
                         .bg(accent)
                         .cursor_pointer()
                         .hover(|st| st.opacity(0.9))
-                        .child("Reset filters")
+                        .child(crate::i18n::t("Reset filters"))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.filter_audio_only = false;
                             this.filter_media_only = false;
@@ -5905,10 +5909,10 @@ impl Render for Studio {
                             div()
                                 .text_xs()
                                 .text_color(muted)
-                                .child("Show only:"),
+                                .child(crate::i18n::t("Show only:")),
                         )
-                        .child(check("f-audio", "Audio Responsive", self.filter_audio_only, cx))
-                        .child(check("f-media", "Media Integration", self.filter_media_only, cx))
+                        .child(check("f-audio", crate::i18n::t("Audio Responsive"), self.filter_audio_only, cx))
+                        .child(check("f-media", crate::i18n::t("Media Integration"), self.filter_media_only, cx))
                         .child(check("f-custom", "Customizable", self.filter_custom_only, cx)),
                 )
                 .child(
@@ -5926,7 +5930,7 @@ impl Render for Studio {
                             div()
                                 .text_sm()
                                 .text_color(muted)
-                                .child("Videos, images and GIFs from the library folder, or dropped on the window."),
+                                .child(crate::i18n::t("Videos, images and GIFs from the library folder, or dropped on the window.")),
                         ),
                 )
                 .into_any_element()
@@ -6095,9 +6099,9 @@ impl Render for Studio {
                 }
                 let reason_text = reasons.join(", ");
                 let paused_title = if reason_text.is_empty() {
-                    format!("Paused · {name}")
+                    crate::i18n::tf("Paused · {name}", &[("name", format!("{}", name))])
                 } else {
-                    format!("Paused · {reason_text}")
+                    crate::i18n::tf("Paused · {reason_text}", &[("reason_text", format!("{}", reason_text))])
                 };
                 let pill_tip = if pl.paused {
                     let mut lines: Vec<String> = Vec::new();
@@ -6111,7 +6115,7 @@ impl Render for Studio {
                         lines.push(format!("{label}: {r}"));
                     }
                     if lines.is_empty() {
-                        format!("Paused · {name}")
+                        crate::i18n::tf("Paused · {name}", &[("name", format!("{}", name))])
                     } else {
                         format!("{name} · {}", lines.join(" · "))
                     }
@@ -6143,7 +6147,7 @@ impl Render for Studio {
                             .child(if pl.paused && !reason_text.is_empty() {
                                 paused_title.clone()
                             } else if pl.paused {
-                                format!("Paused · {name}")
+                                crate::i18n::tf("Paused · {name}", &[("name", format!("{}", name))])
                             } else {
                                 format!("{name} · {}", pl.fit)
                             }),
@@ -6355,16 +6359,16 @@ impl Render for Studio {
                         .px(px(10.))
                         .children(
                             [
-                                ("Installed", layout::PAGE_WALLPAPER, Some(self.videos.len())),
-                                ("Playlists", layout::PAGE_PLAYLISTS, None),
+                                (crate::i18n::t("Installed"), layout::PAGE_WALLPAPER, Some(self.videos.len())),
+                                (crate::i18n::t("Playlists"), layout::PAGE_PLAYLISTS, None),
                                 (
-                                    "Preferences",
+                                    crate::i18n::t("Preferences"),
                                     layout::PAGE_PREFERENCES,
                                     None,
                                 ),
-                                ("Performance", layout::PAGE_PERFORMANCE, None),
-                                ("Widgets", layout::PAGE_WIDGETS, None),
-                                ("Displays", layout::PAGE_DISPLAYS, None),
+                                (crate::i18n::t("Performance"), layout::PAGE_PERFORMANCE, None),
+                                (crate::i18n::t("Widgets"), layout::PAGE_WIDGETS, None),
+                                (crate::i18n::t("Displays"), layout::PAGE_DISPLAYS, None),
                             ]
                             .into_iter()
                             .map(|(label, page_id, count)| {
@@ -6453,11 +6457,11 @@ impl Render for Studio {
                                                 .text_xs()
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .cursor_pointer()
-                                                .tooltip(crate::ui::tip::tip(&p, "Apply selected wallpaper"))
+                                                .tooltip(crate::ui::tip::tip(&p, crate::i18n::t("Apply selected wallpaper")))
                                                 .child(if self.busy == Some("apply") {
-                                                    "Applying..."
+                                                    crate::i18n::t("Applying...")
                                                 } else {
-                                                    "Apply"
+                                                    crate::i18n::t("Apply")
                                                 })
                                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                                     this.apply(cx);
@@ -6524,7 +6528,7 @@ impl Render for Studio {
                                                 .justify_center()
                                                 .text_color(muted)
                                                 .hover(|s| s.bg(hover).text_color(fg))
-                                                .tooltip(crate::ui::tip::tip(&p, "Previous in library"))
+                                                .tooltip(crate::ui::tip::tip(&p, crate::i18n::t("Previous in library")))
                                                 .child(glyph('\u{E70E}', 12., muted))
                                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                                     this.step_selection(-1, cx);
@@ -6548,7 +6552,7 @@ impl Render for Studio {
                                                 .justify_center()
                                                 .text_color(muted)
                                                 .hover(|s| s.bg(hover).text_color(fg))
-                                                .tooltip(crate::ui::tip::tip(&p, "Next wallpaper"))
+                                                .tooltip(crate::ui::tip::tip(&p, crate::i18n::t("Next wallpaper")))
                                                 .child(glyph('\u{E893}', 12., muted))
                                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                                     this.next_wallpaper(cx);
@@ -6573,7 +6577,7 @@ impl Render for Studio {
                                                 .text_color(if self.hdr_menu { accent } else { muted })
                                                 .when(self.hdr_menu, |d| d.bg(hover))
                                                 .hover(|s| s.bg(hover).text_color(fg))
-                                                .tooltip(crate::ui::tip::tip(&p, "More actions"))
+                                                .tooltip(crate::ui::tip::tip(&p, crate::i18n::t("More actions")))
                                                 .child(glyph('\u{E712}', 14., muted))
                                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                                     this.hdr_menu = !this.hdr_menu;
@@ -6627,11 +6631,11 @@ impl Render for Studio {
                                                     .border_color(border)
                                                     .bg(p.card_bg)
                                                     .shadow_lg()
-                                                    .child(row("hdr-m-restore", "Restore (stop wallpaper)".into(), false, "restore", cx))
-                                                    .child(row("hdr-m-refresh", "Refresh library".into(), false, "refresh", cx))
-                                                    .child(row("hdr-m-nextlib", "Next in library".into(), false, "nextlib", cx))
+                                                    .child(row("hdr-m-restore", crate::i18n::t("Restore (stop wallpaper)").into(), false, "restore", cx))
+                                                    .child(row("hdr-m-refresh", crate::i18n::t("Refresh library").into(), false, "refresh", cx))
+                                                    .child(row("hdr-m-nextlib", crate::i18n::t("Next in library").into(), false, "nextlib", cx))
                                                     .child(div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(border))
-                                                    .child(row("hdr-m-mute", if self.settings.audio_muted { "Unmute wallpaper".into() } else { "Mute wallpaper".into() }, !self.settings.audio_muted, "mute", cx))
+                                                    .child(row("hdr-m-mute", if self.settings.audio_muted { crate::i18n::t("Unmute wallpaper").into() } else { crate::i18n::t("Mute wallpaper").into() }, !self.settings.audio_muted, "mute", cx))
                                                     .into_any_element(),
                                             ),
                                     )
@@ -6919,7 +6923,7 @@ pub(crate) fn read_setup_file() -> Result<(Settings, usize), String> {
     let bundle: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("Not a setup file: {e}"))?;
     if bundle.get("app").and_then(|v| v.as_str()) != Some("RustyWallpaper") {
-        return Err("That file is not a RustyWallpaper setup file".into());
+        return Err(crate::i18n::t("That file is not a RustyWallpaper setup file").into());
     }
     let dir = state::dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -6969,7 +6973,7 @@ pub(crate) fn setup_summary(missing: usize) -> String {
             if missing == 1 { "is" } else { "are" }
         )
     } else {
-        "Setup imported".to_string()
+        crate::i18n::t("Setup imported").to_string()
     }
 }
 
@@ -7094,6 +7098,7 @@ fn main() {
     // rustyfiles starts add-ons with `--theme <system|light|dark|black> --lang <code>`;
     // the look file (when rustyfiles wrote one) is read first, the flag is its fallback.
     let theme_arg = flag_value(&args, "--theme");
+    let lang_arg = flag_value(&args, "--lang");
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
@@ -7101,6 +7106,9 @@ fn main() {
             // Inal Sans registers lazily when the setting (or the font
             // list) names it — no boot-time register_fonts (RF story).
             let ui_settings = load_settings();
+            // Language: the look file names it below; before that, --lang (rustyfiles passes
+            // the setting, `system` or a code) or the Windows UI language.
+            crate::i18n::set_language(lang_arg.as_deref().unwrap_or("system"));
             // The look: rustyfiles' look.json when there is one (the add-on list's rule: the
             // theme, accent, font, text size, material and HyperGlass come from it), else the
             // --theme argument (`system` = Windows' own light/dark) with the studio's own
@@ -7127,6 +7135,9 @@ fn main() {
                     })
                 }
             };
+            if let Some(lang) = resolved.language.as_deref() {
+                crate::i18n::set_language(lang);
+            }
             let want_font = resolved
                 .font_family
                 .clone()

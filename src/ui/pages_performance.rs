@@ -143,7 +143,7 @@ impl Studio {
         let n = self.playing.as_ref();
         let verdict = match n {
             Some(n) if n.error.is_empty() && (n.state == "video" || n.state == "playing" || n.state == "static-gpu" || n.state == "web") => {
-                "Playing smoothly"
+                crate::i18n::t("Playing smoothly")
             }
             Some(n) if !n.error.is_empty() => "Engine error",
             Some(n) if n.state.is_empty() || n.state == "not-running" => "Nothing playing",
@@ -169,7 +169,7 @@ impl Studio {
                 div()
                     .text_sm()
                     .text_color(p.text_secondary)
-                    .child("Collecting samples. The trend appears in a few seconds.")
+                    .child(crate::i18n::t("Collecting samples. The trend appears in a few seconds."))
                     .into_any_element(),
             );
         } else {
@@ -256,7 +256,7 @@ impl Studio {
                 Some(n) => {
                     let per_sec = f64::from(self.perf_last_fps);
                     (
-                        if n.state.is_empty() { "not running".into() } else { n.state.clone() },
+                        if n.state.is_empty() { crate::i18n::t("not running").into() } else { n.state.clone() },
                         format!("{}", n.decoders),
                         format!("{per_sec:.1} /s ({})", n.presents),
                         format!("{:.0} MB", n.private_mb),
@@ -277,12 +277,12 @@ impl Studio {
             };
 
         let mut live_rows: Vec<AnyElement> = vec![
-            Self::perf_row(&p, "Engine state", state_txt.clone()),
+            Self::perf_row(&p, crate::i18n::t("Engine state"), state_txt.clone()),
             Self::perf_row(&p, "Decoders", dec_txt),
             Self::perf_row(&p, "Presents", fps_txt),
-            Self::perf_row(&p, "Engine memory (private)", mem_txt),
+            Self::perf_row(&p, crate::i18n::t("Engine memory (private)"), mem_txt),
             Self::perf_row(&p, "Outputs", out_txt),
-            Self::perf_row(&p, "Engine uptime", up_txt),
+            Self::perf_row(&p, crate::i18n::t("Engine uptime"), up_txt),
         ];
         if !err_txt.is_empty() {
             live_rows.push(
@@ -369,18 +369,18 @@ impl Studio {
                 div()
                     .text_xs()
                     .text_color(p.text_secondary)
-                    .child("Sampling. The trace fills in over the first minute.")
+                    .child(crate::i18n::t("Sampling. The trace fills in over the first minute."))
                     .into_any_element()
             } else {
                 h_flex().w_full().h(px(38.)).items_end().gap(px(2.)).children(bars).into_any_element()
             };
             let rec_title = if tier.is_empty() {
-                "Recommended for this PC".to_string()
+                crate::i18n::t("Recommended for this PC").to_string()
             } else {
-                format!("Recommended for this PC · {tier}")
+                crate::i18n::tf("Recommended for this PC · {tier}", &[("tier", format!("{}", tier))])
             };
             body = body
-                .child(Self::section(&p, "Live cost"))
+                .child(Self::section(&p, crate::i18n::t("Live cost")))
                 .child(Self::card(
                     &p,
                     Some('\u{E9D9}'),
@@ -462,12 +462,12 @@ impl Studio {
                 );
             }
             body = body
-                .child(Self::section(&p, "Playback"))
+                .child(Self::section(&p, crate::i18n::t("Playback")))
                 .child(Self::card(
                     &p,
                     Some('\u{E945}'),
-                    "Quality preset",
-                    "Sets frame rate, render size, waiting frames and picture in one click.",
+                    crate::i18n::t("Quality preset"),
+                    crate::i18n::t("Sets frame rate, render size, waiting frames and picture in one click."),
                     h_flex().w_full().gap_1().children(preset_cards).into_any_element(),
                 ));
         }
@@ -479,8 +479,8 @@ impl Studio {
         body = body.child(Self::card(
             &p,
             Some('\u{E7F4}'),
-            "Frame rate",
-            "Limits the frame rate. Uncapped follows the video.",
+            crate::i18n::t("Frame rate"),
+            crate::i18n::t("Limits the frame rate. Uncapped follows the video."),
             Self::pref_segment(
                 &p,
                 "perf-fps",
@@ -497,7 +497,7 @@ impl Studio {
         body = body.child(Self::card(
             &p,
             Some('\u{E781}'),
-            "Render size",
+            crate::i18n::t("Render size"),
             "Renders smaller than the screen to save GPU and RAM. 100% is full size.",
             Self::pref_segment(
                 &p,
@@ -515,8 +515,8 @@ impl Studio {
         body = body.child(Self::card(
             &p,
             Some('\u{E83D}'),
-            "Frame rate on battery",
-            "Drops the frame rate when the laptop is unplugged or saving power.",
+            crate::i18n::t("Frame rate on battery"),
+            crate::i18n::t("Drops the frame rate when the laptop is unplugged or saving power."),
             Self::pref_segment(
                 &p,
                 "perf-battery-fps",
@@ -533,8 +533,8 @@ impl Studio {
         body = body.child(Self::card(
             &p,
             Some('\u{E950}'),
-            "Quality governor",
-            "Auto lowers size and frame rate only when the GPU is loaded. Quality keeps full size. Eco favours battery.",
+            crate::i18n::t("Quality governor"),
+            crate::i18n::t("Auto lowers size and frame rate only when the GPU is loaded. Quality keeps full size. Eco favours battery."),
             Self::pref_segment(
                 &p,
                 "perf-adaptive",
@@ -551,12 +551,12 @@ impl Studio {
         body = body.child(Self::card(
             &p,
             Some('\u{E8F1}'),
-            "Waiting frames (RAM)",
-            "Decoded frames kept ready to show. More is smoother and costs more RAM; 1 can judder.",
+            crate::i18n::t("Waiting frames (RAM)"),
+            crate::i18n::t("Decoded frames kept ready to show. More is smoother and costs more RAM; 1 can judder."),
             Self::pref_segment(
                 &p,
                 "perf-buffered",
-                &[("1", "1 · Low"), ("2", "2"), ("3", "3"), ("4", "4 · Smooth")],
+                &[("1", crate::i18n::t("1 · Low")), ("2", "2"), ("3", "3"), ("4", crate::i18n::t("4 · Smooth"))],
                 &buf_cur,
                 cx,
                 |this, v| {
@@ -569,8 +569,8 @@ impl Studio {
             .child(Self::card(
                 &p,
                 Some('\u{E895}'),
-                "Preload the next wallpaper",
-                "Prepares the next wallpaper while idle, so switching is instant. Off saves RAM.",
+                crate::i18n::t("Preload the next wallpaper"),
+                crate::i18n::t("Prepares the next wallpaper while idle, so switching is instant. Off saves RAM."),
                 self.switch_control(&p, "perf-preload", self.settings.preload_neighbors, cx, |this, cx| {
                     this.settings.preload_neighbors = !this.settings.preload_neighbors;
                     crate::state::save_settings(&this.settings);
@@ -581,8 +581,8 @@ impl Studio {
             .child(Self::card(
                 &p,
                 Some('\u{E946}'),
-                "Return memory when paused",
-                "Hands memory back as soon as the wallpaper pauses. Off resumes faster.",
+                crate::i18n::t("Return memory when paused"),
+                crate::i18n::t("Hands memory back as soon as the wallpaper pauses. Off resumes faster."),
                 self.switch_control(&p, "perf-trim", self.settings.trim_on_pause, cx, |this, cx| {
                     this.settings.trim_on_pause = !this.settings.trim_on_pause;
                     crate::state::save_settings(&this.settings);
@@ -593,7 +593,7 @@ impl Studio {
             .child(Self::card(
                 &p,
                 Some('\u{E770}'),
-                "Only the main display animates",
+                crate::i18n::t("Only the main display animates"),
                 "Other displays get no video at all, which saves their memory. The decoder is shared either way; this skips the extra copies.",
                 self.switch_control(&p, "perf-single-output", self.settings.single_output, cx, |this, cx| {
                     this.settings.single_output = !this.settings.single_output;
@@ -614,12 +614,12 @@ impl Studio {
         let foc_cur = self.settings.focus_mode.clone();
         let pow_cur = self.settings.power_mode.clone();
         body = body
-            .child(Self::section(&p, "When to stop"))
+            .child(Self::section(&p, crate::i18n::t("When to stop")))
             .child(Self::card(
                 &p,
                 Some('\u{E8F8}'),
-                "Pause when a fullscreen app is open",
-                "The wallpaper pauses while a game or video player is fullscreen.",
+                crate::i18n::t("Pause when a fullscreen app is open"),
+                crate::i18n::t("The wallpaper pauses while a game or video player is fullscreen."),
                 self.switch_control(&p, "perf-pause-fs", fs_on, cx, |this, cx| {
                     this.settings.pause_fullscreen = !this.settings.pause_fullscreen;
                     crate::state::save_settings(&this.settings);
@@ -630,12 +630,12 @@ impl Studio {
             .child(Self::card(
                 &p,
                 Some('\u{E91C}'),
-                "Pause when covered by windows",
-                "A window hides the wallpaper anyway, so stop decoding it.",
+                crate::i18n::t("Pause when covered by windows"),
+                crate::i18n::t("A window hides the wallpaper anyway, so stop decoding it."),
                 Self::pref_segment(
                     &p,
                     "perf-covered",
-                    &[("keep", "Keep playing"), ("pause", "Pause")],
+                    &[("keep", crate::i18n::t("Keep playing")), ("pause", "Pause")],
                     &cov_cur,
                     cx,
                     |this, v| {
@@ -647,8 +647,8 @@ impl Studio {
             .child(Self::card(
                 &p,
                 Some('\u{E8E7}'),
-                "Pause when this monitor loses focus",
-                "Pauses the wallpaper on monitors you are not using.",
+                crate::i18n::t("Pause when this monitor loses focus"),
+                crate::i18n::t("Pauses the wallpaper on monitors you are not using."),
                 Self::pref_segment(
                     &p,
                     "perf-focus",
@@ -664,8 +664,8 @@ impl Studio {
             .child(Self::card(
                 &p,
                 Some('\u{E83D}'),
-                "On battery / power saving",
-                "What the engine does on battery or power saving.",
+                crate::i18n::t("On battery / power saving"),
+                crate::i18n::t("What the engine does on battery or power saving."),
                 Self::pref_segment(
                     &p,
                     "perf-power",
@@ -686,12 +686,12 @@ impl Studio {
         // cost ~0). These cards say so and link to their pages
         // instead of drawing dead dials.
         body = body
-            .child(Self::section(&p, "Monitors & widgets"))
+            .child(Self::section(&p, crate::i18n::t("Monitors & widgets")))
             .child(Self::card(
                 &p,
                 Some('\u{E8E8}'),
-                "One decoder across your monitors",
-                "The same wallpaper on every screen shares one decoder. Different wallpapers per screen are set on Displays.",
+                crate::i18n::t("One decoder across your monitors"),
+                crate::i18n::t("The same wallpaper on every screen shares one decoder. Different wallpapers per screen are set on Displays."),
                 Self::card_button(&p, "perf-go-displays", "Open Displays".into(), cx, |this, cx| {
                     this.page = crate::layout::PAGE_DISPLAYS;
                     cx.notify();
@@ -700,8 +700,8 @@ impl Studio {
             .child(Self::card(
                 &p,
                 Some('\u{E1D3}'),
-                "Widget refresh",
-                "Widgets already slow down when idle or hidden. Per-widget timing is on the Widgets page.",
+                crate::i18n::t("Widget refresh"),
+                crate::i18n::t("Widgets already slow down when idle or hidden. Per-widget timing is on the Widgets page."),
                 Self::card_button(&p, "perf-go-widgets", "Open Widgets".into(), cx, |this, cx| {
                     this.page = crate::layout::PAGE_WIDGETS;
                     cx.notify();
@@ -718,14 +718,14 @@ impl Studio {
                 if state_txt == "video" || state_txt == "playing" || state_txt == "static-gpu" || state_txt == "web" { "Playing" }
                 else if state_txt == "not running" { "Stopped" }
                 else { "Running" }
-            } else { "Attention needed" };
+            } else { crate::i18n::t("Attention needed") };
             let fps_now = self.perf_last_fps;
             let smooth_word = if fps_now >= 55.0 { "buttery" }
                 else if fps_now >= 28.0 { "smooth" }
-                else if fps_now > 0.0 { "choppy, raise the cap or waiting frames" }
+                else if fps_now > 0.0 { crate::i18n::t("choppy, raise the cap or waiting frames") }
                 else { "–" };
             let mem_mb: f64 = playing.map(|n| n.private_mb).unwrap_or(0.0);
-            let mem_word = if mem_mb > 900.0 { "heavy, try Battery Saver" }
+            let mem_word = if mem_mb > 900.0 { crate::i18n::t("heavy, try Battery Saver") }
                 else if mem_mb > 450.0 { "healthy" }
                 else if mem_mb > 0.0 { "light" } else { "–" };
             let disp_word = playing
@@ -738,7 +738,7 @@ impl Studio {
                 Self::perf_row(&p, "Memory", format!("{mem_mb:.0} MB · {mem_word}")),
                 Self::perf_row(&p, "Screens", disp_word),
             ];
-            body = body.child(Self::perf_group(&p, "At a glance", "The short version. Full numbers are below.", rows));
+            body = body.child(Self::perf_group(&p, crate::i18n::t("At a glance"), crate::i18n::t("The short version. Full numbers are below."), rows));
         }
 
         // ---- Technical details (raw groups, collapsed) --------------
@@ -747,11 +747,11 @@ impl Studio {
                 this.perf_details_open = !this.perf_details_open;
                 cx.notify();
             });
-        body = body.child(Self::perf_group(&p, "Technical details", "Counters, handles and governor internals.", vec![details_btn]));
+        body = body.child(Self::perf_group(&p, crate::i18n::t("Technical details"), crate::i18n::t("Counters, handles and governor internals."), vec![details_btn]));
 
         if self.perf_details_open {
         body = body
-            .child(Self::perf_group(&p, "Live stats", "Engine state, decoders and presents right now.", live_rows));
+            .child(Self::perf_group(&p, crate::i18n::t("Live stats"), crate::i18n::t("Engine state, decoders and presents right now."), live_rows));
 
         if let Some(n) = &self.playing {
             let raw = &n.raw;
@@ -772,19 +772,19 @@ impl Studio {
             let lc = "lifetime_counters";
             let mut counter_rows: Vec<AnyElement> = Vec::new();
             for (label, key) in [
-                ("Decoded samples", "decoded_samples"),
-                ("Dropped stale", "dropped_stale"),
-                ("Late frames", "late_frames"),
-                ("Decode requests", "decode_requests"),
+                (crate::i18n::t("Decoded samples"), "decoded_samples"),
+                (crate::i18n::t("Dropped stale"), "dropped_stale"),
+                (crate::i18n::t("Late frames"), "late_frames"),
+                (crate::i18n::t("Decode requests"), "decode_requests"),
                 ("Loops", "loops"),
             ] {
                 counter_rows.push(Self::perf_row(&p, label, num(lc, key)));
             }
             body = body
-                .child(Self::perf_group(&p, "Lifetime counters", "Since the engine started.", counter_rows));
+                .child(Self::perf_group(&p, crate::i18n::t("Lifetime counters"), crate::i18n::t("Since the engine started."), counter_rows));
 
             let mut mem_rows: Vec<AnyElement> = Vec::new();
-            mem_rows.push(Self::perf_row(&p, "GPU memory", {
+            mem_rows.push(Self::perf_row(&p, crate::i18n::t("GPU memory"), {
                 let gb = raw
                     .get("memory_attribution")
                     .and_then(|b| b.get("gpu_memory"))
@@ -792,10 +792,10 @@ impl Studio {
                     .unwrap_or(0.0);
                 if gb > 0.0 { format!("{:.1} GB", gb / 1_073_741_824.0) } else { "–".into() }
             }));
-            mem_rows.push(Self::perf_row(&p, "Retained frames", num("memory_attribution", "retained_distinct_frames")));
+            mem_rows.push(Self::perf_row(&p, crate::i18n::t("Retained frames"), num("memory_attribution", "retained_distinct_frames")));
             mem_rows.push(Self::perf_row(&p, "Producers", num("memory_attribution", "producer_count")));
-            mem_rows.push(Self::perf_row(&p, "Adapter domains", num("memory_attribution", "adapter_domain_count")));
-            mem_rows.push(Self::perf_row(&p, "Swapchain est.", {
+            mem_rows.push(Self::perf_row(&p, crate::i18n::t("Adapter domains"), num("memory_attribution", "adapter_domain_count")));
+            mem_rows.push(Self::perf_row(&p, crate::i18n::t("Swapchain est."), {
                 let mb = raw
                     .get("memory_attribution")
                     .and_then(|b| b.get("swapchain_estimate_bytes"))
@@ -806,41 +806,41 @@ impl Studio {
             mem_rows.push(Self::perf_row(&p, "Handles", top_num(raw, "handle_count")));
             mem_rows.push(Self::perf_row(&p, "GDI objects", top_num(raw, "gdi_objects")));
             mem_rows.push(Self::perf_row(&p, "USER objects", top_num(raw, "user_objects")));
-            mem_rows.push(Self::perf_row(&p, "QoS transitions", top_num(raw, "qos_transitions")));
+            mem_rows.push(Self::perf_row(&p, crate::i18n::t("QoS transitions"), top_num(raw, "qos_transitions")));
             mem_rows.push(Self::perf_row(&p, "Hibernated", {
                 let h = raw.get("hibernated").and_then(|v| v.as_bool()).unwrap_or(false);
                 let c = raw.get("hibernated_count").and_then(|v| v.as_u64()).unwrap_or(0);
-                if h { format!("yes ({c})") } else { format!("no ({c})") }
+                if h { crate::i18n::tf("yes ({c})", &[("c", format!("{}", c))]) } else { format!("no ({c})") }
             }));
-            mem_rows.push(Self::perf_row(&p, "Notifications sent", top_num(raw, "notifications_sent")));
+            mem_rows.push(Self::perf_row(&p, crate::i18n::t("Notifications sent"), top_num(raw, "notifications_sent")));
             body = body
-                .child(Self::perf_group(&p, "Memory & handles", "Private commit, GPU and object counts.", mem_rows));
+                .child(Self::perf_group(&p, crate::i18n::t("Memory & handles"), crate::i18n::t("Private commit, GPU and object counts."), mem_rows));
 
             let mut gov_rows: Vec<AnyElement> = Vec::new();
             let tier = txt("adaptive", "tier");
             if !tier.is_empty() {
                 gov_rows.push(Self::perf_row(&p, "Tier", tier));
             }
-            gov_rows.push(Self::perf_row(&p, "Governor level", num("adaptive", "governor_level")));
+            gov_rows.push(Self::perf_row(&p, crate::i18n::t("Governor level"), num("adaptive", "governor_level")));
             let cpu_pct: f32 = raw.get("adaptive").and_then(|b| b.get("last_cpu_pct")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
             let scale_pct: f32 = raw.get("adaptive").and_then(|b| b.get("render_scale_pct")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
             gov_rows.push(
                 v_flex().w_full().gap(px(2.)).px_1()
-                    .child(div().text_sm().text_color(p.text_secondary).child("CPU load"))
+                    .child(div().text_sm().text_color(p.text_secondary).child(crate::i18n::t("CPU load")))
                     .child(Self::perf_bar(&p, cpu_pct / 100.0))
                     .child(div().text_xs().text_color(p.text).child(format!("{cpu_pct:.0}%")))
                     .into_any_element(),
             );
             gov_rows.push(
                 v_flex().w_full().gap(px(2.)).px_1()
-                    .child(div().text_sm().text_color(p.text_secondary).child("Render scale"))
+                    .child(div().text_sm().text_color(p.text_secondary).child(crate::i18n::t("Render scale")))
                     .child(Self::perf_bar(&p, scale_pct / 100.0))
                     .child(div().text_xs().text_color(p.text).child(format!("{scale_pct:.0}% of full size")))
                     .into_any_element(),
             );
-            gov_rows.push(Self::perf_row(&p, "Adaptive FPS cap", num("adaptive", "adaptive_fps_cap")));
+            gov_rows.push(Self::perf_row(&p, crate::i18n::t("Adaptive FPS cap"), num("adaptive", "adaptive_fps_cap")));
             body = body
-                .child(Self::perf_group(&p, "Adaptive governor", "Quality governor tier and caps.", gov_rows));
+                .child(Self::perf_group(&p, crate::i18n::t("Adaptive governor"), crate::i18n::t("Quality governor tier and caps."), gov_rows));
 
             let mut tool_rows: Vec<AnyElement> = Vec::new();
             if !n.taskbar_note.is_empty() {
@@ -850,17 +850,17 @@ impl Studio {
                 tool_rows.push(Self::perf_row(&p, "HUD", n.hud_note.clone()));
             }
             if !n.start_menu_note.is_empty() {
-                tool_rows.push(Self::perf_row(&p, "Start menu", n.start_menu_note.clone()));
+                tool_rows.push(Self::perf_row(&p, crate::i18n::t("Start menu"), n.start_menu_note.clone()));
             }
             if !n.widgets_note.is_empty() {
-                tool_rows.push(Self::perf_row(&p, "Widgets", n.widgets_note.clone()));
+                tool_rows.push(Self::perf_row(&p, crate::i18n::t("Widgets"), n.widgets_note.clone()));
             }
             if !n.radial_note.is_empty() {
                 tool_rows.push(Self::perf_row(&p, "Radial", n.radial_note.clone()));
             }
             if !tool_rows.is_empty() {
                 body = body
-                    .child(Self::perf_group(&p, "Desktop tools", "", tool_rows));
+                    .child(Self::perf_group(&p, crate::i18n::t("Desktop tools"), "", tool_rows));
             }
         }
 
@@ -912,12 +912,12 @@ impl Studio {
                     .items_center()
                     .text_sm()
                     .text_color(muted)
-                    .child("Engine not running. Displays appear here once it starts.")
+                    .child(crate::i18n::t("Engine not running. Displays appear here once it starts."))
                     .into_any_element(),
             ),
         }
         body = body
-            .child(Self::perf_group(&p, "Displays", "One row per engine output.", display_rows));
+            .child(Self::perf_group(&p, crate::i18n::t("Displays"), crate::i18n::t("One row per engine output."), display_rows));
         } // perf_details_open
 
         // Start-with-Windows: engine startup task, toggled off the
@@ -935,7 +935,7 @@ impl Studio {
             .child(Self::card(
                 &p,
                 Some('\u{E895}'),
-                "Start RustyWallpaper at logon",
+                crate::i18n::t("Start RustyWallpaper at logon"),
                 startup_note,
                 self.switch_control(&p, "perf-autostart", startup_on, cx, |this, cx| {
                     let next = !this
@@ -987,7 +987,7 @@ impl Studio {
             Some(n) => {
                 let per_sec = f64::from(self.perf_last_fps);
                 (
-                    if n.state.is_empty() { "not running".to_string() } else { n.state.clone() },
+                    if n.state.is_empty() { crate::i18n::t("not running").to_string() } else { n.state.clone() },
                     format!("{per_sec:.1}"),
                     format!("{:.0}", n.private_mb),
                     format!("{}", n.decoders),
@@ -1039,11 +1039,11 @@ impl Studio {
             .bg(p.hover)
             .flex()
             .items_stretch()
-            .child(hero("Engine state", state_txt.clone(), "", Some(state_dot)))
+            .child(hero(crate::i18n::t("Engine state"), state_txt.clone(), "", Some(state_dot)))
             .child(div().w(px(1.)).my(px(10.)).bg(p.border).flex_none())
             .child(hero("Presents", fps_txt, "/s", None))
             .child(div().w(px(1.)).my(px(10.)).bg(p.border).flex_none())
-            .child(hero("Engine memory", mem_txt, "MB", None))
+            .child(hero(crate::i18n::t("Engine memory"), mem_txt, "MB", None))
             .child(div().w(px(1.)).my(px(10.)).bg(p.border).flex_none())
             .child(hero("Decoders", dec_txt, "", None))
             .child(div().w(px(1.)).my(px(10.)).bg(p.border).flex_none())
@@ -1087,13 +1087,13 @@ impl Studio {
                                                     .text_lg()
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(p.text)
-                                                    .child("Performance"),
+                                                    .child(crate::i18n::t("Performance")),
                                             )
                                             .child(
                                                 div()
                                                     .text_sm()
                                                     .text_color(p.text_secondary)
-                                                    .child("What the engine is doing now, and the controls behind it."),
+                                                    .child(crate::i18n::t("What the engine is doing now, and the controls behind it.")),
                                             ),
                                     )
                                     .child(hero_strip)

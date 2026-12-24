@@ -121,6 +121,8 @@ pub struct Resolved {
     /// The family the file names, resolved against what is installed at startup.
     pub font_family: Option<String>,
     pub text_percent: Option<u16>,
+    /// `language` from the file; names the UI language the studio follows.
+    pub language: Option<String>,
 }
 
 fn parse_hex(text: &str) -> Option<u32> {
@@ -356,6 +358,7 @@ pub fn resolve(f: &LookFile, build: u32) -> Resolved {
         palette: p,
         font_family: f.font.clone().filter(|s| !s.trim().is_empty()),
         text_percent: f.text_percent.map(|v| v.clamp(75, 125)),
+        language: f.language.clone().filter(|s| !s.trim().is_empty()),
     }
 }
 
@@ -405,6 +408,7 @@ pub fn fallback(
         palette: p,
         font_family: (!settings.font_family.trim().is_empty()).then(|| settings.font_family.clone()),
         text_percent: Some(settings.text_percent),
+        language: None,
     }
 }
 

@@ -85,7 +85,7 @@ impl Studio {
         this_ref: &Self,
     ) -> AnyElement {
         let cur_label = if cur.is_empty() {
-            "Follow shared wallpaper".to_string()
+            crate::i18n::t("Follow shared wallpaper").to_string()
         } else {
             this_ref
                 .videos
@@ -175,7 +175,7 @@ impl Studio {
             };
             add_item(
                 String::new(),
-                "Follow shared wallpaper".to_string(),
+                crate::i18n::t("Follow shared wallpaper").to_string(),
                 cur.is_empty(),
                 is_day,
             );
@@ -461,7 +461,7 @@ impl Studio {
                 .map(|v| crate::state::light_copy_exists(v))
                 .unwrap_or(false);
             if !has {
-                format!("No lighter copy for {selected_name} yet. Make one below, or right-click any wallpaper.")
+                crate::i18n::tf("No lighter copy for {selected_name} yet. Make one below, or right-click any wallpaper.", &[("selected_name", format!("{}", selected_name))])
             } else if self.settings.use_light_copies {
                 let codec = match self.settings.lighten_codec.as_str() {
                     "hevc" => "HEVC",
@@ -575,7 +575,7 @@ impl Studio {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(p.text)
-                                    .child(format!("Estimated copy: {size_txt}")),
+                                    .child(crate::i18n::tf("Estimated copy: {size_txt}", &[("size_txt", format!("{}", size_txt))])),
                             )
                             .child(
                                 div()
@@ -598,7 +598,7 @@ impl Studio {
             (true, None) => div()
                 .text_xs()
                 .text_color(p.text_secondary)
-                .child("Estimating copy size…")
+                .child(crate::i18n::t("Estimating copy size…"))
                 .into_any_element(),
             _ => div().into_any_element(),
         };
@@ -628,7 +628,7 @@ impl Studio {
             v_flex()
                 .w_full()
                 .gap_1()
-                .child(opt_label(format!("Codec · {codec_desc}")))
+                .child(opt_label(crate::i18n::tf("Codec · {codec_desc}", &[("codec_desc", format!("{}", codec_desc))])))
                 .child(Self::pref_segment(
                     &p,
                     "pref-light-codec",
@@ -645,9 +645,7 @@ impl Studio {
             v_flex()
                 .w_full()
                 .gap_1()
-                .child(opt_label(format!(
-                    "Quality · CRF {crf_cur} (lower looks better, makes a bigger file)"
-                )))
+                .child(opt_label(crate::i18n::tf("Quality · CRF {crf_cur} (lower looks better, makes a bigger file)", &[("crf_cur", format!("{}", crf_cur))])))
                 .child(self.slider_for(
                     16 + crf_idx,
                     self.lighten_crf_sliders[crf_idx].clone(),
@@ -661,7 +659,7 @@ impl Studio {
                 .w_full()
                 .gap_1()
                 .child(opt_label(
-                    "Encode effort · Faster is quicker, Smaller spends more time for a smaller file".into(),
+                    crate::i18n::t("Encode effort · Faster is quicker, Smaller spends more time for a smaller file").into(),
                 ))
                 .child(Self::pref_segment(
                     &p,
@@ -702,7 +700,7 @@ impl Studio {
                             .min_w_0()
                             .text_xs()
                             .text_color(p.text_secondary)
-                            .child("Animation tuning: cleaner lines and gradients on cartoons and flat colour scenes."),
+                            .child(crate::i18n::t("Animation tuning: cleaner lines and gradients on cartoons and flat colour scenes.")),
                     )
                     .into_any_element(),
             );
@@ -711,7 +709,7 @@ impl Studio {
             v_flex()
                 .w_full()
                 .gap_1()
-                .child(opt_label("Frame rate · Source keeps the file's rate".into()))
+                .child(opt_label(crate::i18n::t("Frame rate · Source keeps the file's rate").into()))
                 .child(Self::pref_segment(
                     &p,
                     "pref-light-fps",
@@ -728,7 +726,7 @@ impl Studio {
             v_flex()
                 .w_full()
                 .gap_1()
-                .child(opt_label("Audio · Remove drops the sound track from the copy".into()))
+                .child(opt_label(crate::i18n::t("Audio · Remove drops the sound track from the copy").into()))
                 .child(Self::pref_segment(
                     &p,
                     "pref-light-audio",
@@ -766,7 +764,7 @@ impl Studio {
                         .min_w_0()
                         .text_xs()
                         .text_color(p.text_secondary)
-                        .child("Denoise: softens grain before encoding. Smaller files on noisy live action, but can smooth fine detail."),
+                        .child(crate::i18n::t("Denoise: softens grain before encoding. Smaller files on noisy live action, but can smooth fine detail.")),
                 )
                 .into_any_element(),
         );
@@ -796,7 +794,7 @@ impl Studio {
                             .min_w_0()
                             .text_xs()
                             .text_color(p.text_secondary)
-                            .child("10-bit colour: smoother gradients, less banding. Needs 10-bit decode in hardware."),
+                            .child(crate::i18n::t("10-bit colour: smoother gradients, less banding. Needs 10-bit decode in hardware.")),
                     )
                     .into_any_element(),
             );
@@ -806,7 +804,7 @@ impl Studio {
                 .w_full()
                 .gap_1()
                 .child(opt_label(
-                    "Width · Screen matches the widest display; Source keeps the original size".into(),
+                    crate::i18n::t("Width · Screen matches the widest display; Source keeps the original size").into(),
                 ))
                 .child(Self::pref_segment(
                     &p,
@@ -829,12 +827,12 @@ impl Studio {
         let preset_row = v_flex()
             .w_full()
             .gap_1()
-            .child(opt_label("Preset · how small the copy should be".into()))
+            .child(opt_label(crate::i18n::t("Preset · how small the copy should be").into()))
             .child(Self::pref_segment(
                 &p,
                 "pref-light-preset",
                 &[
-                    ("compatible", "Plays anywhere"),
+                    ("compatible", crate::i18n::t("Plays anywhere")),
                     ("small", "Small"),
                     ("smallest", "Smallest"),
                     ("custom", "Custom"),
@@ -850,13 +848,13 @@ impl Studio {
             ))
             .child(opt_label(match light_preset {
                 "compatible" => {
-                    "H.264 · plays on any PC, still smaller than the original.".into()
+                    crate::i18n::t("H.264 · plays on any PC, still smaller than the original.").into()
                 }
                 "small" => {
-                    "HEVC · about half the H.264 size. Needs a GPU that decodes HEVC.".into()
+                    crate::i18n::t("HEVC · about half the H.264 size. Needs a GPU that decodes HEVC.").into()
                 }
                 "smallest" => {
-                    "HEVC, lower quality and 30 fps · smallest preset, slowest to encode.".into()
+                    crate::i18n::t("HEVC, lower quality and 30 fps · smallest preset, slowest to encode.").into()
                 }
                 _ => "Your own mix, using the settings below.".into(),
             }));
@@ -878,7 +876,7 @@ impl Studio {
                     .text_sm()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(p.text)
-                    .child("Advanced settings"),
+                    .child(crate::i18n::t("Advanced settings")),
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.lighten_advanced_open = !this.lighten_advanced_open;
@@ -916,9 +914,9 @@ impl Studio {
                     &p,
                     "pref-light-make",
                     if light_has {
-                        "Re-make lighter copy…".into()
+                        crate::i18n::t("Re-make lighter copy…").into()
                     } else {
-                        "Make lighter copy…".into()
+                        crate::i18n::t("Make lighter copy…").into()
                     },
                     cx,
                     move |this, cx| {
@@ -926,10 +924,10 @@ impl Studio {
                             if crate::state::media_kind(&v) == "video" {
                                 this.make_light_for(&v, cx);
                             } else {
-                                this.toast("Lighter copies are for video files only", cx);
+                                this.toast(crate::i18n::t("Lighter copies are for video files only"), cx);
                             }
                         } else {
-                            this.toast("Pick a wallpaper in the library first", cx);
+                            this.toast(crate::i18n::t("Pick a wallpaper in the library first"), cx);
                         }
                     },
                 )
@@ -949,7 +947,7 @@ impl Studio {
                         div()
                             .text_sm()
                             .text_color(p.text)
-                            .child("Ask before making a copy"),
+                            .child(crate::i18n::t("Ask before making a copy")),
                     )
                     .child(
                         div()
@@ -985,7 +983,7 @@ impl Studio {
         };
         let lighten_card = Self::card_block(
             &p,
-            "Lighter copies",
+            crate::i18n::t("Lighter copies"),
             &light_desc,
             lighten_body.into_any_element(),
         );
@@ -993,8 +991,8 @@ impl Studio {
         let audio_card = Self::card(
             &p,
             Some(IC[11]),
-            "Wallpaper audio",
-            "Mutes the wallpaper's own sound, quiets it under other audio, or mutes it in fullscreen. Volume follows the slider.",
+            crate::i18n::t("Wallpaper audio"),
+            crate::i18n::t("Mutes the wallpaper's own sound, quiets it under other audio, or mutes it in fullscreen. Volume follows the slider."),
             audio_card_body,
         );
 
@@ -1004,7 +1002,7 @@ impl Studio {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("No apps yet, so the wallpaper never pauses for one.")
+                    .child(crate::i18n::t("No apps yet, so the wallpaper never pauses for one."))
                     .into_any_element(),
             );
         }
@@ -1047,8 +1045,8 @@ impl Studio {
         let pause_apps_card = Self::pref_wide_card(
             &p,
             IC[13],
-            "Pause while running",
-            "Apps that keep the wallpaper paused while they are in front. Type a process name, then press Enter or Add.",
+            crate::i18n::t("Pause while running"),
+            crate::i18n::t("Apps that keep the wallpaper paused while they are in front. Type a process name, then press Enter or Add."),
             vec![
                 h_flex()
                     .w_full()
@@ -1086,36 +1084,36 @@ impl Studio {
         let vis_defs: [(&str, &str, &str, fn(&Settings) -> bool, fn(&mut Settings)); 5] = [
             (
                 "pref-vis-taskbar",
-                "Taskbar styling",
-                "The engine's taskbar look over the desktop taskbar.",
+                crate::i18n::t("Taskbar styling"),
+                crate::i18n::t("The engine's taskbar look over the desktop taskbar."),
                 |s| s.show_taskbar,
                 |s| s.show_taskbar = !s.show_taskbar,
             ),
             (
                 "pref-vis-widgets",
-                "Desktop widgets",
-                "Clock, weather and stat widgets on the desktop.",
+                crate::i18n::t("Desktop widgets"),
+                crate::i18n::t("Clock, weather and stat widgets on the desktop."),
                 |s| s.show_widgets,
                 |s| s.show_widgets = !s.show_widgets,
             ),
             (
                 "pref-vis-startmenu",
-                "Start Menu styling",
-                "The engine's Start Menu look.",
+                crate::i18n::t("Start Menu styling"),
+                crate::i18n::t("The engine's Start Menu look."),
                 |s| s.show_start_menu,
                 |s| s.show_start_menu = !s.show_start_menu,
             ),
             (
                 "pref-vis-hud",
-                "Taskbar HUD stats",
-                "Live stats in the taskbar.",
+                crate::i18n::t("Taskbar HUD stats"),
+                crate::i18n::t("Live stats in the taskbar."),
                 |s| s.show_hud,
                 |s| s.show_hud = !s.show_hud,
             ),
             (
                 "pref-vis-icons",
-                "Desktop icons & files",
-                "Off hides every icon and file on the desktop.",
+                crate::i18n::t("Desktop icons & files"),
+                crate::i18n::t("Off hides every icon and file on the desktop."),
                 |s| s.show_desktop_icons,
                 |s| s.show_desktop_icons = !s.show_desktop_icons,
             ),
@@ -1163,7 +1161,7 @@ impl Studio {
         let startup_card = Self::card(
             &p,
             Some(IC[12]),
-            "Start with Windows",
+            crate::i18n::t("Start with Windows"),
             startup_note,
             self.switch_control(&p, "pref-startup", startup_on, cx, |this, cx| {
                 let next = !this
@@ -1212,7 +1210,7 @@ impl Studio {
         let daynight_card = Self::pref_wide_card(
             &p,
             IC[15],
-            "Day / night auto-switch",
+            crate::i18n::t("Day / night auto-switch"),
             "Swaps the wallpaper at your day and night hours, or follows the Windows theme. Pick a library video for each slot, or leave it on the shared wallpaper.",
             vec![
                 h_flex()
@@ -1249,8 +1247,8 @@ impl Studio {
                             .into_any_element(),
                     )
                     .into_any_element(),
-                Self::daynight_slot_row(&p, "Day wallpaper", &self.settings.day_path, true, cx, self),
-                Self::daynight_slot_row(&p, "Night wallpaper", &self.settings.night_path, false, cx, self),
+                Self::daynight_slot_row(&p, crate::i18n::t("Day wallpaper"), &self.settings.day_path, true, cx, self),
+                Self::daynight_slot_row(&p, crate::i18n::t("Night wallpaper"), &self.settings.night_path, false, cx, self),
                 h_flex()
                     .w_full()
                     .gap_2()
@@ -1261,7 +1259,7 @@ impl Studio {
                             .flex_none()
                             .text_xs()
                             .text_color(muted)
-                            .child("Switch hours (tap to step)"),
+                            .child(crate::i18n::t("Switch hours (tap to step)")),
                     )
                     .child(
                         h_flex()
@@ -1317,11 +1315,11 @@ impl Studio {
                     save_settings(&this.settings);
                     cx.notify();
                 }),
-                hk_field_row("Wallpaper selector (Win+T always works)", "pref-selector-hk", self.selector_hotkey_state.clone()),
-                hk_field_row("Pause / resume", "pref-hk-pause", self.hotkey_states[0].clone()),
-                hk_field_row("Mute toggle", "pref-hk-mute", self.hotkey_states[1].clone()),
-                hk_field_row("Next wallpaper", "pref-hk-next", self.hotkey_states[2].clone()),
-                hk_field_row("Previous wallpaper", "pref-hk-prev", self.hotkey_states[3].clone()),
+                hk_field_row(crate::i18n::t("Wallpaper selector (Win+T always works)"), "pref-selector-hk", self.selector_hotkey_state.clone()),
+                hk_field_row(crate::i18n::t("Pause / resume"), "pref-hk-pause", self.hotkey_states[0].clone()),
+                hk_field_row(crate::i18n::t("Mute toggle"), "pref-hk-mute", self.hotkey_states[1].clone()),
+                hk_field_row(crate::i18n::t("Next wallpaper"), "pref-hk-next", self.hotkey_states[2].clone()),
+                hk_field_row(crate::i18n::t("Previous wallpaper"), "pref-hk-prev", self.hotkey_states[3].clone()),
             ],
         );
 
@@ -1481,8 +1479,8 @@ impl Studio {
         let reset_card = Self::card(
             &p,
             Some(IC[22]),
-            "Reset defaults",
-            "Every preference back to factory.",
+            crate::i18n::t("Reset defaults"),
+            crate::i18n::t("Every preference back to factory."),
             Self::card_button(&p, "pref-reset", "Reset…".into(), cx, |this, cx| {
                 let prev = this.settings.clone();
                 this.settings = Settings::default();
@@ -1493,7 +1491,7 @@ impl Studio {
                 crate::ui_font::apply_to_theme(cx, &this.look.font_family.clone(), this.look.text_px);
                 save_settings(&this.settings);
                 this.arm_undo(
-                    "Preferences reset to defaults",
+                    crate::i18n::t("Preferences reset to defaults"),
                     crate::UndoAction::Settings(prev),
                     cx,
                 );
@@ -1510,7 +1508,7 @@ impl Studio {
             Self::card(
                 &p,
                 Some(IC[22]),
-                "Export or import a setup",
+                crate::i18n::t("Export or import a setup"),
                 &desc,
                 h_flex().w_full().gap_1().children([
                     Self::card_button(&p, "pref-setup-export", "Export setup".into(), cx, |this, cx| {
@@ -1536,37 +1534,33 @@ impl Studio {
         // ---- Updates (Behavior tab) ----------------------------------
         let update_card = {
             let version = crate::updater::CURRENT_VERSION;
-            let mut desc = format!(
-                "This build is version {version}. Nothing downloads or installs on its own."
-            );
+            let mut desc = crate::i18n::tf("This build is version {version}. Nothing downloads or installs on its own.", &[("version", format!("{}", version))]);
             let mut buttons: Vec<AnyElement> = Vec::new();
             let mut release_url: Option<String> = None;
             match self.update_result.clone() {
                 None => {}
                 Some(crate::updater::UpdateCheck::NotConfigured) => {
-                    desc = format!(
-                        "This build is version {version}. No update channel is configured yet, so there is nothing to check against."
-                    );
+                    desc = crate::i18n::tf("This build is version {version}. No update channel is configured yet, so there is nothing to check against.", &[("version", format!("{}", version))]);
                 }
                 Some(crate::updater::UpdateCheck::UpToDate { current }) => {
-                    desc = format!("Version {current} is the latest on the channel.");
+                    desc = crate::i18n::tf("Version {current} is the latest on the channel.", &[("current", format!("{}", current))]);
                 }
                 Some(crate::updater::UpdateCheck::Available { current, latest, url, notes }) => {
                     desc = if notes.is_empty() {
-                        format!("Version {latest} is out. This build is {current}.")
+                        crate::i18n::tf("Version {latest} is out. This build is {current}.", &[("latest", format!("{}", latest)), ("current", format!("{}", current))])
                     } else {
-                        format!("Version {latest} is out (this build is {current}). {notes}")
+                        crate::i18n::tf("Version {latest} is out (this build is {current}). {notes}", &[("latest", format!("{}", latest)), ("current", format!("{}", current)), ("notes", format!("{}", notes))])
                     };
                     release_url = Some(url);
                 }
                 Some(crate::updater::UpdateCheck::Failed { error, .. }) => {
-                    desc = format!("Could not check for updates: {error}");
+                    desc = crate::i18n::tf("Could not check for updates: {error}", &[("error", format!("{}", error))]);
                 }
             }
             buttons.push(Self::card_button(
                 &p,
                 "pref-update-check",
-                if self.update_checking { "Checking…".into() } else { "Check now".into() },
+                if self.update_checking { "Checking…".into() } else { crate::i18n::t("Check now").into() },
                 cx,
                 |this, cx| {
                     if this.update_checking {
@@ -1592,7 +1586,7 @@ impl Studio {
                 buttons.push(Self::card_button(
                     &p,
                     "pref-update-open",
-                    "Open release page".into(),
+                    crate::i18n::t("Open release page").into(),
                     cx,
                     move |this, cx| {
                         Self::open_url(&url);
@@ -1643,55 +1637,55 @@ impl Studio {
         let mut body: Vec<AnyElement> = Vec::new();
         match self.preferences_tab {
             1 => {
-                body.push(Self::section(&p, "Automation"));
+                body.push(Self::section(&p, crate::i18n::t("Automation")));
                 body.push(hk_automation_card);
                 body.push(daynight_card);
                 body.push(Self::section(&p, "Pause"));
                 body.push(pause_apps_card);
             }
             2 => {
-                body.push(Self::section(&p, "Profiles & sources"));
+                body.push(Self::section(&p, crate::i18n::t("Profiles & sources")));
                 body.extend(link_rows);
                 body.push(Self::section(&p, "Backup"));
                 body.push(setup_card);
             }
             _ => {
-                body.push(Self::section(&p, "Appearance"));
+                body.push(Self::section(&p, crate::i18n::t("Appearance")));
                 body.push(Self::card(
                     &p,
                     Some(IC[1]),
-                    "Accent colour",
-                    "Brand mark, selection and Apply follow instantly.",
+                    crate::i18n::t("Accent colour"),
+                    crate::i18n::t("Brand mark, selection and Apply follow instantly."),
                     accent_body,
                 ));
                 body.push(Self::card(
                     &p,
                     Some(IC[2]),
-                    "UI font",
-                    "Default is Segoe UI Variable Text. Inal Sans loads only when chosen.",
+                    crate::i18n::t("UI font"),
+                    crate::i18n::t("Default is Segoe UI Variable Text. Inal Sans loads only when chosen."),
                     font_body,
                 ));
                 body.push(Self::card(
                     &p,
                     Some(IC[3]),
-                    "Text size",
-                    "Scales every label in the studio.",
+                    crate::i18n::t("Text size"),
+                    crate::i18n::t("Scales every label in the studio."),
                     textsize_body,
                 ));
                 body.push(Self::card(
                     &p,
                     Some(IC[4]),
                     "Animations",
-                    "System follows Windows' Animation effects.",
+                    crate::i18n::t("System follows Windows' Animation effects."),
                     anim_body,
                 ));
-                body.push(Self::section(&p, "Playback"));
+                body.push(Self::section(&p, crate::i18n::t("Playback")));
                 body.push(Self::card(
                     &p,
                     Some(IC[0]),
-                    "Frame rate, size and memory",
-                    "Quality presets, frame rate, render size, waiting frames and pause rules live on Performance, next to the live numbers.",
-                    Self::card_button(&p, "pref-go-performance", "Open Performance".into(), cx, |this, cx| {
+                    crate::i18n::t("Frame rate, size and memory"),
+                    crate::i18n::t("Quality presets, frame rate, render size, waiting frames and pause rules live on Performance, next to the live numbers."),
+                    Self::card_button(&p, "pref-go-performance", crate::i18n::t("Open Performance").into(), cx, |this, cx| {
                         this.page = crate::layout::PAGE_PERFORMANCE;
                         cx.notify();
                     }),
@@ -1701,14 +1695,14 @@ impl Studio {
                     &p,
                     Some(IC[5]),
                     "Transition",
-                    "Fade or a circle reveal between wallpapers. Reveal length is below.",
+                    crate::i18n::t("Fade or a circle reveal between wallpapers. Reveal length is below."),
                     v_flex().w_full().gap_2().children([
                         transition_row,
                         transition_time_row,
                     ]).into_any_element(),
                 ));
                 body.push(audio_card);
-                body.push(Self::section(&p, "Show on desktop"));
+                body.push(Self::section(&p, crate::i18n::t("Show on desktop")));
                 body.extend(vis_cards);
                 body.push(Self::section(&p, "Startup"));
                 body.push(startup_card);
@@ -1742,7 +1736,7 @@ impl Studio {
                 body.push(Self::card(
                     &p,
                     Some(IC[18]),
-                    "Log files",
+                    crate::i18n::t("Log files"),
                     "studio.log keeps warnings and errors and rotates at 1 MB, crash.log keeps crashes with a backtrace, and glass.log keeps HyperGlass attach and poll lines. They stay in the RustyWallpaper folder on this PC.",
                     Self::card_button(&p, "pref-open-logs", "Open log folder".into(), cx, |_, cx| {
                         crate::state::open_folder(&crate::diagnostics::state_dir());
@@ -1752,28 +1746,28 @@ impl Studio {
                 body.push(Self::card(
                     &p,
                     Some(IC[19]),
-                    "Report a problem",
+                    crate::i18n::t("Report a problem"),
                     "Opens the GitHub issue form with your RustyWallpaper version and Windows details filled in. You see and can change every field before posting; log files are not attached for you.",
                     h_flex()
                         .gap_2()
                         .child(Self::card_button(
                             &p,
                             "pref-report-bug",
-                            "Report a bug".into(),
+                            crate::i18n::t("Report a bug").into(),
                             cx,
                             move |this, cx| {
                                 Self::open_url(&bug_url);
-                                this.toast("Opened the GitHub bug form in your browser", cx);
+                                this.toast(crate::i18n::t("Opened the GitHub bug form in your browser"), cx);
                             },
                         ))
                         .child(Self::card_button(
                             &p,
                             "pref-report-idea",
-                            "Suggest a feature".into(),
+                            crate::i18n::t("Suggest a feature").into(),
                             cx,
                             move |this, cx| {
                                 Self::open_url(&feature_url);
-                                this.toast("Opened the GitHub feature form in your browser", cx);
+                                this.toast(crate::i18n::t("Opened the GitHub feature form in your browser"), cx);
                             },
                         ))
                         .into_any_element(),
@@ -1801,7 +1795,7 @@ impl Studio {
                             .child(Self::tab_track(
                                 &p,
                                 &|i: usize| ElementId::from(format!("pref-tab-{i}")),
-                                &["Behavior", "Automation", "Links"],
+                                &[crate::i18n::t("Behavior"), crate::i18n::t("Automation"), crate::i18n::t("Links")],
                                 self.preferences_tab.max(0) as usize,
                                 cx,
                                 |this, i| {

@@ -82,7 +82,7 @@ fn friendly_display_name(raw: &str, idx: usize, primary: bool) -> String {
     let _ = raw;
     let mut base = format!("Display {}", idx + 1);
     if primary {
-        base.push_str(" · Primary");
+        base.push_str(crate::i18n::t(" · Primary"));
     }
     base
 }
@@ -149,7 +149,7 @@ impl Studio {
                     div()
                         .text_sm()
                         .text_color(p.text_secondary)
-                        .child("No monitors yet. Apply a wallpaper, then reopen Displays."),
+                        .child(crate::i18n::t("No monitors yet. Apply a wallpaper, then reopen Displays.")),
                 )
                 .into_any_element()
         } else {
@@ -212,7 +212,7 @@ impl Studio {
                                 );
                                 save_settings(&this.settings);
                                 this.sync_monitor_assignments(cx);
-                                this.toast(format!("Set on {label}"), cx);
+                                this.toast(crate::i18n::tf("Set on {label}", &[("label", format!("{}", label))]), cx);
                                 cx.notify();
                             })
                         })
@@ -327,9 +327,9 @@ impl Studio {
                 .border_1()
                 .border_color(p.divider)
                 .bg(p.tile_bg)
-                .child(seg("per-monitor", "Per Display", cx))
+                .child(seg("per-monitor", crate::i18n::t("Per Display"), cx))
                 .child(seg("duplicate", "Clone", cx))
-                .child(seg("span", "Span All", cx))
+                .child(seg("span", crate::i18n::t("Span All"), cx))
                 .into_any_element()
         };
 
@@ -417,7 +417,7 @@ impl Studio {
                         .child(Self::pref_button(
                             &p,
                             format!("disp-fit-{idx}"),
-                            format!("Fit: {fit_title}"),
+                            crate::i18n::tf("Fit: {fit_title}", &[("fit_title", format!("{}", fit_title))]),
                             fit_override.is_some(),
                             cx,
                             {
@@ -489,7 +489,7 @@ impl Studio {
             div()
                 .text_xs()
                 .text_color(p.text_secondary)
-                .child("Add a wallpaper on Installed first; it shows up here to drag onto a display.")
+                .child(crate::i18n::t("Add a wallpaper on Installed first; it shows up here to drag onto a display."))
                 .into_any_element()
         } else {
             let tiles: Vec<AnyElement> = self
@@ -615,20 +615,20 @@ impl Studio {
                                             .text_lg()
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(p.text)
-                                            .child("Displays"),
+                                            .child(crate::i18n::t("Displays")),
                                     )
                                     .child(
                                         div()
                                             .text_sm()
                                             .text_color(p.text_secondary)
-                                            .child("Pick the layout, then set each display's wallpaper below."),
+                                            .child(crate::i18n::t("Pick the layout, then set each display's wallpaper below.")),
                                     ),
                             )
                             .child(
                                 Self::card(
                                     &p,
                                     Some('\u{E7F4}'),
-                                    "Layout mode",
+                                    crate::i18n::t("Layout mode"),
                                     "Per Display gives each monitor its own wallpaper. Clone puts the same one everywhere. Span spreads one across all displays.",
                                     mode_row,
                                 ),
@@ -638,7 +638,7 @@ impl Studio {
                                     &p,
                                     Some('\u{E8B9}'),
                                     "Wallpapers",
-                                    "Drag one onto a display below, or click one to pick it.",
+                                    crate::i18n::t("Drag one onto a display below, or click one to pick it."),
                                     drag_strip,
                                 ),
                             )
@@ -662,7 +662,7 @@ impl Studio {
                                             .justify_center()
                                             .text_xs()
                                             .text_color(p.text_secondary)
-                                            .child("Drag a wallpaper from above onto a display; or set it on the card below."),
+                                            .child(crate::i18n::t("Drag a wallpaper from above onto a display; or set it on the card below.")),
                                     )
                                     .when(detected_only && !monitors.is_empty(), |d| {
                                         d.child(
@@ -679,7 +679,7 @@ impl Studio {
                                                 .child(Self::card_button(
                                                     &p,
                                                     "disp-apply-selected",
-                                                    "Apply selected wallpaper".into(),
+                                                    crate::i18n::t("Apply selected wallpaper").into(),
                                                     cx,
                                                     |this, cx| this.apply(cx),
                                                 )),

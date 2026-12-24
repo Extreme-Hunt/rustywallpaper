@@ -43,7 +43,7 @@ impl Studio {
         .gap_1()
         .p_1()
         .children(
-            ["Playback", "Adjust"]
+            [crate::i18n::t("Playback"), crate::i18n::t("Adjust")]
                 .into_iter()
                 .enumerate()
                 .map(|(i, label)| {
@@ -133,7 +133,7 @@ impl Studio {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().text_sm().text_color(muted).child("No poster"))
+                .child(div().text_sm().text_color(muted).child(crate::i18n::t("No poster")))
         }
     }
     // Favorite star on the preview (frame-rust): gold when starred.
@@ -214,7 +214,7 @@ impl Studio {
         .pt_2()
         .gap_1p5()
         .child(div().id("insp-name").text_sm().font_weight(gpui::FontWeight::SEMIBOLD).truncate().tooltip(crate::ui::tip::tip(&p, sel_name.clone())).child(if sel_name.is_empty() {
-            "No wallpaper selected".to_string()
+            crate::i18n::t("No wallpaper selected").to_string()
         } else {
             crate::state::middle_truncate(&sel_name, 34)
         }))

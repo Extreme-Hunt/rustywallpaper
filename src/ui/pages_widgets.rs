@@ -227,12 +227,12 @@ impl Studio {
         let sel_bg = p.selection;
 
         let Some(cfg) = self.widgets_cfg.clone() else {
-            return div().child("Widgets settings unavailable").into_any_element();
+            return div().child(crate::i18n::t("Widgets settings unavailable")).into_any_element();
         };
 
         // ---- left column: master, catalog, active ----
         let mut left_kids: Vec<AnyElement> = Vec::new();
-        left_kids.push(Self::wgt_heading(&p, "Desktop widgets"));
+        left_kids.push(Self::wgt_heading(&p, crate::i18n::t("Desktop widgets")));
         // Layout picker: General (every wallpaper) or a per-wallpaper
         // layout. Picking a by-hand layout stops auto-following the
         // playing wallpaper until "Follow playing" is clicked.
@@ -254,11 +254,11 @@ impl Studio {
             // state, the description carries whichever caution applies
             // (specific layout exists / not live / none).
             let mut layout_desc =
-                "Edit the shared layout every wallpaper uses, or give this wallpaper its own.".to_string();
+                crate::i18n::t("Edit the shared layout every wallpaper uses, or give this wallpaper its own.").to_string();
             if matches!(self.widget_edit, WidgetLayoutKey::General)
                 && playing_path.is_empty()
             {
-                layout_desc = "The layout every wallpaper uses. Pick a wallpaper to give it its own.".to_string();
+                layout_desc = crate::i18n::t("The layout every wallpaper uses. Pick a wallpaper to give it its own.").to_string();
             }
             left_kids.push(
                 Self::card(
@@ -267,7 +267,7 @@ impl Studio {
                     &format!(
                         "{}{}",
                         edit_label,
-                        if is_live { " · live" } else { " · not live" }
+                        if is_live { crate::i18n::t(" · live") } else { crate::i18n::t(" · not live") }
                     ),
                     &layout_desc,
                     if playing_path.is_empty() {
@@ -285,7 +285,7 @@ impl Studio {
                         layout_row.push(Self::wgt_button(
                             &p,
                             "wgt-layout-general",
-                            "General".into(),
+                            crate::i18n::t("General").into(),
                             on_general,
                             cx,
                             |this, cx| {
@@ -316,7 +316,7 @@ impl Studio {
                             layout_row.push(Self::wgt_button(
                                 &p,
                                 "wgt-layout-follow",
-                                "Follow playing".into(),
+                                crate::i18n::t("Follow playing").into(),
                                 false,
                                 cx,
                                 |this, cx| {
@@ -358,7 +358,7 @@ impl Studio {
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child("Saved to this wallpaper's layout. It goes live when this wallpaper plays.")
+                        .child(crate::i18n::t("Saved to this wallpaper's layout. It goes live when this wallpaper plays."))
                         .into_any_element(),
                 );
             }
@@ -368,8 +368,8 @@ impl Studio {
             Self::card(
                 &p,
                 Some('\u{E74C}'),
-                "Desktop widgets",
-                "Turns every widget on or off.",
+                crate::i18n::t("Desktop widgets"),
+                crate::i18n::t("Turns every widget on or off."),
                 self.switch_control(&p, "wgt-master", self.settings.show_widgets, cx, |this, cx| {
                     this.settings.show_widgets = !this.settings.show_widgets;
                     save_settings(&this.settings);
@@ -383,8 +383,8 @@ impl Studio {
             Self::card(
                 &p,
                 Some('\u{E72E}'),
-                "Lock all widgets",
-                "Stops widgets from being dragged on the desktop.",
+                crate::i18n::t("Lock all widgets"),
+                crate::i18n::t("Stops widgets from being dragged on the desktop."),
                 self.switch_control(&p, "wgt-lock", cfg.global_locked, cx, |this, cx| {
                     if let Some(c) = this.widgets_cfg.as_mut() { c.global_locked = !c.global_locked; }
                     this.send_widgets_config(cx);
@@ -495,7 +495,7 @@ impl Studio {
                                             w.y,
                                     ))
                                     .when(w.locked || cfg.global_locked, |d| {
-                                        d.child(" · locked")
+                                        d.child(crate::i18n::t(" · locked"))
                                     }),
                             ),
                     )
@@ -574,7 +574,7 @@ impl Studio {
                                 this.widget_profiles.labels.remove(&uid_del);
                                 crate::save_widget_profiles(&this.widget_profiles);
                                 this.send_widgets_config(cx);
-                                this.toast("Widget deleted", cx);
+                                this.toast(crate::i18n::t("Widget deleted"), cx);
                                 cx.notify();
                             })),
                     )
@@ -630,7 +630,7 @@ impl Studio {
                     .p_3()
                     .text_sm()
                     .text_color(muted)
-                    .child("No widgets yet. Add one from the catalog below.")
+                    .child(crate::i18n::t("No widgets yet. Add one from the catalog below."))
                     .into_any_element(),
             );
         }
@@ -661,9 +661,9 @@ impl Studio {
                         .map(|at| at.elapsed() < std::time::Duration::from_secs(4))
                         .unwrap_or(false)
                     {
-                        "Click again to clear all".into()
+                        crate::i18n::t("Click again to clear all").into()
                     } else {
-                        "Clear all".into()
+                        crate::i18n::t("Clear all").into()
                     },
                     cx,
                     |this, cx| {
@@ -688,7 +688,7 @@ impl Studio {
                         this.widget_sel = None;
                         this.widget_delete_armed = None;
                         this.send_widgets_config(cx);
-                        this.toast("All widgets cleared", cx);
+                        this.toast(crate::i18n::t("All widgets cleared"), cx);
                         cx.notify();
                     },
                 ))
@@ -873,7 +873,7 @@ impl Studio {
                             if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|x| x.uid == uid).cloned()) {
                                 this.widget_sync_fields(&inst, window, cx);
                             }
-                            this.toast("Widget added. Drag it on the desktop to place it.", cx);
+                            this.toast(crate::i18n::t("Widget added. Drag it on the desktop to place it."), cx);
                         }
                         this.send_widgets_config(cx);
                         cx.notify();
@@ -958,9 +958,9 @@ impl Studio {
                             ),
                         }
                     }
-                    pk.push(Self::wgt_heading(&p, "Your widgets"));
+                    pk.push(Self::wgt_heading(&p, crate::i18n::t("Your widgets")));
                     if board.is_empty() {
-                        pk.push(div().text_sm().text_color(muted).child("Nothing placed yet. Add a widget from the catalog on the left, or press Add starter pack.").into_any_element());
+                        pk.push(div().text_sm().text_color(muted).child(crate::i18n::t("Nothing placed yet. Add a widget from the catalog on the left, or press Add starter pack.")).into_any_element());
                     } else {
                         pk.push(v_flex().w_full().gap_2().children(board).into_any_element());
                     }
@@ -1049,7 +1049,7 @@ impl Studio {
                             div()
                                 .text_sm()
                                 .text_color(muted)
-                                .child("Rendering preview…")
+                                .child(crate::i18n::t("Rendering preview…"))
                                 .into_any_element(),
                         );
                     }
@@ -1057,7 +1057,7 @@ impl Studio {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child("Fitted to this pane. Drag here to move it, or drag it on the desktop to place it.")
+                            .child(crate::i18n::t("Fitted to this pane. Drag here to move it, or drag it on the desktop to place it."))
                             .into_any_element(),
                     );
                     // A delete here too, same one-click as the row X.
@@ -1083,7 +1083,7 @@ impl Studio {
                                 .border_color(p.border)
                                 .text_color(p.danger)
                                 .hover(|s| s.bg(p.pressed))
-                                .child(format!("Delete {del_name}"))
+                                .child(crate::i18n::tf("Delete {del_name}", &[("del_name", format!("{}", del_name))]))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     // One click, same as the row X (with its exit fade).
                                     this.mark_widget_dying(&uid_del);
@@ -1097,7 +1097,7 @@ impl Studio {
                                         this.widget_sel = None;
                                     }
                                     this.send_widgets_config(cx);
-                                    this.toast("Widget deleted", cx);
+                                    this.toast(crate::i18n::t("Widget deleted"), cx);
                                     cx.notify();
                                 }))
                                 .into_any_element(),
@@ -1167,13 +1167,13 @@ impl Studio {
             .as_ref()
             .and_then(|uid| cfg.widgets.iter().find(|w| &w.uid == uid).cloned());
         let mut rk: Vec<AnyElement> = Vec::new();
-        rk.push(Self::wgt_heading(&p, "Widget editor"));
+        rk.push(Self::wgt_heading(&p, crate::i18n::t("Widget editor")));
         match &sel_inst {
             None => rk.push(
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Pick a widget on the left to edit it here. Its preview shows in the middle.")
+                    .child(crate::i18n::t("Pick a widget on the left to edit it here. Its preview shows in the middle."))
                     .into_any_element(),
             ),
                         Some(w) => {
@@ -1200,7 +1200,7 @@ impl Studio {
                                     .child(format!(
                                         "{} · {} · @{},{}{}",
                                         if w.enabled { "shown" } else { "hidden" },
-                                        if eff_locked { "locked" } else { "unlocked · drag on desktop" },
+                                        if eff_locked { "locked" } else { crate::i18n::t("unlocked · drag on desktop") },
                                         w.x,
                                         w.y,
                                         if self.widget_profiles.labels.get(&w.uid).map(|s| !s.is_empty()).unwrap_or(false) {
@@ -1220,7 +1220,7 @@ impl Studio {
                     rk.push(Self::card_block(
                         &p,
                         "Name",
-                        "Shown in the widget list. Type, then press Enter or click away to save.",
+                        crate::i18n::t("Shown in the widget list. Type, then press Enter or click away to save."),
                         div()
                             .w_full()
                             .h(px(28.))
@@ -1240,9 +1240,9 @@ impl Studio {
                 // drag hint stays as the card description's second line
                 // by appending it under the hint div below the card.
                 let pos_desc: String = if eff_locked {
-                    "Type X and Y, then press Enter. Unlock it (padlock in the list) to drag it on the desktop instead.".to_string()
+                    crate::i18n::t("Type X and Y, then press Enter. Unlock it (padlock in the list) to drag it on the desktop instead.").to_string()
                 } else {
-                    "Drag it on the desktop, or type X and Y and press Enter.".to_string()
+                    crate::i18n::t("Drag it on the desktop, or type X and Y and press Enter.").to_string()
                 };
                 let axis_field = |state: &gpui::Entity<InputState>, letter: &'static str| {
                     h_flex()
@@ -1335,7 +1335,7 @@ impl Studio {
                     &p,
                     None,
                     "Monitor",
-                    "The display this widget sits on.",
+                    crate::i18n::t("The display this widget sits on."),
                     h_flex().flex_wrap().gap_1().children(mon_btns).into_any_element(),
                 ));
                 let mut surf_row: Vec<AnyElement> = Vec::new();
@@ -1377,7 +1377,7 @@ impl Studio {
                     &p,
                     None,
                     "Surface",
-                    "Auto matches the wallpaper. Glass, Nothing, Clear and Obsidian set the backing.",
+                    crate::i18n::t("Auto matches the wallpaper. Glass, Nothing, Clear and Obsidian set the backing."),
                     h_flex().flex_1().min_w_0().flex_wrap().gap_1().children(surf_row).into_any_element(),
                 ));
 
@@ -1484,8 +1484,8 @@ impl Studio {
                 rk.push(Self::card(
                     &p,
                     None,
-                    "Text ink",
-                    "Auto picks ink that reads on the surface.",
+                    crate::i18n::t("Text ink"),
+                    crate::i18n::t("Auto picks ink that reads on the surface."),
                     h_flex().flex_1().min_w_0().flex_wrap().gap_1().children(ink_row).into_any_element(),
                 ));
 
@@ -1549,8 +1549,8 @@ impl Studio {
                 rk.push(Self::card(
                     &p,
                     None,
-                    "Snap position",
-                    "Jump it to a corner or edge of its monitor.",
+                    crate::i18n::t("Snap position"),
+                    crate::i18n::t("Jump it to a corner or edge of its monitor."),
                     h_flex().flex_wrap().gap_1().children(snap_row).into_any_element(),
                 ));
 
@@ -1759,7 +1759,7 @@ impl Studio {
                                     add_city((*k).to_string(), (*k).to_string());
                                 }
                                 if shown == 0 {
-                                    items.push(div().h(px(24.)).px_2().flex().items_center().text_xs().text_color(muted).child("No city matches").into_any_element());
+                                    items.push(div().h(px(24.)).px_2().flex().items_center().text_xs().text_color(muted).child(crate::i18n::t("No city matches")).into_any_element());
                                 }
                                 let list = div()
                                     .id(format!("wgt-wx-list-{slot}"))
@@ -1839,7 +1839,7 @@ impl Studio {
                                     .text_xs()
                                     .when(is_auto, |d| d.bg(p.selection).text_color(p.text))
                                     .when(!is_auto, |d| d.text_color(muted).hover(|s| s.bg(p.hover)))
-                                    .child("Auto (this PC)")
+                                    .child(crate::i18n::t("Auto (this PC)"))
                                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                         if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
                                             if let Some(inst) = cfg.widgets.iter_mut().find(|x| x.uid == uid) {
@@ -1889,7 +1889,7 @@ impl Studio {
                                 );
                             }
                             if shown == 0 {
-                                items.push(div().h(px(24.)).px_2().flex().items_center().text_xs().text_color(muted).child("No city matches").into_any_element());
+                                items.push(div().h(px(24.)).px_2().flex().items_center().text_xs().text_color(muted).child(crate::i18n::t("No city matches")).into_any_element());
                             }
                             let list = div()
                                 .id("wgt-wc-list")
@@ -1946,7 +1946,7 @@ impl Studio {
                             .child(Self::card_button(
                                 &p,
                                 "wgt-photo-lib",
-                                "Use library folder".into(),
+                                crate::i18n::t("Use library folder").into(),
                                 cx,
                                 move |this, cx| {
                                     if let (Some(uid), Some(cfg)) = (this.widget_sel.clone(), this.widget_cfg_mut()) {
@@ -1985,28 +1985,28 @@ impl Studio {
                 let param_desc: String = match w.kind.as_str() {
                     "world_clock" => "Pick up to 3 cities. LOCAL always comes first.".to_string(),
                     "nothing_weather" | "smart_summary" => {
-                        "Auto follows this PC's weather. Or pick a city.".to_string()
+                        crate::i18n::t("Auto follows this PC's weather. Or pick a city.").to_string()
                     }
                     "photo_frame" => {
-                        "Image file or folder path for the slide show. Type, then press Enter or click away to save.".to_string()
+                        crate::i18n::t("Image file or folder path for the slide show. Type, then press Enter or click away to save.").to_string()
                     }
                     "net_speed_ping" => {
-                        "IPv4 address the card pings, for example 1.1.1.1. Saved on Enter or click away.".to_string()
+                        crate::i18n::t("IPv4 address the card pings, for example 1.1.1.1. Saved on Enter or click away.").to_string()
                     }
                     "nothing_ticker" => {
-                        "Two market symbols, comma separated, like BTC,NVDA. Saved on Enter or click away.".to_string()
+                        crate::i18n::t("Two market symbols, comma separated, like BTC,NVDA. Saved on Enter or click away.").to_string()
                     }
                     "drive_vaults" => {
-                        "Drive letters, comma separated, like C,D. Empty shows every drive.".to_string()
+                        crate::i18n::t("Drive letters, comma separated, like C,D. Empty shows every drive.").to_string()
                     }
                     "app_dock" => {
                         "Entries as Name=Path or Name=URL, separated by |. Saved on Enter or click away.".to_string()
                     }
                     _ if param_is_text => {
                         if param_default.is_empty() {
-                            "Type, then press Enter or click away to save.".to_string()
+                            crate::i18n::t("Type, then press Enter or click away to save.").to_string()
                         } else {
-                            format!("Type, then press Enter or click away to save. Default: {param_default}")
+                            crate::i18n::tf("Type, then press Enter or click away to save. Default: {param_default}", &[("param_default", format!("{}", param_default))])
                         }
                     }
                     _ => "Applies immediately.".to_string(),
@@ -2091,7 +2091,7 @@ impl Studio {
                                         if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|x| x.uid == uid).cloned()) {
                                             this.widget_sync_fields(&inst, window, cx);
                                         }
-                                        this.toast("Widget duplicated", cx);
+                                        this.toast(crate::i18n::t("Widget duplicated"), cx);
                                     }
                                 }
                                 this.send_widgets_config(cx);
@@ -2117,7 +2117,7 @@ impl Studio {
                             .border_color(p.border)
                             .text_color(p.text)
                             .hover(|s| s.bg(p.pressed))
-                            .child("Reset to defaults")
+                            .child(crate::i18n::t("Reset to defaults"))
                             .on_click({
                                 let uidr = wsel.uid.clone();
                                 cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -2139,7 +2139,7 @@ impl Studio {
                                         if let Some(inst) = this.widgets_cfg.as_ref().and_then(|c| c.widgets.iter().find(|w| w.uid == uidr).cloned()) {
                                             this.widget_sync_fields(&inst, window, cx);
                                         }
-                                        this.toast("Widget reset to defaults", cx);
+                                        this.toast(crate::i18n::t("Widget reset to defaults"), cx);
                                     }
                                     this.send_widgets_config(cx);
                                     cx.notify();

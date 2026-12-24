@@ -78,7 +78,7 @@ impl Studio {
                 .bg(hover)
                 .text_sm()
                 .text_color(muted)
-                .child("No playlists yet. Create one below.")
+                .child(crate::i18n::t("No playlists yet. Create one below."))
                 .into_any_element()
         } else {
             let label = sel_pl
@@ -141,7 +141,7 @@ impl Studio {
         let add_btn = Self::pl_field(&p, "pl-add", cx, move |this, cx| {
             let Some(path) = addable.clone() else { return };
             let Some(idx) = this.playlist_sel else {
-                this.note = Some("Create or pick a playlist first".into());
+                this.note = Some(crate::i18n::t("Create or pick a playlist first").into());
                 cx.notify();
                 return;
             };
@@ -203,7 +203,7 @@ impl Studio {
                                             }
                                         }
                                         this.arm_undo(
-                                            "Removed from playlist",
+                                            crate::i18n::t("Removed from playlist"),
                                             crate::UndoAction::Playlists(prev),
                                             cx,
                                         );
@@ -219,7 +219,7 @@ impl Studio {
                     .p_3()
                     .text_sm()
                     .text_color(muted)
-                    .child("Empty. Select a wallpaper on the Installed page, then press Add selected.")
+                    .child(crate::i18n::t("Empty. Select a wallpaper on the Installed page, then press Add selected."))
                     .into_any_element(),
             ),
             None => item_rows.push(
@@ -227,7 +227,7 @@ impl Studio {
                     .p_3()
                     .text_sm()
                     .text_color(muted)
-                    .child("Create a playlist below, then add wallpapers to it")
+                    .child(crate::i18n::t("Create a playlist below, then add wallpapers to it"))
                     .into_any_element(),
             ),
         }
@@ -261,7 +261,7 @@ impl Studio {
                                 let n = this.playlists.len() + 1;
                                 this.playlists.push(PlaylistDoc {
                                     id: format!("pl-{n}"),
-                                    name: format!("Playlist {n}"),
+                                    name: crate::i18n::tf("Playlist {n}", &[("n", format!("{}", n))]),
                                     items: Vec::new(),
                                     seconds: this.playlist_secs,
                                     shuffle: this.playlist_shuffle,
@@ -283,7 +283,7 @@ impl Studio {
                                     let lists = this.playlists.clone();
                                     save_playlists(&lists);
                                     this.arm_undo(
-                                        "Playlist deleted",
+                                        crate::i18n::t("Playlist deleted"),
                                         crate::UndoAction::Playlists(prev),
                                         cx,
                                     );
@@ -297,7 +297,7 @@ impl Studio {
                                         let lists = this.playlists.clone();
                                         save_playlists(&lists);
                                         this.arm_undo(
-                                            "Playlist cleared",
+                                            crate::i18n::t("Playlist cleared"),
                                             crate::UndoAction::Playlists(prev),
                                             cx,
                                         );
@@ -320,8 +320,8 @@ impl Studio {
             .px_4()
             .py_3()
             .gap_2()
-            .child(Self::pl_heading(&p, "Playlists"))
-            .child(Self::pl_caption(&p, "PLAYLIST SELECTION"))
+            .child(Self::pl_heading(&p, crate::i18n::t("Playlists")))
+            .child(Self::pl_caption(&p, crate::i18n::t("PLAYLIST SELECTION")))
             .child(picker)
             .child(interval)
             .child(v_flex().w_full().gap_1().children(toggles))
@@ -381,10 +381,10 @@ impl Studio {
                     .py_3()
                     .gap_2()
                     .child(Self::pl_heading(&p, "Rotation"))
-                    .child(Self::pl_caption(&p, "ENGINE CONTROL"))
+                    .child(Self::pl_caption(&p, crate::i18n::t("ENGINE CONTROL")))
                     .child(
                         Button::new("pl-play")
-                            .label("Play playlist")
+                            .label(crate::i18n::t("Play playlist"))
                             .when(can_play, |b| b.primary())
                             .w_full()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -392,12 +392,12 @@ impl Studio {
                                 let Some(pl) =
                                     this.playlist_sel.and_then(|i| this.playlists.get(i).cloned())
                                 else {
-                                    this.note = Some("Pick a playlist first".into());
+                                    this.note = Some(crate::i18n::t("Pick a playlist first").into());
                                     cx.notify();
                                     return;
                                 };
                                 if pl.items.is_empty() {
-                                    this.note = Some("Playlist is empty".into());
+                                    this.note = Some(crate::i18n::t("Playlist is empty").into());
                                     cx.notify();
                                     return;
                                 }

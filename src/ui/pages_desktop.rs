@@ -71,7 +71,7 @@ impl Studio {
     fn desk_taskbar_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let Some(cfg) = self.taskbar_cfg.clone() else {
-            return div().child("Taskbar settings unavailable").into_any_element();
+            return div().child(crate::i18n::t("Taskbar settings unavailable")).into_any_element();
         };
         let mut kids: Vec<AnyElement> = Vec::new();
         kids.push(Self::desk_heading(&p, "Taskbar"));
@@ -79,7 +79,7 @@ impl Studio {
             self.switch_button(
                 &p,
                 "desk-tb-enable",
-                "Taskbar styling",
+                crate::i18n::t("Taskbar styling"),
                 cfg.enabled,
                 cx,
                 |this, cx| {
@@ -129,7 +129,7 @@ impl Studio {
         kids.push(h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children(style_row).into_any_element());
         kids.push(Self::desk_slider_row(
             &p,
-            "TINT OPACITY",
+            crate::i18n::t("TINT OPACITY"),
             format!("{}%", cfg.opacity),
             self.slider_for(7, self.tb_opacity_slider.clone(), &p, cx),
         ));
@@ -141,10 +141,10 @@ impl Studio {
         ));
         kids.push(Self::desk_caption(&p, "BEHAVIOR"));
         for (id_name, label, on, apply) in [
-            ("desk-tb-hide-border", "Hide border", cfg.hide_border, 0usize),
-            ("desk-tb-floating", "Floating bar", cfg.floating, 1usize),
-            ("desk-tb-all-monitors", "All monitors", cfg.all_monitors, 2usize),
-            ("desk-tb-xaml", "Windows 11 XAML tap", cfg.win11_xaml_tap, 3usize),
+            ("desk-tb-hide-border", crate::i18n::t("Hide border"), cfg.hide_border, 0usize),
+            ("desk-tb-floating", crate::i18n::t("Floating bar"), cfg.floating, 1usize),
+            ("desk-tb-all-monitors", crate::i18n::t("All monitors"), cfg.all_monitors, 2usize),
+            ("desk-tb-xaml", crate::i18n::t("Windows 11 XAML tap"), cfg.win11_xaml_tap, 3usize),
         ] {
             kids.push(self.switch_button(
                 &p,
@@ -166,7 +166,7 @@ impl Studio {
                 },
             ));
         }
-        kids.push(Self::desk_caption(&p, "MAXIMIZED WINDOWS"));
+        kids.push(Self::desk_caption(&p, crate::i18n::t("MAXIMIZED WINDOWS")));
         let mut max_row: Vec<AnyElement> = Vec::new();
         for (id, label) in [("same", "Same"), ("normal", "Normal"), ("acrylic", "Acrylic"), ("blur", "Blur"), ("opaque", "Opaque"), ("clear", "Clear")] {
             let id_s = id.to_string();
@@ -200,7 +200,7 @@ impl Studio {
         kids.push(h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children(max_row).into_any_element());
         kids.push(
             Button::new("desk-tb-restore")
-                .label("Restore Windows taskbar")
+                .label(crate::i18n::t("Restore Windows taskbar"))
                 .w_full()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.send_tool_config("taskbar-restore", cx);
@@ -216,15 +216,15 @@ impl Studio {
     fn desk_hud_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let Some(cfg) = self.hud_cfg.clone() else {
-            return div().child("HUD settings unavailable").into_any_element();
+            return div().child(crate::i18n::t("HUD settings unavailable")).into_any_element();
         };
         let mut kids: Vec<AnyElement> = Vec::new();
-        kids.push(Self::desk_heading(&p, "Live Stats (taskbar HUD)"));
+        kids.push(Self::desk_heading(&p, crate::i18n::t("Live Stats (taskbar HUD)")));
         kids.push(
             self.switch_button(
                 &p,
                 "desk-hud-enable",
-                "Taskbar stats",
+                crate::i18n::t("Taskbar stats"),
                 cfg.enabled,
                 cx,
                 |this, cx| {
@@ -270,11 +270,11 @@ impl Studio {
         }
         kids.push(Self::desk_caption(&p, "UNITS"));
         for (id_name, label, cur, which) in [
-            ("desk-hud-cpu-unit", "CPU unit", cfg.cpu_unit.clone(), 0usize),
-            ("desk-hud-ram-unit", "RAM unit", cfg.ram_unit.clone(), 1usize),
-            ("desk-hud-gpu-unit", "GPU unit", cfg.gpu_unit.clone(), 2usize),
-            ("desk-hud-net-unit", "Network unit", cfg.net_unit.clone(), 3usize),
-            ("desk-hud-ssd-unit", "Drive unit", cfg.ssd_unit.clone(), 4usize),
+            ("desk-hud-cpu-unit", crate::i18n::t("CPU unit"), cfg.cpu_unit.clone(), 0usize),
+            ("desk-hud-ram-unit", crate::i18n::t("RAM unit"), cfg.ram_unit.clone(), 1usize),
+            ("desk-hud-gpu-unit", crate::i18n::t("GPU unit"), cfg.gpu_unit.clone(), 2usize),
+            ("desk-hud-net-unit", crate::i18n::t("Network unit"), cfg.net_unit.clone(), 3usize),
+            ("desk-hud-ssd-unit", crate::i18n::t("Drive unit"), cfg.ssd_unit.clone(), 4usize),
         ] {
             let units: &[(&str, &str)] = match which {
                 0 => litewall_core::taskbar_hud::CPU_UNITS,
@@ -327,7 +327,7 @@ impl Studio {
             kids.push(Self::desk_caption(&p, &format!("{} · {}", label, label_txt)));
             kids.push(h_flex().w_full().gap_1().children(row).into_any_element());
         }
-        kids.push(Self::desk_caption(&p, "REFRESH & LAYOUT"));
+        kids.push(Self::desk_caption(&p, crate::i18n::t("REFRESH & LAYOUT")));
         let mut rate_row: Vec<AnyElement> = Vec::new();
         for (ms, label) in litewall_core::taskbar_hud::REFRESH_RATES {
             let ms_s = ms.to_string();
@@ -361,7 +361,7 @@ impl Studio {
         kids.push(h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children(rate_row).into_any_element());
         for (id_name, label, on, which) in [
             ("desk-hud-compact", "Compact", cfg.compact, 0usize),
-            ("desk-hud-avoid", "Avoid widgets", cfg.avoid_widgets, 1usize),
+            ("desk-hud-avoid", crate::i18n::t("Avoid widgets"), cfg.avoid_widgets, 1usize),
         ] {
             kids.push(self.switch_button(
                 &p,
@@ -380,7 +380,7 @@ impl Studio {
         }
         kids.push(
             Button::new("desk-hud-restore")
-                .label("Restore (stats off)")
+                .label(crate::i18n::t("Restore (stats off)"))
                 .w_full()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.send_tool_config("taskbar-hud-restore", cx);
@@ -396,15 +396,15 @@ impl Studio {
     fn desk_start_menu_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let Some(cfg) = self.start_menu_cfg.clone() else {
-            return div().child("Start menu settings unavailable").into_any_element();
+            return div().child(crate::i18n::t("Start menu settings unavailable")).into_any_element();
         };
         let mut kids: Vec<AnyElement> = Vec::new();
-        kids.push(Self::desk_heading(&p, "Start Menu"));
+        kids.push(Self::desk_heading(&p, crate::i18n::t("Start Menu")));
         kids.push(
             self.switch_button(
                 &p,
                 "desk-sm-enable",
-                "Start styling",
+                crate::i18n::t("Start styling"),
                 cfg.enabled,
                 cx,
                 |this, cx| {
@@ -453,7 +453,7 @@ impl Studio {
         kids.push(h_flex().w_full().p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(p.content_bg).border_1().border_color(p.border).children(style_row).into_any_element());
         kids.push(Self::desk_slider_row(
             &p,
-            "TINT OPACITY",
+            crate::i18n::t("TINT OPACITY"),
             format!("{}%", cfg.opacity),
             self.slider_for(9, self.sm_opacity_slider.clone(), &p, cx),
         ));
@@ -463,7 +463,7 @@ impl Studio {
             format!("{}px", cfg.corner_radius),
             self.slider_for(10, self.sm_radius_slider.clone(), &p, cx),
         ));
-        kids.push(Self::desk_caption(&p, "LAYOUT & SECTIONS"));
+        kids.push(Self::desk_caption(&p, crate::i18n::t("LAYOUT & SECTIONS")));
         let mut size_row: Vec<AnyElement> = Vec::new();
         for (id, label) in litewall_core::start_menu::START_MENU_SIZES {
             let id_s = id.to_string();
@@ -496,11 +496,11 @@ impl Studio {
         }
         kids.push(h_flex().w_full().gap_1().children(size_row).into_any_element());
         for (id_name, label, on, which) in [
-            ("desk-sm-rec", "Hide recommended", cfg.hide_recommended, 0usize),
-            ("desk-sm-all", "Hide all apps", cfg.hide_all_apps, 1usize),
-            ("desk-sm-search", "Hide search", cfg.hide_search, 2usize),
-            ("desk-sm-footer", "Hide footer", cfg.hide_footer, 3usize),
-            ("desk-sm-xaml", "Windows 11 XAML tap", cfg.win11_xaml_tap, 4usize),
+            ("desk-sm-rec", crate::i18n::t("Hide recommended"), cfg.hide_recommended, 0usize),
+            ("desk-sm-all", crate::i18n::t("Hide all apps"), cfg.hide_all_apps, 1usize),
+            ("desk-sm-search", crate::i18n::t("Hide search"), cfg.hide_search, 2usize),
+            ("desk-sm-footer", crate::i18n::t("Hide footer"), cfg.hide_footer, 3usize),
+            ("desk-sm-xaml", crate::i18n::t("Windows 11 XAML tap"), cfg.win11_xaml_tap, 4usize),
         ] {
             kids.push(self.switch_button(
                 &p,
@@ -525,7 +525,7 @@ impl Studio {
         }
         kids.push(
             Button::new("desk-sm-restore")
-                .label("Restore Windows Start")
+                .label(crate::i18n::t("Restore Windows Start"))
                 .w_full()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.send_tool_config("start-menu-restore", cx);
@@ -542,15 +542,15 @@ impl Studio {
         let p = self.p;
         let muted = p.text_secondary;
         let Some(cfg) = self.radial_cfg.clone() else {
-            return div().child("Radial settings unavailable").into_any_element();
+            return div().child(crate::i18n::t("Radial settings unavailable")).into_any_element();
         };
         let mut kids: Vec<AnyElement> = Vec::new();
-        kids.push(Self::desk_heading(&p, "Radial wheel"));
+        kids.push(Self::desk_heading(&p, crate::i18n::t("Radial wheel")));
         kids.push(
             self.switch_button(
                 &p,
                 "desk-rad-enable",
-                "Radial wheel",
+                crate::i18n::t("Radial wheel"),
                 cfg.enabled,
                 cx,
                 |this, cx| {
@@ -565,7 +565,7 @@ impl Studio {
                 kids.push(div().text_xs().text_color(p.text_secondary).child(note).into_any_element());
             }
         }
-        kids.push(Self::desk_caption(&p, "LAUNCH MODE"));
+        kids.push(Self::desk_caption(&p, crate::i18n::t("LAUNCH MODE")));
         let mut mode_row: Vec<AnyElement> = Vec::new();
         for (id, label) in [("hover-instant", "Hover"), ("hover-dwell", "Dwell"), ("click", "Click")] {
             let id_s = id.to_string();
@@ -605,13 +605,13 @@ impl Studio {
         ));
         kids.push(Self::desk_slider_row(
             &p,
-            "WHEEL RADIUS",
+            crate::i18n::t("WHEEL RADIUS"),
             format!("{}px", cfg.radius_dip),
             self.slider_for(12, self.radial_radius_slider.clone(), &p, cx),
         ));
         kids.push(Self::desk_slider_row(
             &p,
-            "GLASS OPACITY",
+            crate::i18n::t("GLASS OPACITY"),
             format!("{}%", cfg.glass_opacity),
             self.slider_for(13, self.radial_glass_slider.clone(), &p, cx),
         ));
@@ -648,10 +648,10 @@ impl Studio {
         }
         kids.push(h_flex().w_full().gap_1().children(anim_row).into_any_element());
         for (id_name, label, on, which) in [
-            ("desk-rad-flick", "Outer flick launch", cfg.outer_flick_launch, 0usize),
-            ("desk-rad-float", "Floating button", cfg.floating_button, 1usize),
-            ("desk-rad-overlap", "Hide on overlap", cfg.hide_on_overlap, 2usize),
-            ("desk-rad-fs", "Hide in fullscreen", cfg.hide_in_fullscreen, 3usize),
+            ("desk-rad-flick", crate::i18n::t("Outer flick launch"), cfg.outer_flick_launch, 0usize),
+            ("desk-rad-float", crate::i18n::t("Floating button"), cfg.floating_button, 1usize),
+            ("desk-rad-overlap", crate::i18n::t("Hide on overlap"), cfg.hide_on_overlap, 2usize),
+            ("desk-rad-fs", crate::i18n::t("Hide in fullscreen"), cfg.hide_in_fullscreen, 3usize),
         ] {
             kids.push(self.switch_button(
                 &p,
@@ -675,7 +675,7 @@ impl Studio {
         }
         kids.push(Self::desk_caption(&p, "FLOATING EDGE"));
         let mut edge_row: Vec<AnyElement> = Vec::new();
-        for (id, label) in [("right", "Right"), ("left", "Left"), ("bottom-right", "Bottom R"), ("top-right", "Top R")] {
+        for (id, label) in [("right", "Right"), ("left", "Left"), ("bottom-right", crate::i18n::t("Bottom R")), ("top-right", crate::i18n::t("Top R"))] {
             let id_s = id.to_string();
             let on = cfg.floating_edge == id_s;
             edge_row.push(
@@ -747,7 +747,7 @@ impl Studio {
             );
         }
         if item_rows.is_empty() {
-            item_rows.push(div().text_xs().text_color(muted).child("No items yet. Add one below.").into_any_element());
+            item_rows.push(div().text_xs().text_color(muted).child(crate::i18n::t("No items yet. Add one below.")).into_any_element());
         }
         kids.push(v_flex().w_full().gap_1().children(item_rows).into_any_element());
         // Editor fields for the selected item (Enter commits into the cfg + sends).
@@ -768,7 +768,7 @@ impl Studio {
                 .child(div().id(id.to_string()).flex_1().child(Input::new(state).appearance(false).px_0()))
                 .into_any_element()
         };
-        kids.push(Self::desk_caption(&p, "SELECTED ITEM · ENTER TO SAVE"));
+        kids.push(Self::desk_caption(&p, crate::i18n::t("SELECTED ITEM · ENTER TO SAVE")));
         kids.push(h_flex().w_full().gap_1().child(field("desk-rad-f-label", &self.radial_label_state)).child(field("desk-rad-f-target", &self.radial_target_state)).into_any_element());
         kids.push(field("desk-rad-f-args", &self.radial_args_state));
         kids.push(
@@ -777,13 +777,13 @@ impl Studio {
                 .gap_1()
                 .children([
                     Button::new("desk-rad-add")
-                        .label("Add item")
+                        .label(crate::i18n::t("Add item"))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let Some(c) = this.radial_cfg.as_mut() {
                                 let n = c.items.len() + 1;
                                 c.items.push(litewall_core::radial::RadialItem::new(
                                     &format!("item{n}"),
-                                    &format!("Item {n}"),
+                                    &crate::i18n::tf("Item {n}", &[("n", format!("{}", n))]),
                                     "action:thispc",
                                     "",
                                     "action",
@@ -795,7 +795,7 @@ impl Studio {
                         }))
                         .into_any_element(),
                     Button::new("desk-rad-del")
-                        .label("Delete item")
+                        .label(crate::i18n::t("Delete item"))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let (Some(sel), Some(c)) = (this.radial_sel, this.radial_cfg.as_mut()) {
                                 if sel < c.items.len() {
@@ -808,7 +808,7 @@ impl Studio {
                         }))
                         .into_any_element(),
                     Button::new("desk-rad-open")
-                        .label("Open wheel")
+                        .label(crate::i18n::t("Open wheel"))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.send_tool_config("radial-open", cx);
                             cx.notify();
@@ -885,8 +885,8 @@ impl Studio {
                             .gap_1()
                             .children([
                                 tab_btn(layout::DESKTOP_TAB_TASKBAR, "Taskbar", cx),
-                                tab_btn(layout::DESKTOP_TAB_STATS, "Live Stats", cx),
-                                tab_btn(layout::DESKTOP_TAB_START_MENU, "Start Menu", cx),
+                                tab_btn(layout::DESKTOP_TAB_STATS, crate::i18n::t("Live Stats"), cx),
+                                tab_btn(layout::DESKTOP_TAB_START_MENU, crate::i18n::t("Start Menu"), cx),
                             ]),
                     )
                     .child(left_body),

@@ -42,27 +42,27 @@ pub enum CmdId {
 
 fn commands() -> Vec<Cmd> {
     vec![
-        Cmd { label: "Go to Installed", keys: "", id: CmdId::Page(layout::PAGE_WALLPAPER) },
-        Cmd { label: "Go to Playlists", keys: "", id: CmdId::Page(layout::PAGE_PLAYLISTS) },
-        Cmd { label: "Go to Preferences", keys: "", id: CmdId::Page(layout::PAGE_PREFERENCES) },
-        Cmd { label: "Go to Performance", keys: "", id: CmdId::Page(layout::PAGE_PERFORMANCE) },
-        Cmd { label: "Go to Widgets", keys: "", id: CmdId::Page(layout::PAGE_WIDGETS) },
-        Cmd { label: "Go to Displays", keys: "", id: CmdId::Page(layout::PAGE_DISPLAYS) },
-        Cmd { label: "Apply wallpaper", keys: "", id: CmdId::Apply },
-        Cmd { label: "Pause / resume", keys: "", id: CmdId::TogglePause },
-        Cmd { label: "Mute / unmute sounds", keys: "", id: CmdId::ToggleMute },
-        Cmd { label: "Restore desktop", keys: "", id: CmdId::Restore },
-        Cmd { label: "Refresh library", keys: "", id: CmdId::Refresh },
-        Cmd { label: "Open library folder", keys: "", id: CmdId::OpenLibrary },
-        Cmd { label: "Add wallpaper", keys: "", id: CmdId::AddWallpaper },
-        Cmd { label: "Fit: Fill", keys: "", id: CmdId::Fit(Fit::Fill) },
-        Cmd { label: "Fit: Fit", keys: "", id: CmdId::Fit(Fit::Fit) },
-        Cmd { label: "Fit: Stretch", keys: "", id: CmdId::Fit(Fit::Stretch) },
-        Cmd { label: "Fit: Center", keys: "", id: CmdId::Fit(Fit::Center) },
-        Cmd { label: "Animations: System", keys: "", id: CmdId::Anim(AnimPref::System) },
-        Cmd { label: "Animations: On", keys: "", id: CmdId::Anim(AnimPref::On) },
-        Cmd { label: "Animations: Off", keys: "", id: CmdId::Anim(AnimPref::Off) },
-        Cmd { label: "Reset Preferences defaults", keys: "", id: CmdId::ResetDefaults },
+        Cmd { label: crate::i18n::t("Go to Installed"), keys: "", id: CmdId::Page(layout::PAGE_WALLPAPER) },
+        Cmd { label: crate::i18n::t("Go to Playlists"), keys: "", id: CmdId::Page(layout::PAGE_PLAYLISTS) },
+        Cmd { label: crate::i18n::t("Go to Preferences"), keys: "", id: CmdId::Page(layout::PAGE_PREFERENCES) },
+        Cmd { label: crate::i18n::t("Go to Performance"), keys: "", id: CmdId::Page(layout::PAGE_PERFORMANCE) },
+        Cmd { label: crate::i18n::t("Go to Widgets"), keys: "", id: CmdId::Page(layout::PAGE_WIDGETS) },
+        Cmd { label: crate::i18n::t("Go to Displays"), keys: "", id: CmdId::Page(layout::PAGE_DISPLAYS) },
+        Cmd { label: crate::i18n::t("Apply wallpaper"), keys: "", id: CmdId::Apply },
+        Cmd { label: crate::i18n::t("Pause / resume"), keys: "", id: CmdId::TogglePause },
+        Cmd { label: crate::i18n::t("Mute / unmute sounds"), keys: "", id: CmdId::ToggleMute },
+        Cmd { label: crate::i18n::t("Restore desktop"), keys: "", id: CmdId::Restore },
+        Cmd { label: crate::i18n::t("Refresh library"), keys: "", id: CmdId::Refresh },
+        Cmd { label: crate::i18n::t("Open library folder"), keys: "", id: CmdId::OpenLibrary },
+        Cmd { label: crate::i18n::t("Add wallpaper"), keys: "", id: CmdId::AddWallpaper },
+        Cmd { label: crate::i18n::t("Fit: Fill"), keys: "", id: CmdId::Fit(Fit::Fill) },
+        Cmd { label: crate::i18n::t("Fit: Fit"), keys: "", id: CmdId::Fit(Fit::Fit) },
+        Cmd { label: crate::i18n::t("Fit: Stretch"), keys: "", id: CmdId::Fit(Fit::Stretch) },
+        Cmd { label: crate::i18n::t("Fit: Center"), keys: "", id: CmdId::Fit(Fit::Center) },
+        Cmd { label: crate::i18n::t("Animations: System"), keys: "", id: CmdId::Anim(AnimPref::System) },
+        Cmd { label: crate::i18n::t("Animations: On"), keys: "", id: CmdId::Anim(AnimPref::On) },
+        Cmd { label: crate::i18n::t("Animations: Off"), keys: "", id: CmdId::Anim(AnimPref::Off) },
+        Cmd { label: crate::i18n::t("Reset Preferences defaults"), keys: "", id: CmdId::ResetDefaults },
     ]
 }
 
@@ -193,7 +193,7 @@ pub fn run_palette_row(studio: &mut Studio, id: CmdId, cx: &mut Context<Studio>)
             studio.settings = Settings::default();
             save_settings(&studio.settings);
             studio.arm_undo(
-                "Preferences reset to defaults",
+                crate::i18n::t("Preferences reset to defaults"),
                 crate::UndoAction::Settings(prev),
                 cx,
             );
@@ -227,7 +227,7 @@ pub fn render_palette(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
                 .py_2()
                 .text_sm()
                 .text_color(p.text_secondary)
-                .child("No matching commands or wallpapers"),
+                .child(crate::i18n::t("No matching commands or wallpapers")),
         );
     }
     for (i, row) in shown.iter().enumerate() {
@@ -287,7 +287,7 @@ pub fn render_palette(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
                     div()
                         .text_xs()
                         .text_color(p.text_tertiary)
-                        .child("↑↓ navigate · enter run · esc close"),
+                        .child(crate::i18n::t("↑↓ navigate · enter run · esc close")),
                 ),
         )
         .child(list);
