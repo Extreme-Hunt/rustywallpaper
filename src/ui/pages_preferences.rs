@@ -895,10 +895,16 @@ impl Studio {
                     self.settings.use_light_copies,
                     cx,
                     |this, cx| {
-                        this.settings.use_light_copies = !this.settings.use_light_copies;
-                        save_settings(&this.settings);
-                        this.send_engine_settings_pending = true;
-                        this.replay_selected(cx);
+                        if this.settings.use_light_copies {
+                            // Off is safe with no question: the original was never changed.
+                            this.settings.use_light_copies = false;
+                            save_settings(&this.settings);
+                            this.send_engine_settings_pending = true;
+                            this.replay_selected(cx);
+                        } else {
+                            // On starts background encodes, so confirm first (light_confirm_layer).
+                            this.light_confirm = true;
+                        }
                         cx.notify();
                     },
                 )
@@ -930,10 +936,45 @@ impl Studio {
                 .into_any_element(),
             )
             .into_any_element();
+        let ask_row = h_flex()
+            .w_full()
+            .gap_3()
+            .items_center()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(p.text)
+                            .child("Ask before making a copy"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child("On: you confirm before a video without a lighter copy gets one when you pick it. Off: it starts on its own after you settle on the wallpaper."),
+                    ),
+            )
+            .child(self.switch_control(
+                &p,
+                "pref-light-ask",
+                self.settings.lighten_ask,
+                cx,
+                |this, cx| {
+                    this.settings.lighten_ask = !this.settings.lighten_ask;
+                    save_settings(&this.settings);
+                    cx.notify();
+                },
+            ))
+            .into_any_element();
         let lighten_body = v_flex()
             .w_full()
             .gap_3()
             .child(light_switch)
+            .child(ask_row)
             .child(preset_row)
             .child(estimate_row)
             .child(adv_toggle);
@@ -1673,6 +1714,70 @@ impl Studio {
                 body.push(startup_card);
                 body.push(Self::section(&p, "Updates"));
                 body.push(update_card);
+                let build = litewall_win::session::windows_build();
+                let theme_word = if self.p.dark { "dark" } else { "light" };
+                let material_word = if self.glass_shown {
+                    "glass"
+                } else if self.p.dark {
+                    "dark"
+                } else {
+                    "light"
+                };
+                let setup = crate::diagnostics::setup_line(
+                    build >= 22000,
+                    build,
+                    std::env::consts::ARCH,
+                    material_word,
+                    theme_word,
+                    "en",
+                );
+                let bug_url = crate::diagnostics::bug_report_url_with(
+                    crate::updater::CURRENT_VERSION,
+                    &setup,
+                );
+                let feature_url = crate::diagnostics::feature_request_url_with(
+                    crate::updater::CURRENT_VERSION,
+                );
+                body.push(Self::section(&p, "Diagnostics"));
+                body.push(Self::card(
+                    &p,
+                    Some(IC[18]),
+                    "Log files",
+                    "studio.log keeps warnings and errors and rotates at 1 MB, crash.log keeps crashes with a backtrace, and glass.log keeps HyperGlass attach and poll lines. They stay in the RustyWallpaper folder on this PC.",
+                    Self::card_button(&p, "pref-open-logs", "Open log folder".into(), cx, |_, cx| {
+                        crate::state::open_folder(&crate::diagnostics::state_dir());
+                        cx.notify();
+                    }),
+                ));
+                body.push(Self::card(
+                    &p,
+                    Some(IC[19]),
+                    "Report a problem",
+                    "Opens the GitHub issue form with your RustyWallpaper version and Windows details filled in. You see and can change every field before posting; log files are not attached for you.",
+                    h_flex()
+                        .gap_2()
+                        .child(Self::card_button(
+                            &p,
+                            "pref-report-bug",
+                            "Report a bug".into(),
+                            cx,
+                            move |this, cx| {
+                                Self::open_url(&bug_url);
+                                this.toast("Opened the GitHub bug form in your browser", cx);
+                            },
+                        ))
+                        .child(Self::card_button(
+                            &p,
+                            "pref-report-idea",
+                            "Suggest a feature".into(),
+                            cx,
+                            move |this, cx| {
+                                Self::open_url(&feature_url);
+                                this.toast("Opened the GitHub feature form in your browser", cx);
+                            },
+                        ))
+                        .into_any_element(),
+                ));
                 body.push(reset_card);
             }
         }

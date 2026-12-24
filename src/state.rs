@@ -372,6 +372,8 @@ pub fn encode_light_tmp(
         LightenCodec::Av1 => (20, 50),
     };
     let crf = opts.crf.clamp(crf_min, crf_max).to_string();
+    let threads = this_encode_threads();
+    let thread_count = threads.to_string();
     match opts.codec {
         LightenCodec::H264 => {
             let preset = match opts.speed {
@@ -380,8 +382,8 @@ pub fn encode_light_tmp(
                 LightenSpeed::Smaller => "slower",
             };
             cmd.args([
-                "-c:v", "libx264", "-preset", preset, "-crf", &crf, "-refs", "1", "-pix_fmt",
-                "yuv420p",
+                "-c:v", "libx264", "-preset", preset, "-crf", &crf, "-refs", "1", "-threads",
+                &thread_count, "-pix_fmt", "yuv420p",
             ]);
             if opts.tune_animation {
                 cmd.args(["-tune", "animation"]);
@@ -399,8 +401,8 @@ pub fn encode_light_tmp(
             // (measured: 5.50 vs 5.60 MB, 1637 vs 1767 MB peak on a 2560-wide
             // 10-bit clip); fast preset stays light and is left as is.
             let params = match opts.speed {
-                LightenSpeed::Fast => "log-level=error:ref=1".to_string(),
-                _ => "log-level=error:ref=1:rc-lookahead=20".to_string(),
+                LightenSpeed::Fast => format!("log-level=error:ref=1:pools={threads}"),
+                _ => format!("log-level=error:ref=1:rc-lookahead=20:pools={threads}"),
             };
             cmd.args([
                 "-c:v", "libx265", "-preset", preset, "-crf", &crf, "-x265-params",
@@ -414,8 +416,10 @@ pub fn encode_light_tmp(
                 LightenSpeed::Smaller => "4",
             };
             let pix = if opts.ten_bit { "yuv420p10le" } else { "yuv420p" };
+            let lp = format!("lp={threads}");
             cmd.args([
-                "-c:v", "libsvtav1", "-preset", preset, "-crf", &crf, "-pix_fmt", pix,
+                "-c:v", "libsvtav1", "-preset", preset, "-crf", &crf, "-svtav1-params", &lp,
+                "-pix_fmt", pix,
             ]);
         }
     }
@@ -429,7 +433,7 @@ pub fn encode_light_tmp(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    hide_console(&mut cmd);
+    hide_console_low_priority(&mut cmd);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("ffmpeg not found ({e}). Install it, or add it to PATH."))?;
@@ -678,6 +682,77 @@ fn hide_console(cmd: &mut std::process::Command) {
     }
     #[cfg(not(windows))]
     let _ = cmd;
+}
+
+/// An encode is background work: no console window, and BELOW_NORMAL_PRIORITY_CLASS so the
+/// window the user is working in keeps the CPU over a re-encode that runs for a minute.
+fn hide_console_low_priority(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000 | 0x0000_4000);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// How many threads a Lighter copy encode may use: half the logical cores, at least one, so
+/// the machine stays usable while ffmpeg runs (libx264 takes `-threads`, x265 `pools=` in
+/// its params, SVT-AV1 `lp=` in its params; x265 ignores ffmpeg's `-threads`).
+pub fn encode_threads(cores: usize) -> usize {
+    (cores / 2).max(1)
+}
+
+fn this_encode_threads() -> usize {
+    encode_threads(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2))
+}
+
+/// Logical processor count of this PC (at least one), so an engine CPU reading in percent
+/// of one core can be shown as a share of the whole machine.
+pub fn pc_cores() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+}
+
+/// Installed physical memory in bytes, or 0 when the platform does not say (non-Windows).
+pub fn pc_total_ram_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32,
+            memory_load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page_file: u64,
+            avail_page_file: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended_virtual: u64,
+        }
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut status = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+            status.total_phys
+        } else {
+            0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
 }
 
 pub fn publish_light_tmp(tmp: &Path, dst: &Path) -> Result<PathBuf, String> {
@@ -1249,6 +1324,10 @@ pub struct Settings {
     /// to pre-feature behaviour. Studio-side only.
     #[serde(default)]
     pub use_light_copies: bool,
+    /// Lighter copies: ask before an automatic copy is made when you switch to a video
+    /// without one. Off (default) starts it on its own after the quiet beat, as before.
+    #[serde(default)]
+    pub lighten_ask: bool,
     /// Lighter copies: every knob below is the user's (Preferences >
     /// Lighter copies). Studio-side only.
     #[serde(default = "h264_str")]
@@ -1449,6 +1528,7 @@ impl Default for Settings {
             quality_preset: "high".into(),
             audio_volume: 50,
             use_light_copies: false,
+            lighten_ask: false,
             lighten_codec: "h264".into(),
             lighten_crf_h264: 20,
             lighten_crf_hevc: 24,

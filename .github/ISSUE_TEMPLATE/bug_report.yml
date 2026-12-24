@@ -44,4 +44,4 @@ body:
     id: logs
     attributes:
       label: Logs or screenshot
-      description: Files are in %LOCALAPPDATA%\RustyWallpaper (glass.log, studio.log when RW_DEBUG is set). Paste relevant lines or attach a screenshot.
+      description: Logs are in %LOCALAPPDATA%\RustyWallpaper (studio.log for warnings and errors, crash.log for a crash with its backtrace, glass.log for HyperGlass). Paste relevant lines or attach a screenshot. The studio's Preferences > Diagnostics has a button that opens this folder and one that opens this form with your version and Windows details filled in.

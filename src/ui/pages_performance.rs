@@ -331,6 +331,26 @@ impl Studio {
                 .unwrap_or(0.0) as u64;
             let rec = crate::state::quality_preset(crate::state::recommended_preset(&tier, gov_level));
             let rec_name = rec.name.to_string();
+            // The engine's CPU is percent of ONE core; a PC total is cores in the machine.
+            // Memory is the engine's private bytes against installed RAM.
+            let cores = crate::state::pc_cores();
+            let pc_cpu = last_pct / cores as f32;
+            let priv_mb = self
+                .playing
+                .as_ref()
+                .map(|n| n.private_mb as f32)
+                .unwrap_or(0.0);
+            let ram_gb = crate::state::pc_total_ram_bytes() as f32 / (1024.0 * 1024.0 * 1024.0);
+            let cost_line = if ram_gb > 0.0 {
+                format!(
+                    "RustyWallpaper's engine only: {last_pct:.1}% of one core out of {cores} cores ({pc_cpu:.2}% of this PC's CPU), and {priv_mb:.0} MB private memory, {:.1}% of this PC's {ram_gb:.1} GB RAM. The studio and other apps are not counted.",
+                    priv_mb / (ram_gb * 1024.0) * 100.0
+                )
+            } else {
+                format!(
+                    "RustyWallpaper's engine only: {last_pct:.1}% of one core out of {cores} cores ({pc_cpu:.2}% of this PC's CPU), and {priv_mb:.0} MB private memory. The studio and other apps are not counted."
+                )
+            };
             let peak = hist.iter().cloned().fold(1.0_f32, f32::max).max(20.0);
             let bars: Vec<AnyElement> = hist
                 .iter()
@@ -364,8 +384,8 @@ impl Studio {
                 .child(Self::card(
                     &p,
                     Some('\u{E9D9}'),
-                    &format!("{last_pct:.1}% of one core"),
-                    "Engine CPU every 2 s for the last minute. The studio window is not counted.",
+                    &format!("{pc_cpu:.2}% of this PC's CPU · {priv_mb:.0} MB RAM"),
+                    &cost_line,
                     v_flex()
                         .w_full()
                         .gap_2()

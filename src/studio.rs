@@ -11,6 +11,7 @@
 
 mod app_icon;
 mod brand;
+mod diagnostics;
 mod engine;
 #[allow(dead_code)]
 mod fit;
@@ -428,6 +429,12 @@ pub(crate) struct Studio {
     pub(crate) lighten_due: Option<std::time::Instant>,
     /// Advanced encode controls expanded.
     pub(crate) lighten_advanced_open: bool,
+    /// The confirmation shown before Lighter copies is switched on: the first
+    /// turn-on explains what a copy is and what it costs before any encode runs.
+    pub(crate) light_confirm: bool,
+    /// Lighter copies with "Ask before making a copy" on: the wallpaper waiting for the
+    /// user's yes before its automatic copy is made. None = nothing waiting.
+    pub(crate) light_ask_for: Option<PathBuf>,
     /// A preset click changed the CRF values; render pushes them to the sliders.
     pub(crate) lighten_sliders_sync: bool,
     /// Preferences > Updates: a check is running off the UI thread.
@@ -1498,6 +1505,8 @@ impl Studio {
             lighten_meta: std::cell::RefCell::new(std::collections::HashMap::new()),
             lighten_meta_asked: std::cell::RefCell::new(std::collections::HashSet::new()),
             lighten_pending: None,
+            light_confirm: false,
+            light_ask_for: None,
             lighten_due: None,
             lighten_advanced_open: false,
             lighten_sliders_sync: false,
@@ -3189,6 +3198,212 @@ impl Studio {
             .into_any_element()
     }
 
+    /// The confirmation before Lighter copies is turned on. The switch used
+    /// to flip silently; a copy runs an encode on the user's CPU and disk, so
+    /// turning it on says what happens to the original, when the encode runs
+    /// and what it costs. Cancel or Escape leaves the setting off.
+    pub(crate) fn light_confirm_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.light_confirm {
+            return div().into_any_element();
+        }
+        let p = self.p;
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let threads = crate::state::encode_threads(cores);
+        let body = div()
+            .text_sm()
+            .text_color(p.text_secondary)
+            .child(
+                "RustyWallpaper makes a smaller copy of a video the first time you pick it, \
+                 using your width, quality and codec choices. The copy plays in its place, \
+                 and the original file is never changed or deleted.",
+            )
+            .child(
+                div().mt(px(8.)).child(format!(
+                    "Copies encode in the background after you stop switching wallpapers, at \
+                     below normal priority on {threads} threads, so the rest of the desktop \
+                     stays responsive. Progress shows at the bottom of the window."
+                )),
+            )
+            .child(
+                div().mt(px(8.)).child(
+                    "Sizes vary with the video. Turn it off at any time; the originals play again.",
+                ),
+            );
+        let btn = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(14.))
+                .h(px(30.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .cursor_pointer()
+        };
+        let cancel = btn("light-confirm-cancel", "Cancel")
+            .border_1()
+            .border_color(p.border)
+            .text_color(p.text)
+            .hover(|s| s.bg(p.hover))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.light_confirm = false;
+                cx.notify();
+            }));
+        let turn_on = btn("light-confirm-on", "Turn on")
+            .bg(p.accent)
+            .text_color(p.accent_text)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .hover(|s| s.opacity(0.92))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.light_confirm = false;
+                this.settings.use_light_copies = true;
+                save_settings(&this.settings);
+                this.send_engine_settings_pending = true;
+                this.replay_selected(cx);
+                cx.notify();
+            }));
+        let dialog = v_flex()
+            .w(px(456.))
+            .p(px(20.))
+            .gap(px(6.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.card_bg)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child("Turn on lighter copies?"),
+            )
+            .child(body)
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .mt(px(12.))
+                    .child(cancel)
+                    .child(turn_on),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui_kit::hsla(0., 0., 0., 0.45)),
+            )
+            .child(dialog)
+            .into_any_element()
+    }
+
+    /// The layer asking whether to make a lighter copy now, shown when Lighter copies is on
+    /// with "Ask before making a copy" and the picked video has no copy yet.
+    pub(crate) fn light_ask_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(src) = self.light_ask_for.clone() else {
+            return div().into_any_element();
+        };
+        let p = self.p;
+        let name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "this video".into());
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let threads = crate::state::encode_threads(cores);
+        let btn = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(14.))
+                .h(px(30.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .cursor_pointer()
+        };
+        let not_now = btn("light-ask-no", "Not now")
+            .border_1()
+            .border_color(p.border)
+            .text_color(p.text)
+            .hover(|s| s.bg(p.hover))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.light_ask_for = None;
+                cx.notify();
+            }));
+        let src_yes = src.clone();
+        let make = btn("light-ask-yes", "Make copy")
+            .bg(p.accent)
+            .text_color(p.accent_text)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .hover(|s| s.opacity(0.92))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.light_ask_for = None;
+                this.start_light_copy(&src_yes, cx);
+                cx.notify();
+            }));
+        let dialog = v_flex()
+            .w(px(456.))
+            .p(px(20.))
+            .gap(px(6.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.card_bg)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child("Make a lighter copy?"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(p.text_secondary)
+                    .child(format!(
+                        "{name} has no lighter copy yet. A copy is smaller and plays in its place; the original file is never changed."
+                    )),
+            )
+            .child(
+                div().mt(px(8.)).text_sm().text_color(p.text_secondary).child(format!(
+                    "It encodes in the background at below normal priority on {threads} threads, and can take a minute. You can keep working while it runs."
+                )),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .mt(px(12.))
+                    .child(not_now)
+                    .child(make),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui_kit::hsla(0., 0., 0., 0.45)),
+            )
+            .child(dialog)
+            .into_any_element()
+    }
+
     /// Frame-rust's drop overlay: shown while files hover the window
     /// (driven by `on_drag_move` on the root — GPUI has no drag-enter).
     /// Rendered last so it paints above everything, including the menu.
@@ -3463,6 +3678,15 @@ impl Studio {
             self.lighten_due = None;
             return;
         }
+        // "Ask before making a copy": show the confirmation layer instead of starting one.
+        if self.settings.lighten_ask && crate::state::media_kind(video) == "video" {
+            self.lighten_pending = None;
+            self.lighten_due = None;
+            self.light_ask_for = Some(video.to_path_buf());
+            cx.notify();
+            return;
+        }
+        self.light_ask_for = None;
         self.lighten_pending = Some(video.to_path_buf());
         self.lighten_due = Some(
             std::time::Instant::now() + std::time::Duration::from_millis(LIGHTEN_SETTLE_MS),
@@ -5997,7 +6221,13 @@ impl Render for Studio {
                         this.commit_state(&input, cx);
                     }
                 } else if key == "escape" {
-                    if this.hdr_menu {
+                    if this.light_ask_for.is_some() {
+                        this.light_ask_for = None;
+                        cx.notify();
+                    } else if this.light_confirm {
+                        this.light_confirm = false;
+                        cx.notify();
+                    } else if this.hdr_menu {
                         this.hdr_menu = false;
                         cx.notify();
                     } else if this.ctx_menu.is_some() {
@@ -6444,6 +6674,8 @@ impl Render for Studio {
                     .when(self.palette_open, |d| {
                         d.child(crate::ui::palette::render_palette(self, cx))
                     })
+                    .child(self.light_confirm_layer(cx))
+                    .child(self.light_ask_layer(cx))
                     .child(self.ctx_menu_layer(cx))
                     .child(self.drop_overlay_layer()),
             )
@@ -6579,9 +6811,10 @@ fn sync_kit_theme(cx: &mut App, p: &Palette) {
     t.tokens.background = p.window_bg.into();
 }
 
-/// A logger for the studio: a windows-subsystem binary has no console, so gpui's and rf-glass's
-/// `log` lines (the glass engine's warnings, the stats behind RUSTYFILES_GLASS_STATS) go to
-/// `%LOCALAPPDATA%\RustyWallpaper\studio.log`. On when RW_DEBUG or RUSTYFILES_GLASS_STATS is set.
+/// A logger for the studio, like rustyfiles' `logfile::Tee`: a windows-subsystem binary has no
+/// console, so warnings and errors always go to `%LOCALAPPDATA%\RustyWallpaper\studio.log`
+/// (timestamped, rotated to `studio.prev.log` at 1 MiB). `RUST_LOG` overrides the level;
+/// `RW_DEBUG` or `RUSTYFILES_GLASS_STATS` raises the default to info.
 struct FileLog;
 
 impl log::Log for FileLog {
@@ -6590,23 +6823,49 @@ impl log::Log for FileLog {
     }
     fn log(&self, record: &log::Record) {
         use std::io::Write as _;
-        let dir = match std::env::var_os("LOCALAPPDATA") {
-            Some(d) => std::path::PathBuf::from(d).join("RustyWallpaper"),
-            None => return,
-        };
+        let dir = crate::diagnostics::state_dir();
         let _ = std::fs::create_dir_all(&dir);
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("studio.log")) {
-            let _ = writeln!(f, "{} {} {}", record.level(), record.target(), record.args());
+        let path = dir.join("studio.log");
+        // A full file is put aside before appending, so the log never grows without bound.
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() >= 1 << 20) {
+            crate::updater::rotate_log_file(&path, 1 << 20);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(
+                f,
+                "[{}] {} {} {}",
+                crate::diagnostics::timestamp(),
+                record.level(),
+                record.target(),
+                record.args()
+            );
         }
     }
     fn flush(&self) {}
 }
 
 fn init_log() {
-    if std::env::var_os("RW_DEBUG").is_some() || std::env::var_os("RUSTYFILES_GLASS_STATS").is_some() {
-        static LOG: FileLog = FileLog;
-        let _ = log::set_logger(&LOG);
-        log::set_max_level(log::LevelFilter::Info);
+    // rustyfiles' default is warnings and errors; RUST_LOG replaces the level and RW_DEBUG raises it.
+    let debug = std::env::var_os("RW_DEBUG").is_some()
+        || std::env::var_os("RUSTYFILES_GLASS_STATS").is_some();
+    let filter = std::env::var("RUST_LOG").ok().filter(|f| !f.trim().is_empty());
+    let level = match filter
+        .as_deref()
+        .map(|f| f.split(',').next().unwrap_or("").trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("off") => log::LevelFilter::Off,
+        Some("error") => log::LevelFilter::Error,
+        Some("warn") => log::LevelFilter::Warn,
+        Some("info") => log::LevelFilter::Info,
+        Some("debug") => log::LevelFilter::Debug,
+        Some("trace") => log::LevelFilter::Trace,
+        _ if debug => log::LevelFilter::Info,
+        _ => log::LevelFilter::Warn,
+    };
+    static LOG: FileLog = FileLog;
+    if log::set_logger(&LOG).is_ok() {
+        log::set_max_level(level);
     }
 }
 
@@ -6752,6 +7011,7 @@ fn saved_window_bounds(s: &crate::state::Settings, cx: &gpui::App) -> WindowBoun
 
 fn main() {
     init_log();
+    diagnostics::install_panic_log();
     // Resident stub mode: tray + hotkey only, no GPUI (see resident.rs).
     // Must run before any GPUI init — the whole point is staying tiny.
     let args: Vec<String> = std::env::args().collect();
@@ -6828,8 +7088,9 @@ fn main() {
     if let Some(guard) = single_instance {
         let _ = SINGLE_INSTANCE.set(guard);
     }
-    // frame-rust log discipline: cap studio.log at 2 MiB (rotated once here).
-    updater::rotate_studio_log(2 * 1024 * 1024);
+    // rustyfiles' log discipline: studio.log rotates to studio.prev.log at 1 MiB.
+    updater::rotate_studio_log(1024 * 1024);
+    diagnostics::note_startup();
     // rustyfiles starts add-ons with `--theme <system|light|dark|black> --lang <code>`;
     // the look file (when rustyfiles wrote one) is read first, the flag is its fallback.
     let theme_arg = flag_value(&args, "--theme");
