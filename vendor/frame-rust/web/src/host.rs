@@ -388,6 +388,10 @@ impl WebWallpaperView {
             match msg {
                 WebIpcMessage::DomReady => {
                     self.needs_media_resync = true;
+                    if self.paused {
+                        // Paused before the page existed, so the script had nothing to pause.
+                        let _ = self.webview.evaluate_script(&build_set_paused_js(true));
+                    }
                 }
                 WebIpcMessage::ListenerRegistered { kind } => match kind.as_str() {
                     "audio" => self.wants_audio = true,
