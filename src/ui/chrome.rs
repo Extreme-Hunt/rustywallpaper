@@ -218,33 +218,38 @@ impl Studio {
         } else {
             crate::state::middle_truncate(&sel_name, 34)
         }))
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap_1()
-                .items_center()
-                .child(chip(
-                    sel_path
-                        .as_ref()
-                        .map(|pp| crate::state::library_kind(pp).to_string())
-                        .unwrap_or_else(|| "Video".into()),
-                    0,
-                ))
-                .child(chip(format!("{sel_ext} · {sel_size:.1} MB"), 0))
-                .when(is_playing_sel, |row| {
-                    row.child(chip(
-                        if is_paused_sel {
-                            "Paused".into()
-                        } else {
-                            "Playing".into()
-                        },
-                        2,
+        // The metadata chips describe the selected tile. With nothing selected there is
+        // nothing to describe: a fake "Video" and "· 0.0 MB" under "No wallpaper selected"
+        // read as a broken file rather than an empty state.
+        .when(sel_path.is_some(), |head| {
+            head.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .items_center()
+                    .child(chip(
+                        sel_path
+                            .as_ref()
+                            .map(|pp| crate::state::library_kind(pp).to_string())
+                            .unwrap_or_default(),
+                        0,
                     ))
-                })
-                .when(sel_path.is_some() && self.is_favorite(sel_path.as_ref().unwrap()), |row| {
-                    row.child(chip("Favorite".into(), 1))
-                }),
-        );
+                    .child(chip(format!("{sel_ext} · {sel_size:.1} MB"), 0))
+                    .when(is_playing_sel, |row| {
+                        row.child(chip(
+                            if is_paused_sel {
+                                "Paused".into()
+                            } else {
+                                "Playing".into()
+                            },
+                            2,
+                        ))
+                    })
+                    .when(self.is_favorite(sel_path.as_ref().unwrap()), |row| {
+                        row.child(chip("Favorite".into(), 1))
+                    }),
+            )
+        });
 
     let inspector = v_flex()
         .w(px(sc.right.w))

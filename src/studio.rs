@@ -6147,7 +6147,9 @@ impl Render for Studio {
                                     .items_center()
                                     .gap(px(6.))
                                     .border_b_2()
-                                    .border_color(if on { accent } else { Hsla { a: 0.0, ..p.window_bg } })
+                                    // Over glass the lens is the selected cue: the accent
+                                    // underline would be a second one.
+                                    .border_color(if on && !self.glass_shown { accent } else { Hsla { a: 0.0, ..p.window_bg } })
                                     .cursor_pointer()
                                     .text_color(if on { fg } else { muted })
                                     .when(on, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
