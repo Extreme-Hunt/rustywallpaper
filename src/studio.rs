@@ -2591,9 +2591,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(lang) = r.language.as_deref() {
-            crate::i18n::set_language(lang);
-        }
+        crate::i18n::set_look_language(r.language.as_deref());
         let want = r
             .font_family
             .clone()
@@ -7108,6 +7106,7 @@ fn main() {
             let ui_settings = load_settings();
             // Language: the look file names it below; before that, --lang (rustyfiles passes
             // the setting, `system` or a code) or the Windows UI language.
+            crate::i18n::set_fallback_language(lang_arg.as_deref().unwrap_or("system"));
             crate::i18n::set_language(lang_arg.as_deref().unwrap_or("system"));
             // The look: rustyfiles' look.json when there is one (the add-on list's rule: the
             // theme, accent, font, text size, material and HyperGlass come from it), else the
@@ -7135,9 +7134,7 @@ fn main() {
                     })
                 }
             };
-            if let Some(lang) = resolved.language.as_deref() {
-                crate::i18n::set_language(lang);
-            }
+            crate::i18n::set_look_language(resolved.language.as_deref());
             let want_font = resolved
                 .font_family
                 .clone()

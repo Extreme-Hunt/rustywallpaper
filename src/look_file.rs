@@ -293,7 +293,12 @@ pub fn resolve(f: &LookFile, build: u32) -> Resolved {
         .or_else(|| f.colors.as_ref().and_then(|c| c.accent.as_deref()).and_then(parse_hex));
     let (dark, mut p) = build_palette(theme, accent_base);
     let mat_name = f.material.as_deref().unwrap_or("solid");
-    let (material, glass) = material_for(mat_name, build);
+    // (the Black theme is opaque black with no material, whatever a hand-made file names)
+    let (material, glass) = if black {
+        (WindowBackgroundAppearance::Opaque, false)
+    } else {
+        material_for(mat_name, build)
+    };
     let solid = material == WindowBackgroundAppearance::Opaque;
     let ground = if black {
         0x000000
@@ -536,6 +541,8 @@ mod tests {
             serde_json::from_str(r##"{"theme":"black","material":"glass","colors":{"window":"#112233"}}"##).unwrap();
         let r = resolve(&f, 26100);
         assert!(r.dark);
+        assert_eq!(r.material, WindowBackgroundAppearance::Opaque);
+        assert!(!r.glass);
         assert_eq!(r.palette.window_bg.a, 1.0);
         let w: gpui_kit::Rgba = r.palette.window_bg.into();
         assert!((w.r - 0x11 as f32 / 255.0).abs() < 0.01, "the theme's own window colour wins over black");

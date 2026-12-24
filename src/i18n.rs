@@ -10,6 +10,24 @@ const TR: u8 = 1;
 
 static LANGUAGE: AtomicU8 = AtomicU8::new(EN);
 
+/// The launcher's own language (`--lang`, usually `system`) the studio returns to when no
+/// look file names one.
+static FALLBACK_LANGUAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Remembers the launcher's language for when `look.json` is absent or removed.
+pub fn set_fallback_language(page_or_tag: &str) {
+    *FALLBACK_LANGUAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(page_or_tag.to_string());
+}
+
+/// Follows a look file's `language`: its code when given, else the launcher's own language.
+pub fn set_look_language(lang: Option<&str>) {
+    let fallback = FALLBACK_LANGUAGE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    set_language(lang.or(fallback.as_deref()).unwrap_or("system"));
+}
+
 /// Turns a language tag (`tr`, `tr-TR`, `Türkçe`) into the stored language. `system` and
 /// unknown values fall back to the Windows UI language, then English.
 pub fn set_language(page_or_tag: &str) {
