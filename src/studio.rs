@@ -2566,7 +2566,9 @@ impl Studio {
                     window.appearance(),
                     gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
                 );
-                crate::look_file::fallback(None, system_dark, &self.settings, build)
+                // No look file: a RustyFiles older than look.json still has its settings.toml.
+                crate::look_file::legacy_resolved(system_dark, build)
+                    .unwrap_or_else(|| crate::look_file::fallback(None, system_dark, &self.settings, build))
             });
         self.apply_resolved_look(resolved, window, cx);
     }
@@ -6857,7 +6859,11 @@ fn main() {
                         cx.window_appearance(),
                         gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
                     );
-                    crate::look_file::fallback(theme_arg.as_deref(), system_dark, &ui_settings, build)
+                    // A RustyFiles from before look.json (1.3.3 and earlier) writes none: its
+                    // settings.toml carries the theme, accent, material and glass numbers.
+                    crate::look_file::legacy_resolved(system_dark, build).unwrap_or_else(|| {
+                        crate::look_file::fallback(theme_arg.as_deref(), system_dark, &ui_settings, build)
+                    })
                 }
             };
             let want_font = resolved

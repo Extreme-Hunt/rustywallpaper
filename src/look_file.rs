@@ -11,6 +11,11 @@
 //!
 //! The language is read and kept, but the studio has no translations yet, so English is the
 //! fallback the list's rule allows.
+//!
+//! A RustyFiles from before the file existed (1.3.3 and earlier) writes none: then the
+//! handful of top-level keys in `%APPDATA%\rustyfiles\settings.toml` that make up the look
+//! are read instead, so an add-on on today's installed RustyFiles still follows the theme,
+//! accent, material and HyperGlass numbers it was given.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -174,6 +179,78 @@ pub fn load(path: &Path) -> Option<LookFile> {
             None
         }
     }
+}
+
+/// Where a RustyFiles older than `look.json` keeps its settings, given `%APPDATA%`. Pure.
+pub fn legacy_path(appdata: Option<&Path>) -> Option<PathBuf> {
+    appdata.map(|a| a.join("rustyfiles").join("settings.toml"))
+}
+
+/// RustyFiles' `settings.toml` top-level look keys read as the `look.json` they stand for,
+/// for a RustyFiles that does not write the file yet. Only the global section before the
+/// first `[table]` is read; unknown keys, wrong types and values out of range are skipped
+/// the way rustyfiles itself keeps a good value beside a bad one. Pure.
+pub fn legacy_look(text: &str, system_dark: bool) -> LookFile {
+    let mut f = LookFile::default();
+    let mut glass = GlassValues::default();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            break;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        let text_value = || -> Option<String> {
+            let unquoted = value.strip_prefix('"')?.strip_suffix('"')?;
+            (!unquoted.is_empty()).then(|| unquoted.to_string())
+        };
+        let number = || -> Option<i64> { value.parse::<i64>().ok() };
+        let percent = || number().map(|n| n.clamp(0, 100) as u8);
+        match key {
+            "theme" => {
+                // "system" is settled here because a file has no window to ask.
+                f.theme = Some(match value {
+                    "\"system\"" => if system_dark { "dark" } else { "light" }.to_string(),
+                    _ => match text_value() {
+                        Some(t) => t,
+                        None => continue,
+                    },
+                });
+                f.theme_setting = Some(text_value().unwrap_or_else(|| "system".into()));
+            }
+            "backdrop" => f.material = text_value(),
+            "accent_color" => f.accent = text_value(),
+            "font" => f.font = text_value(),
+            "text_percent" => f.text_percent = number().map(|n| n.clamp(75, 125) as u16),
+            "language" => f.language = text_value(),
+            "hg_frost" => glass.frost = percent(),
+            "hg_tint" => glass.tint = percent(),
+            "hg_refraction" => glass.refraction = percent(),
+            "hg_saturation" => glass.saturation = percent(),
+            "hg_surface" => glass.surface = percent(),
+            _ => {}
+        }
+    }
+    if glass != GlassValues::default() {
+        f.glass = Some(glass);
+    }
+    f
+}
+
+/// Reads `%APPDATA%\rustyfiles\settings.toml` into a resolved look; `None` when the file is
+/// missing or carries no look at all. For a RustyFiles that predates `look.json`.
+pub fn legacy_resolved(system_dark: bool, build: u32) -> Option<Resolved> {
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    let path = legacy_path(appdata.as_deref())?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let f = legacy_look(&text, system_dark);
+    let any = f.theme.is_some()
+        || f.material.is_some()
+        || f.accent.is_some()
+        || f.glass.is_some()
+        || f.font.is_some()
+        || f.text_percent.is_some();
+    any.then(|| resolve(&f, build))
 }
 
 /// The material a look file names, on this Windows build. Mica and Mica Alt are Windows 11
@@ -470,6 +547,39 @@ mod tests {
             PathBuf::from(r"C:\addons\look.json")
         );
         assert_eq!(resolve_path(None, None), None);
+    }
+
+    #[test]
+    fn a_rustyfiles_settings_file_yields_the_same_look_as_its_look_json() {
+        let text = "accent_color = \"#0078D4\"\nbackdrop = \"glass\"\nhg_frost = 78\nhg_tint = 81\nhg_refraction = 67\nhg_saturation = 62\nhg_surface = 50\nlanguage = \"system\"\ntheme = \"dark\"\n\n[columns]\ntheme = \"light\"\n";
+        let f = legacy_look(text, true);
+        assert_eq!(f.theme.as_deref(), Some("dark"));
+        assert_eq!(f.material.as_deref(), Some("glass"));
+        assert_eq!(f.accent.as_deref(), Some("#0078D4"));
+        let r = resolve(&f, 26100);
+        assert!(r.glass);
+        assert!(r.dark);
+        assert_eq!(r.accent_base, 0x0078D4);
+        assert_eq!(r.hg, [78, 81, 67, 62, 50]);
+        assert_eq!(r.material, WindowBackgroundAppearance::Blurred);
+        // system theme follows Windows, and a value outside 0..=100 is cut
+        let sys = legacy_look("theme = \"system\"\nhg_tint = 200\nhg_frost = -4\n", false);
+        assert_eq!(sys.theme.as_deref(), Some("light"));
+        assert_eq!(sys.glass.unwrap().tint, Some(100));
+        assert_eq!(sys.glass.unwrap().frost, Some(0));
+        // junk is skipped, a good value beside it kept
+        let junk = legacy_look("hg_tint = \"wide\"\ntheme = dark\n", true);
+        assert_eq!(junk.glass, None);
+        assert_eq!(junk.theme, None);
+    }
+
+    #[test]
+    fn the_legacy_path_needs_appdata() {
+        assert_eq!(
+            legacy_path(Some(Path::new(r"C:\Users\me\AppData\Roaming"))),
+            Some(PathBuf::from(r"C:\Users\me\AppData\Roaming\rustyfiles\settings.toml"))
+        );
+        assert_eq!(legacy_path(None), None);
     }
 
     #[test]
