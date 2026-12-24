@@ -130,6 +130,9 @@ the studio's flags; `rustywallpaper-engine.exe --status` prints the build and st
 
 Questions, ideas, or a wallpaper worth showing off: [join the Discord](https://discord.gg/wj9ycNgHV6).
 
+Want to change something yourself? [CONTRIBUTING.md](CONTRIBUTING.md) has the build, the tests
+and the pull request rules. Using an AI coding agent? Point it at [AGENTS.md](AGENTS.md) first.
+
 ## License
 
 MIT; see `LICENSE`. Ported crates and their licenses are listed in `THIRD_PARTY_NOTICES.md`.

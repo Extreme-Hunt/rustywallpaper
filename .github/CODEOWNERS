@@ -1,0 +1,6 @@
+# The maintainer looks at these: the release pipeline, the vendored engine and the add-on entry.
+/.github/ @pham-noah
+/vendor/ @pham-noah
+/installer/ @pham-noah
+/tools/ @pham-noah
+/addons.json @pham-noah

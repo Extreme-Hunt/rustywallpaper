@@ -1,0 +1,47 @@
+name: Bug report
+description: Something doesn't work or looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time! A screenshot and the steps to make it happen help the most.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what did RustyWallpaper do instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Apply a 4K video with the circle transition
+        2. Open the studio on the second display
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: RustyWallpaper version
+      description: Settings > About shows it (for example "0.5.1").
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Windows 10 or 11, and the build if you know it.
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and displays
+      placeholder: GTX 1080, three displays at 100%
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshot
+      description: Files are in %LOCALAPPDATA%\RustyWallpaper (glass.log, studio.log when RW_DEBUG is set). Paste relevant lines or attach a screenshot.
