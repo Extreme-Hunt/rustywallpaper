@@ -83,3 +83,17 @@ jobs:
             $size = (Get-Item $f).Length
             Write-Host "$(Split-Path $f -Leaf): $size bytes, sha256 $hash"
           }
+
+  # The Deployments panel links the latest release page. The release environment
+  # only accepts v* tags, so other runs can never create a deployment.
+  deploy:
+    name: Record release deployment
+    needs: windows
+    if: ${{ !cancelled() && needs.windows.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+    steps:
+      - name: Release is live
+        run: echo "RustyWallpaper ${{ github.ref_name }} is live"
