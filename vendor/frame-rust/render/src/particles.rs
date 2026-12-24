@@ -921,8 +921,140 @@ struct LiveParticle {
     color: [f32; 3],
     age: f32,
     lifetime: f32,
+    /// Age as a `0..1` fraction of the lifetime, refreshed at the start of every step.
+    life_frac: f32,
     seed: f32,
     frame_seed: usize,
+}
+
+/// One `initializer` entry with its JSON parameters resolved at load time, so spawning a
+/// particle never looks up or parses a parameter again.
+#[derive(Debug, Clone, Copy)]
+enum SpawnInit {
+    Lifetime {
+        lo: f32,
+        hi: f32,
+        exp: f32,
+    },
+    Size {
+        lo: f32,
+        hi: f32,
+        exp: f32,
+    },
+    Alpha {
+        lo: f32,
+        hi: f32,
+        exp: f32,
+    },
+    Color {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        exp: f32,
+    },
+    HsvColor {
+        hue: [f32; 2],
+        saturation: [f32; 2],
+        value: [f32; 2],
+        exp: f32,
+    },
+    Velocity {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        exp: f32,
+    },
+    TurbulentVelocity {
+        lo: f32,
+        hi: f32,
+        exp: f32,
+    },
+    Rotation {
+        lo: f32,
+        hi: f32,
+        exp: f32,
+    },
+    AngularVelocity {
+        lo: f32,
+        hi: f32,
+        exp: f32,
+    },
+}
+
+/// Frequency and scale ranges shared by the `oscillate*` operators.
+#[derive(Debug, Clone, Copy)]
+struct Oscillation {
+    fmin: f32,
+    fmax: f32,
+    smin: f32,
+    smax: f32,
+}
+
+/// One `operator` entry with its JSON parameters resolved at load time. Operators run for every
+/// live particle on every step, so this is the hottest data in the simulator.
+#[derive(Debug, Clone, Copy)]
+enum ParticleOp {
+    Movement {
+        gravity: [f32; 3],
+        drag: f32,
+    },
+    AngularMovement {
+        force_z: f32,
+        drag: f32,
+    },
+    AlphaFade {
+        fade_in: f32,
+        fade_out: f32,
+    },
+    SizeChange {
+        t0: f32,
+        t1: f32,
+        v0: f32,
+        v1: f32,
+    },
+    ColorChange {
+        t0: f32,
+        t1: f32,
+        c0: Option<[f32; 3]>,
+        c1: Option<[f32; 3]>,
+    },
+    OscillateAlpha(Oscillation),
+    OscillateSize(Oscillation),
+    OscillatePosition {
+        osc: Oscillation,
+        mask: [f32; 3],
+    },
+    Turbulence {
+        speed: f32,
+        scale: f32,
+        timescale: f32,
+    },
+    Vortex {
+        offset: [f32; 3],
+        speed: f32,
+    },
+    ControlPointAttract {
+        control_point: u32,
+        origin: [f32; 3],
+        scale: f32,
+        threshold: f32,
+    },
+    CapVelocity {
+        max_speed: f32,
+    },
+    CollisionPlane {
+        plane_y: f32,
+        bounce: f32,
+        delete: bool,
+    },
+    CollisionBounds {
+        min: [f32; 3],
+        max: [f32; 3],
+        bounce: f32,
+    },
+    MaintainDistance {
+        control_point: u32,
+        min: f32,
+        max: f32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -973,6 +1105,9 @@ struct ParticleSimState {
     scratch_custom_verts: Vec<ParticleCustomVertex>,
     scratch_ubo: Vec<u8>,
     last_ubo: Option<[u8; std::mem::size_of::<ParticleUniforms>()]>,
+    /// Instances already in the GPU buffer for the current particles; `None` once a step has
+    /// moved them. A second output painting the same instant reuses the buffer as it is.
+    uploaded_count: Option<u32>,
 }
 
 struct ChildParticleLayer {
@@ -1021,8 +1156,8 @@ pub struct ParticleLayer {
     seq_multiplier: f32,
     random_frame: bool,
     emitters: Vec<EmitterKind>,
-    initializers: Vec<ParticleEntry>,
-    operators: Vec<ParticleEntry>,
+    initializers: Vec<SpawnInit>,
+    operators: Vec<ParticleOp>,
     /// Pre-parsed control points `(id, lock_to_pointer, offset)` so the per-particle inner loop
     /// never re-parses `"x y z"` offset strings.
     resolved_cps: Vec<(u32, bool, [f32; 3])>,
@@ -1629,8 +1764,8 @@ impl ParticleLayer {
                 .as_deref()
                 .is_some_and(|m| m.eq_ignore_ascii_case("randomframe")),
             emitters,
-            initializers: def.initializer,
-            operators: def.operator,
+            initializers: parse_initializers(&def.initializer),
+            operators: parse_operators(&def.operator),
             resolved_cps: def
                 .controlpoint
                 .into_iter()
@@ -1666,6 +1801,7 @@ impl ParticleLayer {
                 }),
                 scratch_ubo: Vec::with_capacity(256),
                 last_ubo: None,
+                uploaded_count: None,
             }),
             bgl,
             pipeline,
@@ -1829,6 +1965,7 @@ impl ParticleLayer {
                 scratch_custom_verts: Vec::new(),
                 scratch_ubo: Vec::new(),
                 last_ubo: None,
+                uploaded_count: None,
             }),
             bgl: Arc::clone(&self.bgl),
             pipeline: Arc::clone(&self.pipeline),
@@ -1943,8 +2080,10 @@ impl ParticleLayer {
                 particles,
                 scratch_custom_verts,
                 scratch_ubo,
+                uploaded_count,
                 ..
             } = &mut *st;
+            let reused = *uploaded_count;
             scratch_custom_verts.clear();
             const CORNERS: [[f32; 2]; 6] = [
                 [0.0, 0.0],
@@ -1956,7 +2095,7 @@ impl ParticleLayer {
             ];
             let layer_alpha = self.alpha * self.alpha_mult;
             let mut live = 0usize;
-            for p in particles.iter() {
+            for p in particles.iter().take_while(|_| reused.is_none()) {
                 if live >= self.max_count || p.alpha <= 0.001 || p.size <= 1e-5 {
                     continue;
                 }
@@ -1979,6 +2118,9 @@ impl ParticleLayer {
                     });
                 }
                 live += 1;
+            }
+            if let Some(count) = reused {
+                live = count as usize;
             }
             if live > 0 {
                 if let Some(ref vs_ubo) = custom.vs_ubo {
@@ -2003,12 +2145,15 @@ impl ParticleLayer {
                     );
                     gpu.queue().write_buffer(fs_ubo, 0, scratch_ubo);
                 }
-                gpu.queue().write_buffer(
-                    &custom.vertex_buffer,
-                    0,
-                    ParticleCustomVertex::slice_as_bytes(scratch_custom_verts),
-                );
+                if reused.is_none() {
+                    gpu.queue().write_buffer(
+                        &custom.vertex_buffer,
+                        0,
+                        ParticleCustomVertex::slice_as_bytes(scratch_custom_verts),
+                    );
+                }
             }
+            *uploaded_count = Some(live as u32);
             return live as u32;
         }
 
@@ -2037,9 +2182,13 @@ impl ParticleLayer {
                 st.last_ubo = Some(arr);
             }
         }
+        if let Some(count) = st.uploaded_count {
+            return count;
+        }
         let ParticleSimState {
             particles,
             scratch_instances,
+            uploaded_count,
             ..
         } = &mut *st;
         scratch_instances.clear();
@@ -2169,6 +2318,7 @@ impl ParticleLayer {
                 ParticleInstance::slice_as_bytes(&scratch_instances[..count]),
             );
         }
+        *uploaded_count = Some(count as u32);
         count as u32
     }
 
@@ -2238,6 +2388,7 @@ impl ParticleLayer {
             return;
         }
         let mut st = self.state.borrow_mut();
+        st.uploaded_count = None;
         // In Wallpaper Engine, `instanceoverride.speed` scales kinematic motion (velocity,
         // gravity, turbulence, vortex, oscillation), while emission rate and particle aging /
         // lifetime / alpha-fade run on unscaled simulation time (`rate` and `lifetime` have
@@ -2284,209 +2435,217 @@ impl ParticleLayer {
             }
         }
 
-        // 2. Integrate operators & age particles.
+        // 2. Age particles, then run each operator over all of them. Particles never read each
+        // other, so operator order per particle is what matters and it is kept.
         for p in &mut st.particles {
             p.age += dt;
-            let u = (p.age / p.lifetime.max(1e-4)).clamp(0.0, 1.0);
+            p.life_frac = (p.age / p.lifetime.max(1e-4)).clamp(0.0, 1.0);
             p.alpha = p.base_alpha;
             p.size = p.base_size;
             p.color = p.base_color;
-
-            for op in &self.operators {
-                match op.name.as_str() {
-                    "movement" => {
-                        let grav = op.get_vec3("gravity").unwrap_or([0.0; 3]);
-                        let drag = op.get_f32("drag").unwrap_or(0.0).max(0.0);
-                        let damp = (1.0 - drag * motion_dt).clamp(0.0, 1.0);
-                        #[allow(clippy::needless_range_loop)]
-                        for i in 0..3 {
-                            p.vel[i] = (p.vel[i] + grav[i] * motion_dt) * damp;
-                            p.pos[i] += p.vel[i] * motion_dt;
-                        }
-                    }
-                    "angularmovement" => {
-                        let force = op.get_vec3("force").unwrap_or([0.0; 3]);
-                        let drag = op.get_f32("drag").unwrap_or(0.0).max(0.0);
-                        let damp = (1.0 - drag * motion_dt).clamp(0.0, 1.0);
-                        p.ang_vel_z = (p.ang_vel_z + force[2] * motion_dt) * damp;
-                        p.rot_z += p.ang_vel_z * motion_dt;
-                    }
-                    "alphafade" => {
-                        let fade_in = op.get_f32("fadeintime").unwrap_or(0.5);
-                        let fade_out = op.get_f32("fadeouttime").unwrap_or(0.5);
-                        let mut mult = 1.0f32;
-                        if fade_in > 1e-4 && u < fade_in {
-                            mult *= (u / fade_in).clamp(0.0, 1.0);
-                        }
-                        if fade_out < 1.0 - 1e-4 && u > fade_out {
-                            mult *= ((1.0 - u) / (1.0 - fade_out)).clamp(0.0, 1.0);
-                        }
-                        p.alpha *= mult;
-                    }
-                    "sizechange" => {
-                        let t0 = op.get_f32("starttime").unwrap_or(0.0);
-                        let t1 = op.get_f32("endtime").unwrap_or(1.0).max(t0 + 1e-4);
-                        let v0 = op.get_f32("startvalue").unwrap_or(1.0);
-                        // In WE, omitted `endvalue` on `sizechange` defaults to `0.0` (shrink out).
-                        let v1 = op.get_f32("endvalue").unwrap_or(0.0);
-                        let k = ((u - t0) / (t1 - t0)).clamp(0.0, 1.0);
-                        p.size *= v0 + (v1 - v0) * k;
-                    }
-                    "colorchange" => {
-                        let t0 = op.get_f32("starttime").unwrap_or(0.0);
-                        let t1 = op.get_f32("endtime").unwrap_or(1.0).max(t0 + 1e-4);
-                        let c0 = op.get_color_rgb("startvalue").unwrap_or(p.base_color);
-                        let c1 = op.get_color_rgb("endvalue").unwrap_or(p.base_color);
-                        let k = ((u - t0) / (t1 - t0)).clamp(0.0, 1.0);
-                        for i in 0..3 {
-                            p.color[i] = c0[i] + (c1[i] - c0[i]) * k;
-                        }
-                    }
-                    "oscillatealpha" => {
-                        let fmin = op.get_f32("frequencymin").unwrap_or(1.0);
-                        let fmax = op.get_f32("frequencymax").unwrap_or(fmin).max(fmin);
-                        let smin = op.get_f32("scalemin").unwrap_or(0.0);
-                        let smax = op.get_f32("scalemax").unwrap_or(1.0);
-                        let freq = fmin + (fmax - fmin) * (p.seed * 7.13).fract();
-                        let wave = 0.5 + 0.5 * (p.age * freq + p.seed * TAU).sin();
-                        p.alpha *= smin + (smax - smin) * wave;
-                    }
-                    "oscillatesize" => {
-                        let fmin = op.get_f32("frequencymin").unwrap_or(1.0);
-                        let fmax = op.get_f32("frequencymax").unwrap_or(fmin).max(fmin);
-                        let smin = op.get_f32("scalemin").unwrap_or(0.8);
-                        let smax = op.get_f32("scalemax").unwrap_or(1.0);
-                        let freq = fmin + (fmax - fmin) * (p.seed * 11.37).fract();
-                        let wave = 0.5 + 0.5 * (p.age * freq + p.seed * TAU).sin();
-                        p.size *= smin + (smax - smin) * wave;
-                    }
-                    "oscillateposition" => {
-                        let fmin = op.get_f32("frequencymin").unwrap_or(0.5);
-                        let fmax = op.get_f32("frequencymax").unwrap_or(fmin).max(fmin);
-                        let smin = op.get_f32("scalemin").unwrap_or(10.0);
-                        let smax = op.get_f32("scalemax").unwrap_or(smin).max(smin);
-                        let mask = op.get_vec3("mask").unwrap_or([1.0, 1.0, 0.0]);
-                        let freq = fmin + (fmax - fmin) * (p.seed * 5.71).fract();
-                        let scale = smin + (smax - smin) * (p.seed * 13.19).fract();
-                        let t = sim_time * freq + p.seed * TAU;
-                        p.pos[0] += t.cos() * scale * mask[0] * motion_dt;
-                        p.pos[1] += (t * 0.7).sin() * scale * mask[1] * motion_dt;
-                        p.pos[2] += (t * 0.5).cos() * scale * mask[2] * motion_dt;
-                    }
-                    "turbulence" => {
-                        let speed = op.get_f32("speedmin").unwrap_or(50.0);
-                        let scale = op.get_f32("scale").unwrap_or(0.01);
-                        let ts = op.get_f32("timescale").unwrap_or(1.0);
-                        let nx = (p.pos[1] * scale + sim_time * ts + p.seed * 13.7).sin();
-                        let ny = (p.pos[0] * scale - sim_time * ts + p.seed * 7.3).cos();
-                        p.vel[0] += nx * speed * motion_dt;
-                        p.vel[1] += ny * speed * motion_dt;
-                    }
-                    "vortex" => {
-                        let off = op.get_vec3("offset").unwrap_or([0.0; 3]);
-                        let speed = op.get_f32("speedinner").unwrap_or(50.0);
-                        let dx = p.pos[0] - off[0];
-                        let dy = p.pos[1] - off[1];
-                        let dist = (dx * dx + dy * dy).sqrt().max(1.0);
-                        p.vel[0] += (-dy / dist) * speed * motion_dt;
-                        p.vel[1] += (dx / dist) * speed * motion_dt;
-                    }
-                    "controlpointattract" => {
-                        let cp_id = op.get_f32("controlpoint").unwrap_or(0.0).max(0.0) as u32;
-                        let cp_pos = self.resolve_control_point(cp_id, cursor_local);
-                        let extra_orig = op.get_vec3("origin").unwrap_or([0.0; 3]);
-                        let target = [
-                            cp_pos[0] + extra_orig[0],
-                            cp_pos[1] + extra_orig[1],
-                            cp_pos[2] + extra_orig[2],
-                        ];
-                        let scale = op.get_f32("scale").unwrap_or(100.0);
-                        let threshold = op.get_f32("threshold").unwrap_or(512.0).max(1.0);
-                        let dx = target[0] - p.pos[0];
-                        let dy = target[1] - p.pos[1];
-                        let dz = target[2] - p.pos[2];
-                        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                        if dist > 1e-3 && dist < threshold {
-                            let inv_d = 1.0 / dist;
-                            let falloff = 1.0 - (dist / threshold);
-                            let accel = scale * falloff * motion_dt;
-                            p.vel[0] += dx * inv_d * accel;
-                            p.vel[1] += dy * inv_d * accel;
-                            p.vel[2] += dz * inv_d * accel;
-                        }
-                    }
-                    "capvelocity" => {
-                        let max_spd = op.get_f32("maxspeed").unwrap_or(500.0).max(0.0);
-                        let spd_sq =
-                            p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2];
-                        if spd_sq > max_spd * max_spd && spd_sq > 1e-6 {
-                            let factor = max_spd / spd_sq.sqrt();
-                            p.vel[0] *= factor;
-                            p.vel[1] *= factor;
-                            p.vel[2] *= factor;
-                        }
-                    }
-                    "collisionplane" => {
-                        let plane_y = op.get_vec3("origin").map_or(0.0, |v| v[1]);
-                        let bounce = op.get_f32("bouncefactor").unwrap_or(0.5).clamp(0.0, 2.0);
-                        let behavior = op
-                            .params
-                            .get("behavior")
-                            .and_then(Value::as_str)
-                            .unwrap_or("bounce");
-                        if p.pos[1] < plane_y {
-                            if behavior.eq_ignore_ascii_case("delete") {
-                                p.age = p.lifetime;
-                            } else {
-                                p.pos[1] = plane_y;
-                                if p.vel[1] < 0.0 {
-                                    p.vel[1] = -p.vel[1] * bounce;
-                                }
-                            }
-                        }
-                    }
-                    "collisionbounds" => {
-                        let bmin = op.get_vec3("min").unwrap_or([-1000.0, -1000.0, -1000.0]);
-                        let bmax = op.get_vec3("max").unwrap_or([1000.0, 1000.0, 1000.0]);
-                        let bounce = op.get_f32("bouncefactor").unwrap_or(0.8).clamp(0.0, 2.0);
-                        for i in 0..3 {
-                            if p.pos[i] < bmin[i] {
-                                p.pos[i] = bmin[i];
-                                if p.vel[i] < 0.0 {
-                                    p.vel[i] = -p.vel[i] * bounce;
-                                }
-                            } else if p.pos[i] > bmax[i] {
-                                p.pos[i] = bmax[i];
-                                if p.vel[i] > 0.0 {
-                                    p.vel[i] = -p.vel[i] * bounce;
-                                }
-                            }
-                        }
-                    }
-                    "maintaindistance" => {
-                        let cp_id = op.get_f32("controlpoint").unwrap_or(0.0).max(0.0) as u32;
-                        let target = self.resolve_control_point(cp_id, cursor_local);
-                        let min_d = op.get_f32("distancemin").unwrap_or(0.0).max(0.0);
-                        let max_d = op.get_f32("distancemax").unwrap_or(512.0).max(min_d);
-                        let dx = p.pos[0] - target[0];
-                        let dy = p.pos[1] - target[1];
-                        let dz = p.pos[2] - target[2];
-                        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                        if dist > 1e-3 && (dist < min_d || dist > max_d) {
-                            let clamped = dist.clamp(min_d, max_d);
-                            let ratio = clamped / dist;
-                            p.pos[0] = target[0] + dx * ratio;
-                            p.pos[1] = target[1] + dy * ratio;
-                            p.pos[2] = target[2] + dz * ratio;
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        }
+        for op in &self.operators {
+            self.run_operator(*op, &mut st.particles, motion_dt, sim_time, cursor_local);
         }
 
         // 3. Remove expired particles.
         st.particles.retain(|p| p.age < p.lifetime);
+    }
+
+    fn run_operator(
+        &self,
+        op: ParticleOp,
+        particles: &mut [LiveParticle],
+        motion_dt: f32,
+        sim_time: f32,
+        cursor_local: [f32; 3],
+    ) {
+        match op {
+            ParticleOp::Movement { gravity, drag } => {
+                let damp = (1.0 - drag * motion_dt).clamp(0.0, 1.0);
+                for p in particles {
+                    #[allow(clippy::needless_range_loop)]
+                    for i in 0..3 {
+                        p.vel[i] = (p.vel[i] + gravity[i] * motion_dt) * damp;
+                        p.pos[i] += p.vel[i] * motion_dt;
+                    }
+                }
+            }
+            ParticleOp::AngularMovement { force_z, drag } => {
+                let damp = (1.0 - drag * motion_dt).clamp(0.0, 1.0);
+                for p in particles {
+                    p.ang_vel_z = (p.ang_vel_z + force_z * motion_dt) * damp;
+                    p.rot_z += p.ang_vel_z * motion_dt;
+                }
+            }
+            ParticleOp::AlphaFade { fade_in, fade_out } => {
+                for p in particles {
+                    let u = p.life_frac;
+                    let mut mult = 1.0f32;
+                    if fade_in > 1e-4 && u < fade_in {
+                        mult *= (u / fade_in).clamp(0.0, 1.0);
+                    }
+                    if fade_out < 1.0 - 1e-4 && u > fade_out {
+                        mult *= ((1.0 - u) / (1.0 - fade_out)).clamp(0.0, 1.0);
+                    }
+                    p.alpha *= mult;
+                }
+            }
+            ParticleOp::SizeChange { t0, t1, v0, v1 } => {
+                for p in particles {
+                    let k = ((p.life_frac - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                    p.size *= v0 + (v1 - v0) * k;
+                }
+            }
+            ParticleOp::ColorChange { t0, t1, c0, c1 } => {
+                for p in particles {
+                    let from = c0.unwrap_or(p.base_color);
+                    let to = c1.unwrap_or(p.base_color);
+                    let k = ((p.life_frac - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                    for i in 0..3 {
+                        p.color[i] = from[i] + (to[i] - from[i]) * k;
+                    }
+                }
+            }
+            ParticleOp::OscillateAlpha(osc) => {
+                for p in particles {
+                    let freq = osc.fmin + (osc.fmax - osc.fmin) * (p.seed * 7.13).fract();
+                    let wave = 0.5 + 0.5 * (p.age * freq + p.seed * TAU).sin();
+                    p.alpha *= osc.smin + (osc.smax - osc.smin) * wave;
+                }
+            }
+            ParticleOp::OscillateSize(osc) => {
+                for p in particles {
+                    let freq = osc.fmin + (osc.fmax - osc.fmin) * (p.seed * 11.37).fract();
+                    let wave = 0.5 + 0.5 * (p.age * freq + p.seed * TAU).sin();
+                    p.size *= osc.smin + (osc.smax - osc.smin) * wave;
+                }
+            }
+            ParticleOp::OscillatePosition { osc, mask } => {
+                for p in particles {
+                    let freq = osc.fmin + (osc.fmax - osc.fmin) * (p.seed * 5.71).fract();
+                    let scale = osc.smin + (osc.smax - osc.smin) * (p.seed * 13.19).fract();
+                    let t = sim_time * freq + p.seed * TAU;
+                    p.pos[0] += t.cos() * scale * mask[0] * motion_dt;
+                    p.pos[1] += (t * 0.7).sin() * scale * mask[1] * motion_dt;
+                    p.pos[2] += (t * 0.5).cos() * scale * mask[2] * motion_dt;
+                }
+            }
+            ParticleOp::Turbulence {
+                speed,
+                scale,
+                timescale,
+            } => {
+                for p in particles {
+                    let nx = (p.pos[1] * scale + sim_time * timescale + p.seed * 13.7).sin();
+                    let ny = (p.pos[0] * scale - sim_time * timescale + p.seed * 7.3).cos();
+                    p.vel[0] += nx * speed * motion_dt;
+                    p.vel[1] += ny * speed * motion_dt;
+                }
+            }
+            ParticleOp::Vortex { offset, speed } => {
+                for p in particles {
+                    let dx = p.pos[0] - offset[0];
+                    let dy = p.pos[1] - offset[1];
+                    let dist = (dx * dx + dy * dy).sqrt().max(1.0);
+                    p.vel[0] += (-dy / dist) * speed * motion_dt;
+                    p.vel[1] += (dx / dist) * speed * motion_dt;
+                }
+            }
+            ParticleOp::ControlPointAttract {
+                control_point,
+                origin,
+                scale,
+                threshold,
+            } => {
+                let cp_pos = self.resolve_control_point(control_point, cursor_local);
+                let target = [
+                    cp_pos[0] + origin[0],
+                    cp_pos[1] + origin[1],
+                    cp_pos[2] + origin[2],
+                ];
+                for p in particles {
+                    let dx = target[0] - p.pos[0];
+                    let dy = target[1] - p.pos[1];
+                    let dz = target[2] - p.pos[2];
+                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                    if dist > 1e-3 && dist < threshold {
+                        let inv_d = 1.0 / dist;
+                        let falloff = 1.0 - (dist / threshold);
+                        let accel = scale * falloff * motion_dt;
+                        p.vel[0] += dx * inv_d * accel;
+                        p.vel[1] += dy * inv_d * accel;
+                        p.vel[2] += dz * inv_d * accel;
+                    }
+                }
+            }
+            ParticleOp::CapVelocity { max_speed } => {
+                for p in particles {
+                    let spd_sq = p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2];
+                    if spd_sq > max_speed * max_speed && spd_sq > 1e-6 {
+                        let factor = max_speed / spd_sq.sqrt();
+                        p.vel[0] *= factor;
+                        p.vel[1] *= factor;
+                        p.vel[2] *= factor;
+                    }
+                }
+            }
+            ParticleOp::CollisionPlane {
+                plane_y,
+                bounce,
+                delete,
+            } => {
+                for p in particles {
+                    if p.pos[1] < plane_y {
+                        if delete {
+                            p.age = p.lifetime;
+                        } else {
+                            p.pos[1] = plane_y;
+                            if p.vel[1] < 0.0 {
+                                p.vel[1] = -p.vel[1] * bounce;
+                            }
+                        }
+                    }
+                }
+            }
+            ParticleOp::CollisionBounds { min, max, bounce } => {
+                for p in particles {
+                    for i in 0..3 {
+                        if p.pos[i] < min[i] {
+                            p.pos[i] = min[i];
+                            if p.vel[i] < 0.0 {
+                                p.vel[i] = -p.vel[i] * bounce;
+                            }
+                        } else if p.pos[i] > max[i] {
+                            p.pos[i] = max[i];
+                            if p.vel[i] > 0.0 {
+                                p.vel[i] = -p.vel[i] * bounce;
+                            }
+                        }
+                    }
+                }
+            }
+            ParticleOp::MaintainDistance {
+                control_point,
+                min,
+                max,
+            } => {
+                let target = self.resolve_control_point(control_point, cursor_local);
+                for p in particles {
+                    let dx = p.pos[0] - target[0];
+                    let dy = p.pos[1] - target[1];
+                    let dz = p.pos[2] - target[2];
+                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                    if dist > 1e-3 && (dist < min || dist > max) {
+                        let clamped = dist.clamp(min, max);
+                        let ratio = clamped / dist;
+                        p.pos[0] = target[0] + dx * ratio;
+                        p.pos[1] = target[1] + dy * ratio;
+                        p.pos[2] = target[2] + dz * ratio;
+                    }
+                }
+            }
+        }
     }
 
     fn spawn_particle(&self, emitter: &EmitterKind, rng: &mut FastRng) -> LiveParticle {
@@ -2555,69 +2714,50 @@ impl ParticleLayer {
         let mut ang_vel_z = 0.0f32;
 
         for init in &self.initializers {
-            let exp = init.get_f32("exponent").unwrap_or(1.0).max(0.01);
-            match init.name.as_str() {
-                "lifetimerandom" => {
-                    let lo = init.get_f32("min").unwrap_or(1.0);
-                    let hi = init.get_f32("max").unwrap_or(lo);
+            match *init {
+                SpawnInit::Lifetime { lo, hi, exp } => {
                     lifetime = rng_exp_range(rng, lo, hi, exp).max(0.05);
                 }
-                "sizerandom" => {
-                    let lo = init.get_f32("min").unwrap_or(20.0);
-                    let hi = init.get_f32("max").unwrap_or(lo);
+                SpawnInit::Size { lo, hi, exp } => {
                     size = rng_exp_range(rng, lo, hi, exp).max(1e-4);
                 }
-                "alpharandom" => {
-                    let lo = init.get_f32("min").unwrap_or(0.0);
-                    let hi = init.get_f32("max").unwrap_or(1.0);
+                SpawnInit::Alpha { lo, hi, exp } => {
                     alpha = rng_exp_range(rng, lo, hi, exp).clamp(0.0, 1.0);
                 }
-                "colorrandom" => {
-                    let c0 = init.get_color_rgb("min").unwrap_or([1.0; 3]);
-                    let c1 = init.get_color_rgb("max").unwrap_or(c0);
+                SpawnInit::Color { lo, hi, exp } => {
                     let k = rng.f01().powf(exp);
                     for i in 0..3 {
-                        color[i] = c0[i] + (c1[i] - c0[i]) * k;
+                        color[i] = lo[i] + (hi[i] - lo[i]) * k;
                     }
                 }
-                "hsvcolorrandom" => {
-                    let h0 = init.get_f32("huemin").unwrap_or(0.0);
-                    let h1 = init.get_f32("huemax").unwrap_or(1.0).max(h0);
-                    let s0 = init.get_f32("saturationmin").unwrap_or(0.0);
-                    let s1 = init.get_f32("saturationmax").unwrap_or(1.0).max(s0);
-                    let v0 = init.get_f32("valuemin").unwrap_or(0.0);
-                    let v1 = init.get_f32("valuemax").unwrap_or(1.0).max(v0);
-                    let h = rng_exp_range(rng, h0, h1, exp).rem_euclid(1.0);
-                    let s = rng_exp_range(rng, s0, s1, exp).clamp(0.0, 1.0);
-                    let v = rng_exp_range(rng, v0, v1, exp).clamp(0.0, 1.0);
+                SpawnInit::HsvColor {
+                    hue,
+                    saturation,
+                    value,
+                    exp,
+                } => {
+                    let h = rng_exp_range(rng, hue[0], hue[1], exp).rem_euclid(1.0);
+                    let s = rng_exp_range(rng, saturation[0], saturation[1], exp).clamp(0.0, 1.0);
+                    let v = rng_exp_range(rng, value[0], value[1], exp).clamp(0.0, 1.0);
                     color = hsv_to_rgb(h, s, v);
                 }
-                "velocityrandom" => {
-                    let v0 = init.get_vec3("min").unwrap_or([0.0; 3]);
-                    let v1 = init.get_vec3("max").unwrap_or(v0);
+                SpawnInit::Velocity { lo, hi, exp } => {
                     for i in 0..3 {
-                        vel[i] += rng_exp_range(rng, v0[i], v1[i], exp);
+                        vel[i] += rng_exp_range(rng, lo[i], hi[i], exp);
                     }
                 }
-                "turbulentvelocityrandom" => {
-                    let smin = init.get_f32("speedmin").unwrap_or(20.0);
-                    let smax = init.get_f32("speedmax").unwrap_or(smin);
-                    let spd = rng_exp_range(rng, smin, smax, exp);
+                SpawnInit::TurbulentVelocity { lo, hi, exp } => {
+                    let spd = rng_exp_range(rng, lo, hi, exp);
                     let ang = rng.range(0.0, TAU);
                     vel[0] += ang.cos() * spd;
                     vel[1] += ang.sin() * spd;
                 }
-                "rotationrandom" => {
-                    let lo = init.get_vec3("min").map_or(0.0, |v| v[2]);
-                    let hi = init.get_vec3("max").map_or(TAU, |v| v[2]);
+                SpawnInit::Rotation { lo, hi, exp } => {
                     rot_z = rng_exp_range(rng, lo, hi, exp);
                 }
-                "angularvelocityrandom" => {
-                    let v0 = init.get_vec3("min").map_or(0.0, |v| v[2]);
-                    let v1 = init.get_vec3("max").map_or(v0, |v| v[2]);
-                    ang_vel_z = rng_exp_range(rng, v0, v1, exp);
+                SpawnInit::AngularVelocity { lo, hi, exp } => {
+                    ang_vel_z = rng_exp_range(rng, lo, hi, exp);
                 }
-                _ => {}
             }
         }
 
@@ -2647,6 +2787,7 @@ impl ParticleLayer {
             color,
             age: 0.0,
             lifetime,
+            life_frac: 0.0,
             seed: rng.f01(),
             frame_seed: rng.next_u64() as usize,
         }
@@ -2683,6 +2824,176 @@ fn parse_emitters(entries: &[ParticleEntry]) -> Vec<EmitterKind> {
         }
     }
     out
+}
+
+/// Resolves the `initializer` list once; entries this simulator does not model are dropped.
+fn parse_initializers(entries: &[ParticleEntry]) -> Vec<SpawnInit> {
+    entries
+        .iter()
+        .filter_map(|init| {
+            let exp = init.get_f32("exponent").unwrap_or(1.0).max(0.01);
+            Some(match init.name.as_str() {
+                "lifetimerandom" => {
+                    let lo = init.get_f32("min").unwrap_or(1.0);
+                    let hi = init.get_f32("max").unwrap_or(lo);
+                    SpawnInit::Lifetime { lo, hi, exp }
+                }
+                "sizerandom" => {
+                    let lo = init.get_f32("min").unwrap_or(20.0);
+                    let hi = init.get_f32("max").unwrap_or(lo);
+                    SpawnInit::Size { lo, hi, exp }
+                }
+                "alpharandom" => SpawnInit::Alpha {
+                    lo: init.get_f32("min").unwrap_or(0.0),
+                    hi: init.get_f32("max").unwrap_or(1.0),
+                    exp,
+                },
+                "colorrandom" => {
+                    let lo = init.get_color_rgb("min").unwrap_or([1.0; 3]);
+                    let hi = init.get_color_rgb("max").unwrap_or(lo);
+                    SpawnInit::Color { lo, hi, exp }
+                }
+                "hsvcolorrandom" => {
+                    let range = |min_key: &str, max_key: &str| {
+                        let lo = init.get_f32(min_key).unwrap_or(0.0);
+                        [lo, init.get_f32(max_key).unwrap_or(1.0).max(lo)]
+                    };
+                    SpawnInit::HsvColor {
+                        hue: range("huemin", "huemax"),
+                        saturation: range("saturationmin", "saturationmax"),
+                        value: range("valuemin", "valuemax"),
+                        exp,
+                    }
+                }
+                "velocityrandom" => {
+                    let lo = init.get_vec3("min").unwrap_or([0.0; 3]);
+                    let hi = init.get_vec3("max").unwrap_or(lo);
+                    SpawnInit::Velocity { lo, hi, exp }
+                }
+                "turbulentvelocityrandom" => {
+                    let lo = init.get_f32("speedmin").unwrap_or(20.0);
+                    let hi = init.get_f32("speedmax").unwrap_or(lo);
+                    SpawnInit::TurbulentVelocity { lo, hi, exp }
+                }
+                "rotationrandom" => SpawnInit::Rotation {
+                    lo: init.get_vec3("min").map_or(0.0, |v| v[2]),
+                    hi: init.get_vec3("max").map_or(TAU, |v| v[2]),
+                    exp,
+                },
+                "angularvelocityrandom" => {
+                    let lo = init.get_vec3("min").map_or(0.0, |v| v[2]);
+                    let hi = init.get_vec3("max").map_or(lo, |v| v[2]);
+                    SpawnInit::AngularVelocity { lo, hi, exp }
+                }
+                _ => return None,
+            })
+        })
+        .collect()
+}
+
+/// Resolves the `operator` list once; entries this simulator does not model are dropped.
+fn parse_operators(entries: &[ParticleEntry]) -> Vec<ParticleOp> {
+    entries
+        .iter()
+        .filter_map(|op| {
+            let oscillation = |fmin: f32, smin: f32, smax: Option<f32>| {
+                let fmin = op.get_f32("frequencymin").unwrap_or(fmin);
+                let smin = op.get_f32("scalemin").unwrap_or(smin);
+                Oscillation {
+                    fmin,
+                    fmax: op.get_f32("frequencymax").unwrap_or(fmin).max(fmin),
+                    smin,
+                    smax: op.get_f32("scalemax").or(smax).unwrap_or(smin),
+                }
+            };
+            let drag = || op.get_f32("drag").unwrap_or(0.0).max(0.0);
+            let control_point = || op.get_f32("controlpoint").unwrap_or(0.0).max(0.0) as u32;
+            Some(match op.name.as_str() {
+                "movement" => ParticleOp::Movement {
+                    gravity: op.get_vec3("gravity").unwrap_or([0.0; 3]),
+                    drag: drag(),
+                },
+                "angularmovement" => ParticleOp::AngularMovement {
+                    force_z: op.get_vec3("force").map_or(0.0, |v| v[2]),
+                    drag: drag(),
+                },
+                "alphafade" => ParticleOp::AlphaFade {
+                    fade_in: op.get_f32("fadeintime").unwrap_or(0.5),
+                    fade_out: op.get_f32("fadeouttime").unwrap_or(0.5),
+                },
+                "sizechange" => {
+                    let t0 = op.get_f32("starttime").unwrap_or(0.0);
+                    ParticleOp::SizeChange {
+                        t0,
+                        t1: op.get_f32("endtime").unwrap_or(1.0).max(t0 + 1e-4),
+                        v0: op.get_f32("startvalue").unwrap_or(1.0),
+                        // In WE, omitted `endvalue` on `sizechange` defaults to `0.0` (shrink out).
+                        v1: op.get_f32("endvalue").unwrap_or(0.0),
+                    }
+                }
+                "colorchange" => {
+                    let t0 = op.get_f32("starttime").unwrap_or(0.0);
+                    ParticleOp::ColorChange {
+                        t0,
+                        t1: op.get_f32("endtime").unwrap_or(1.0).max(t0 + 1e-4),
+                        c0: op.get_color_rgb("startvalue"),
+                        c1: op.get_color_rgb("endvalue"),
+                    }
+                }
+                "oscillatealpha" => ParticleOp::OscillateAlpha(oscillation(1.0, 0.0, Some(1.0))),
+                "oscillatesize" => ParticleOp::OscillateSize(oscillation(1.0, 0.8, Some(1.0))),
+                "oscillateposition" => {
+                    let mut osc = oscillation(0.5, 10.0, None);
+                    osc.smax = osc.smax.max(osc.smin);
+                    ParticleOp::OscillatePosition {
+                        osc,
+                        mask: op.get_vec3("mask").unwrap_or([1.0, 1.0, 0.0]),
+                    }
+                }
+                "turbulence" => ParticleOp::Turbulence {
+                    speed: op.get_f32("speedmin").unwrap_or(50.0),
+                    scale: op.get_f32("scale").unwrap_or(0.01),
+                    timescale: op.get_f32("timescale").unwrap_or(1.0),
+                },
+                "vortex" => ParticleOp::Vortex {
+                    offset: op.get_vec3("offset").unwrap_or([0.0; 3]),
+                    speed: op.get_f32("speedinner").unwrap_or(50.0),
+                },
+                "controlpointattract" => ParticleOp::ControlPointAttract {
+                    control_point: control_point(),
+                    origin: op.get_vec3("origin").unwrap_or([0.0; 3]),
+                    scale: op.get_f32("scale").unwrap_or(100.0),
+                    threshold: op.get_f32("threshold").unwrap_or(512.0).max(1.0),
+                },
+                "capvelocity" => ParticleOp::CapVelocity {
+                    max_speed: op.get_f32("maxspeed").unwrap_or(500.0).max(0.0),
+                },
+                "collisionplane" => ParticleOp::CollisionPlane {
+                    plane_y: op.get_vec3("origin").map_or(0.0, |v| v[1]),
+                    bounce: op.get_f32("bouncefactor").unwrap_or(0.5).clamp(0.0, 2.0),
+                    delete: op
+                        .params
+                        .get("behavior")
+                        .and_then(Value::as_str)
+                        .is_some_and(|b| b.eq_ignore_ascii_case("delete")),
+                },
+                "collisionbounds" => ParticleOp::CollisionBounds {
+                    min: op.get_vec3("min").unwrap_or([-1000.0; 3]),
+                    max: op.get_vec3("max").unwrap_or([1000.0; 3]),
+                    bounce: op.get_f32("bouncefactor").unwrap_or(0.8).clamp(0.0, 2.0),
+                },
+                "maintaindistance" => {
+                    let min = op.get_f32("distancemin").unwrap_or(0.0).max(0.0);
+                    ParticleOp::MaintainDistance {
+                        control_point: control_point(),
+                        min,
+                        max: op.get_f32("distancemax").unwrap_or(512.0).max(min),
+                    }
+                }
+                _ => return None,
+            })
+        })
+        .collect()
 }
 
 fn parse_renderer(entries: &[ParticleEntry]) -> RendererKind {
@@ -2861,6 +3172,59 @@ mod tests {
         assert_eq!(effective_particle_max_count(32.0, 0.07, 0.07), 2);
         // User quality `density_scale` alone must not zero out a 1-particle system.
         assert_eq!(effective_particle_max_count(1.0, 1.0, 0.5), 1);
+    }
+
+    #[test]
+    fn particle_entries_resolve_to_typed_parameters_once() {
+        let entries = |json: &str| serde_json::from_str::<Vec<ParticleEntry>>(json).unwrap();
+        let ops = parse_operators(&entries(
+            r#"[
+                {"name":"movement","gravity":"0 -9.5 1","drag":-2},
+                {"name":"not_an_operator"},
+                {"name":"sizechange","starttime":0.75,"endtime":0.25},
+                {"name":"colorchange","endvalue":"255 0 0"}
+            ]"#,
+        ));
+        assert_eq!(ops.len(), 3, "unknown operators are dropped");
+        assert!(matches!(
+            ops[0],
+            ParticleOp::Movement {
+                gravity: [0.0, -9.5, 1.0],
+                drag: 0.0
+            }
+        ));
+        assert!(matches!(
+            ops[1],
+            ParticleOp::SizeChange { t0: 0.75, t1, v0: 1.0, v1: 0.0 } if t1 > 0.75
+        ));
+        assert!(matches!(
+            ops[2],
+            ParticleOp::ColorChange {
+                c0: None,
+                c1: Some(_),
+                ..
+            }
+        ));
+
+        let inits = parse_initializers(&entries(
+            r#"[{"name":"lifetimerandom","min":2},{"name":"velocityrandom","min":"1 2 3","max":"4 5 6"}]"#,
+        ));
+        assert!(matches!(
+            inits[0],
+            SpawnInit::Lifetime {
+                lo: 2.0,
+                hi: 2.0,
+                exp: 1.0
+            }
+        ));
+        assert!(matches!(
+            inits[1],
+            SpawnInit::Velocity {
+                lo: [1.0, 2.0, 3.0],
+                hi: [4.0, 5.0, 6.0],
+                ..
+            }
+        ));
     }
 
     #[test]

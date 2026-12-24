@@ -306,20 +306,29 @@ impl SceneSession {
         }
     }
 
+    /// Paints every visible monitor. Each renderer advances once, on the visible monitor that
+    /// holds the cursor (its scripts read the cursor there), and its other visible monitors
+    /// show that same frame. Covered monitors stay untouched; a renderer with no visible
+    /// monitor does not advance at all.
     fn present(&self) {
-        for (index, slot) in self.surfaces.iter().enumerate() {
-            if slot.covered {
+        let cursor_on = |index: usize| {
+            self.cursor
+                .and_then(|(at, x, y)| (at == index).then_some((x, y)))
+        };
+        for (renderer_index, renderer) in self.renderers.iter().enumerate() {
+            let visible = |index: &usize| {
+                self.surfaces[*index].renderer == renderer_index && !self.surfaces[*index].covered
+            };
+            if !(0..self.surfaces.len()).any(|index| visible(&index)) {
                 continue;
             }
-            let cursor = self
-                .cursor
-                .and_then(|(at, x, y)| (at == index).then_some((x, y)));
-            let _ = slot.surface.render_scene_frame(
-                &self.gpu,
-                &self.renderers[slot.renderer],
-                self.elapsed,
-                cursor,
-            );
+            let lead = self.cursor.map(|(index, ..)| index).filter(visible);
+            let others = (0..self.surfaces.len()).filter(|index| Some(*index) != lead);
+            let outputs = lead
+                .into_iter()
+                .chain(others.filter(visible))
+                .map(|index| (&self.surfaces[index].surface, cursor_on(index)));
+            SceneMonitorSurface::render_scene_frame(&self.gpu, renderer, self.elapsed, outputs);
         }
     }
 
