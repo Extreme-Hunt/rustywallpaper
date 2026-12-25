@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 833] = [
+pub static TEXT: [&str; 838] = [
     " （基本的）",
     " · 主螢幕",
     " · 生效中",
@@ -114,6 +114,7 @@ pub static TEXT: [&str; 833] = [
     "顏色",
     "社群伺服器",
     "袖珍的",
+    "已連線：Wallpaper Engine 媒體庫中的 {count} 張桌布顯示在媒體庫中，檔案仍留在 Steam 儲存的位置。",
     "對比",
     "複製路徑",
     "將檔案複製到庫中並製作海報。",
@@ -388,6 +389,7 @@ pub static TEXT: [&str; 833] = [
     "夜晚壁紙",
     "夜晚壁紙路徑",
     "晚上{hour}",
+    "此電腦上找不到 Wallpaper Engine 媒體庫。Steam 會將工作坊桌布儲存在 steamapps\\workshop\\content\\431960。",
     "還沒有應用程序，所以壁紙永遠不會暫停。",
     "沒有城市匹配",
     "還沒有商品。下面新增一個。",
@@ -598,6 +600,7 @@ pub static TEXT: [&str; 833] = [
     "僅顯示：",
     "顯示技術細節",
     "顯示在小工具清單中。鍵入，然後按 Enter 或按一下儲存。",
+    "在媒體庫中原位顯示 Wallpaper Engine 媒體庫中的桌布（Steam 工作坊與你的 WE 專案）。",
     "隨機播放",
     "銀",
     "自從引擎啟動以來。",
@@ -713,6 +716,8 @@ pub static TEXT: [&str; 833] = [
     "車輪半徑",
     "等待幀（RAM）",
     "壁紙",
+    "這張桌布屬於 Wallpaper Engine，請到那裡移除。",
+    "Wallpaper Engine 媒體庫",
     "此網頁桌布的 Wallpaper Engine 使用者屬性。更改將發送到正在運行的壁紙。",
     "應用壁紙",
     "壁紙音頻",

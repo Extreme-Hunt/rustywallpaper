@@ -6604,6 +6604,7 @@ name = "rustywallpaper"
 version = "0.5.2"
 dependencies = [
  "embed-resource",
+ "frame-scene",
  "gpui-kit",
  "image",
  "litewall-core",

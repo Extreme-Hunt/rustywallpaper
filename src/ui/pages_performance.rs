@@ -986,6 +986,7 @@ impl Studio {
                         .startup_known
                         .unwrap_or(this.settings.start_with_windows);
                     this.settings.start_with_windows = next;
+                    this.settings.autostart_declined = !next;
                     this.startup_known = Some(next);
                     crate::state::save_settings(&this.settings);
                     cx.spawn(async move |this, cx| {

@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 833] = [
+pub static TEXT: [&str; 838] = [
     " (principal)",
     " · Principal",
     " · ativo",
@@ -114,6 +114,7 @@ pub static TEXT: [&str; 833] = [
     "Cor",
     "Servidor da comunidade",
     "Compacto",
+    "Conectada: {count} papéis de parede da sua biblioteca do Wallpaper Engine aparecem na biblioteca e ficam onde o Steam os guarda.",
     "Contraste",
     "Caminho copiado",
     "Copia os arquivos para a biblioteca e cria pôsteres.",
@@ -388,6 +389,7 @@ pub static TEXT: [&str; 833] = [
     "Papel de parede noturno",
     "Caminho do papel de parede noturno",
     "Noite {hour}",
+    "Nenhuma biblioteca do Wallpaper Engine foi encontrada neste PC. O Steam guarda os papéis de parede do Workshop em steamapps\\workshop\\content\\431960.",
     "Ainda sem apps, então o papel de parede nunca pausa por um.",
     "Nenhuma cidade corresponde",
     "Ainda sem itens. Adicione um abaixo.",
@@ -598,6 +600,7 @@ pub static TEXT: [&str; 833] = [
     "Mostrar apenas:",
     "Mostrar detalhes técnicos",
     "Mostrado na lista de widgets. Digite e pressione Enter ou clique fora para salvar.",
+    "Mostra os papéis de parede da sua biblioteca do Wallpaper Engine (Steam Workshop e seus projetos do WE) na biblioteca, sem movê-los.",
     "Aleatório",
     "Prata",
     "Desde que o mecanismo iniciou.",
@@ -713,6 +716,8 @@ pub static TEXT: [&str; 833] = [
     "RAIO",
     "Quadros em espera (RAM)",
     "Papel de parede",
+    "Este pertence ao Wallpaper Engine; remova-o por lá.",
+    "Biblioteca do Wallpaper Engine",
     "Propriedades de usuário do Wallpaper Engine para este papel de parede web. Mudanças são enviadas ao papel de parede em execução.",
     "Papel de parede aplicado",
     "Áudio do papel de parede",

@@ -1182,6 +1182,7 @@ impl Studio {
                     .startup_known
                     .unwrap_or(this.settings.start_with_windows);
                 this.settings.start_with_windows = next;
+                this.settings.autostart_declined = !next;
                 this.startup_known = Some(next);
                 save_settings(&this.settings);
                 cx.spawn(async move |this, cx| {
@@ -1663,6 +1664,56 @@ impl Studio {
             ));
         }
 
+        // ---- Wallpaper Engine library connection (Links tab, issue #5) ---
+        // The toggle lists the user's own Wallpaper Engine wallpapers (Steam
+        // Workshop 431960 and the WE projects) in the library, in place; the
+        // description is the live answer (off / found / not found here).
+        let we_on = self.settings.we_library;
+        let we_count = self
+            .videos
+            .iter()
+            .filter(|v| !crate::state::in_library(v))
+            .count();
+        let we_desc: String = if !we_on {
+            crate::i18n::t("Shows the wallpapers from your Wallpaper Engine library (Steam Workshop and your WE projects) in the library, in place.").to_string()
+        } else if we_count > 0 {
+            crate::i18n::tf(
+                "Connected: {count} wallpapers from your Wallpaper Engine library show in the library and stay where Steam keeps them.",
+                &[("count", we_count.to_string())],
+            )
+        } else {
+            crate::i18n::t("No Wallpaper Engine library was found on this PC. Steam keeps Workshop wallpapers under steamapps\\workshop\\content\\431960.").to_string()
+        };
+        let we_library_card = Self::card(
+            &p,
+            Some(IC[16]),
+            crate::i18n::t("Wallpaper Engine library"),
+            &we_desc,
+            self.switch_control(&p, "pref-we-library", we_on, cx, |this, cx| {
+                this.settings.we_library = !this.settings.we_library;
+                save_settings(&this.settings);
+                cx.notify();
+                // The scan walks the Steam Workshop tree: keep it off the UI thread.
+                cx.spawn(async move |this, cx| {
+                    let videos = cx
+                        .background_executor()
+                        .spawn(async { crate::state::scan_library() })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.videos = videos;
+                        if this.selected.map(|i| i >= this.videos.len()).unwrap_or(false) {
+                            this.selected = None;
+                        }
+                        if this.selected.is_none() && !this.videos.is_empty() {
+                            this.selected = Some(0);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }),
+        );
+
         // ---- assemble, filtered by preferences_tab -------------------
         let mut body: Vec<AnyElement> = Vec::new();
         match self.preferences_tab {
@@ -1675,6 +1726,7 @@ impl Studio {
             }
             2 => {
                 body.push(Self::section(&p, crate::i18n::t("Profiles & sources")));
+                body.push(we_library_card);
                 body.extend(link_rows);
                 body.push(Self::section(&p, "Backup"));
                 body.push(setup_card);

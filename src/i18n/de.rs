@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 833] = [
+pub static TEXT: [&str; 838] = [
     " (primär)",
     " · Primär",
     " · aktiv",
@@ -114,6 +114,7 @@ pub static TEXT: [&str; 833] = [
     "Farbe",
     "Community-Server",
     "Kompakt",
+    "Verbunden: {count} Hintergrundbilder aus deiner Wallpaper-Engine-Bibliothek erscheinen in der Bibliothek und bleiben, wo Steam sie ablegt.",
     "Kontrast",
     "Pfad kopiert",
     "Kopiert die Dateien in die Bibliothek und erstellt Poster.",
@@ -388,6 +389,7 @@ pub static TEXT: [&str; 833] = [
     "Nacht-Hintergrundbild",
     "Pfad des Nacht-Hintergrundbilds",
     "Nacht {hour}",
+    "Auf diesem PC wurde keine Wallpaper-Engine-Bibliothek gefunden. Steam legt Workshop-Hintergrundbilder unter steamapps\\workshop\\content\\431960 ab.",
     "Noch keine Apps, daher pausiert das Hintergrundbild für keine.",
     "Keine Stadt stimmt überein",
     "Noch keine Elemente. Füge unten eines hinzu.",
@@ -598,6 +600,7 @@ pub static TEXT: [&str; 833] = [
     "Nur anzeigen:",
     "Technische Details anzeigen",
     "In der Widget-Liste angezeigt. Eingeben, dann Enter oder Klick außerhalb zum Speichern.",
+    "Zeigt die Hintergrundbilder aus deiner Wallpaper-Engine-Bibliothek (Steam Workshop und deine WE-Projekte) an ihrem Ort in der Bibliothek.",
     "Zufällig",
     "Silber",
     "Seit dem Start der Engine.",
@@ -713,6 +716,8 @@ pub static TEXT: [&str; 833] = [
     "RADIUS",
     "Warteframes (RAM)",
     "Hintergrundbild",
+    "Dieses gehört zu Wallpaper Engine; entferne es dort.",
+    "Wallpaper-Engine-Bibliothek",
     "Wallpaper Engine-Benutzereigenschaften für dieses Web-Hintergrundbild. Änderungen werden an das laufende Hintergrundbild gesendet.",
     "Hintergrundbild angewendet",
     "Hintergrundbild-Ton",

@@ -21,7 +21,7 @@ mod ml;
 mod gu;
 
 /// The English strings, sorted so `t` can binary-search them.
-static KEYS: [&str; 833] = [
+static KEYS: [&str; 838] = [
     " (primary)",
     " · Primary",
     " · live",
@@ -135,6 +135,7 @@ static KEYS: [&str; 833] = [
     "Color",
     "Community server",
     "Compact",
+    "Connected: {count} wallpapers from your Wallpaper Engine library show in the library and stay where Steam keeps them.",
     "Contrast",
     "Copied path",
     "Copies the files into the library and makes posters.",
@@ -409,6 +410,7 @@ static KEYS: [&str; 833] = [
     "Night wallpaper",
     "Night wallpaper path",
     "Night {hour}",
+    "No Wallpaper Engine library was found on this PC. Steam keeps Workshop wallpapers under steamapps\\workshop\\content\\431960.",
     "No apps yet, so the wallpaper never pauses for one.",
     "No city matches",
     "No items yet. Add one below.",
@@ -619,6 +621,7 @@ static KEYS: [&str; 833] = [
     "Show only:",
     "Show technical details",
     "Shown in the widget list. Type, then press Enter or click away to save.",
+    "Shows the wallpapers from your Wallpaper Engine library (Steam Workshop and your WE projects) in the library, in place.",
     "Shuffle",
     "Silver",
     "Since the engine started.",
@@ -734,6 +737,8 @@ static KEYS: [&str; 833] = [
     "WHEEL RADIUS",
     "Waiting frames (RAM)",
     "Wallpaper",
+    "Wallpaper Engine keeps this one; remove it there instead.",
+    "Wallpaper Engine library",
     "Wallpaper Engine user properties for this web wallpaper. Changes are sent to the running wallpaper.",
     "Wallpaper applied",
     "Wallpaper audio",

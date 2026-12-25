@@ -384,8 +384,8 @@ fn run_command() -> Option<String> {
     Some(format!("\"{}\" --resident", exe.to_string_lossy()))
 }
 
-/// True when the Run value exists and points at --resident.
-pub fn startup_enabled() -> bool {
+/// The command line the Run entry holds right now, if there is one.
+fn run_value_text() -> Option<String> {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
     let key = wide(RUN_KEY);
@@ -404,11 +404,56 @@ pub fn startup_enabled() -> bool {
         )
     };
     if status.is_err() {
-        return false;
+        return None;
     }
     let len = ((bytes as usize) / 2).min(buf.len());
-    let text = String::from_utf16_lossy(&buf[..len]);
-    text.to_ascii_lowercase().contains("--resident")
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
+/// True when the Run value exists and points at --resident.
+pub fn startup_enabled() -> bool {
+    run_value_text()
+        .map(|text| text.to_ascii_lowercase().contains("--resident"))
+        .unwrap_or(false)
+}
+
+/// True when the Run entry exists but names a different copy of the app than
+/// the one running now. A rustyfiles add-on update moves the exe into a new
+/// version folder while the entry keeps the old path (issue #5).
+fn startup_needs_repair() -> bool {
+    let Some(text) = run_value_text() else { return false };
+    if !text.to_ascii_lowercase().contains("--resident") {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let want = exe.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let have = text
+        .trim()
+        .trim_start_matches('"')
+        .split('"')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    !have.is_empty() && have != want
+}
+
+/// Points the logon entry at this copy of the app when it still names an older
+/// one, so the next logon brings the wallpaper up by itself (issue #5). The
+/// engine's logon task is re-registered from the new folder the same way.
+pub fn repair_startup() {
+    if !startup_needs_repair() {
+        return;
+    }
+    set_startup(true);
+    if let Some(exe) = crate::engine::engine_path() {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new(exe)
+            .arg("--register-startup")
+            .creation_flags(0x0000_0008 | 0x0000_0200)
+            .spawn();
+    }
 }
 
 /// Writes/removes the Run value. `HKEY` import kept explicit for the

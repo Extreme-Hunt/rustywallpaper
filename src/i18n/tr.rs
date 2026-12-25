@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 833] = [
+pub static TEXT: [&str; 838] = [
     " (birincil)",
     " · Birincil",
     " · etkin",
@@ -114,6 +114,7 @@ pub static TEXT: [&str; 833] = [
     "Renk",
     "Topluluk sunucusu",
     "Sık",
+    "Bağlandı: Wallpaper Engine kitaplığından {count} duvar kâğıdı kitaplıkta görünüyor ve Steam'in tuttuğu yerde kalıyor.",
     "Karşıtlık",
     "Yol kopyalandı",
     "Dosyaları kitaplığa kopyalar ve poster yapar.",
@@ -388,6 +389,7 @@ pub static TEXT: [&str; 833] = [
     "Gece duvar kağıdı",
     "Gece duvar kağıdı yolu",
     "Gece {hour}",
+    "Bu bilgisayarda Wallpaper Engine kitaplığı bulunamadı. Steam, Atölye duvar kâğıtlarını steamapps\\workshop\\content\\431960 altında tutar.",
     "Henüz uygulama yok, bu yüzden duvar kağıdı hiçbiri için duraklamaz.",
     "Uyan şehir yok",
     "Henüz öğe yok. Aşağıdan bir tane ekle.",
@@ -598,6 +600,7 @@ pub static TEXT: [&str; 833] = [
     "Yalnızca göster:",
     "Teknik ayrıntıları göster",
     "Bileşen listesinde görünür. Yaz, sonra kaydetmek için Enter'a bas ya da dışarı tıkla.",
+    "Wallpaper Engine kitaplığındaki duvar kâğıtlarını (Steam Atölyesi ve WE projeleriniz) oldukları yerde kitaplıkta gösterir.",
     "Karıştır",
     "Gümüş",
     "Motor başladığından beri.",
@@ -713,6 +716,8 @@ pub static TEXT: [&str; 833] = [
     "ÇARK YARIÇAPI",
     "Bekleyen kareler (RAM)",
     "Duvar kağıdı",
+    "Bu duvar kâğıdı Wallpaper Engine'de; silmek için oradan kaldırın.",
+    "Wallpaper Engine kitaplığı",
     "Bu web duvar kağıdı için Wallpaper Engine kullanıcı özellikleri. Değişiklikler çalan duvar kağıdına gönderilir.",
     "Duvar kağıdı uygulandı",
     "Duvar kağıdı sesi",

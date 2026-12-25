@@ -33,6 +33,7 @@ mod tray;
 mod ui;
 mod ui_font;
 mod updater;
+mod we_library;
 
 /// frame-rust single-instance guard, set once in `main()` before the GPUI
 /// run; the Studio constructor's watcher waits on its activation event.
@@ -49,7 +50,7 @@ fn single_instance_guard() -> Option<&'static instance::SingleInstanceGuard> {
 
 // Studio state moved to `state` (library/settings/playlists); re-exported so the
 // remaining studio code keeps its short names during the split.
-use state::{engine_settings, file_name, library_dir, load_playlists, load_settings, open_folder, poster_for, poster_path, poster_path_for, recent_paths, save_playlists, save_settings, scan_library, this_secs, PlaylistDoc, Settings};
+use state::{engine_settings, entry_name, file_name, library_dir, load_playlists, load_settings, open_folder, poster_for, poster_path, poster_path_for, recent_paths, save_playlists, save_settings, scan_library, this_secs, PlaylistDoc, Settings};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -3524,10 +3525,7 @@ impl Studio {
             .iter()
             .enumerate()
             .filter(|(_, v)| {
-                q.is_empty()
-                    || v.file_name()
-                        .map(|n| n.to_string_lossy().to_ascii_lowercase().contains(&q))
-                        .unwrap_or(false)
+                q.is_empty() || entry_name(v).to_ascii_lowercase().contains(&q)
             })
             .map(|(i, _)| i)
             .collect()
@@ -3636,6 +3634,33 @@ impl Studio {
         .detach();
     }
 
+    /// Shell integration for a seamless logon (issue #5): the first Apply turns
+    /// autostart on, so after a reboot the wallpaper comes up on its own instead
+    /// of a plain desktop until the studio is opened. A switch-off in the
+    /// Settings pages sets `autostart_declined` and is never overridden.
+    pub(crate) fn ensure_autostart_after_apply(&mut self, cx: &mut Context<Self>) {
+        if self.settings.autostart_declined
+            || self.startup_known == Some(true)
+            || self.settings.start_with_windows
+        {
+            return;
+        }
+        self.settings.start_with_windows = true;
+        save_settings(&self.settings);
+        self.startup_known = Some(true);
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async { engine::set_startup(true) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.playing = engine::status();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Plays the currently selected video now (explicit replay),
     /// whatever page the studio is on. Used when the lighter-copy
     /// switch flips: the wallpaper must visibly change source, not
@@ -3682,6 +3707,13 @@ impl Studio {
     /// `LIGHTEN_SETTLE`. Flipping through several wallpapers therefore
     /// encodes at most the one they land on, never a burst of encodes.
     pub(crate) fn auto_light_copy(&mut self, video: &Path, cx: &mut Context<Self>) {
+        // Connected Wallpaper Engine entries play in place and are never
+        // re-encoded (issue #5).
+        if !crate::state::in_library(video) {
+            self.lighten_pending = None;
+            self.lighten_due = None;
+            return;
+        }
         if !self.settings.use_light_copies || crate::state::light_copy_ready(video) {
             self.lighten_pending = None;
             self.lighten_due = None;
@@ -3919,6 +3951,7 @@ impl Studio {
                 this.note = result.err();
                 if this.note.is_none() {
                     this.toast(crate::i18n::t("Wallpaper applied"), cx);
+                    this.ensure_autostart_after_apply(cx);
                 }
                 this.playing = now;
                 cx.notify();
@@ -4310,6 +4343,18 @@ impl Studio {
     /// the star leaves with it, and the library rescans. The caller
     /// (context menu) confirms first — this is the destructive verb.
     pub(crate) fn remove_from_library(&mut self, path: &Path, cx: &mut Context<Self>) {
+        // A connected Wallpaper Engine entry belongs to Steam and Wallpaper
+        // Engine: removing it here only hides it from the list (issue #5).
+        if !crate::state::in_library(path) {
+            crate::state::hide_we_entry(path);
+            self.refresh(cx);
+            self.toast(
+                crate::i18n::t("Wallpaper Engine keeps this one; remove it there instead."),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         if path.is_dir() {
             let _ = std::fs::remove_dir_all(path);
         } else {
@@ -4756,10 +4801,7 @@ impl Studio {
                 .map(|pos| {
                     let k = list[pos];
                     let video = self.videos[k].clone();
-                    let name = video
-                        .file_name()
-                        .map(|x| x.to_string_lossy().into_owned())
-                        .unwrap_or_default();
+                    let name = entry_name(&video);
                     let poster = poster_path(&video);
                     let has_poster = poster.exists();
                     let picked = self.cursor == pos;
@@ -5127,8 +5169,7 @@ impl Render for Studio {
         };
         let sel_name = sel_video
             .as_ref()
-            .and_then(|v| v.file_name())
-            .map(|x| x.to_string_lossy().into_owned())
+            .map(|v| entry_name(v))
             .unwrap_or_default();
         let sel_poster = if on_library {
             sel_video.as_ref().map(|v| poster_path(v))
@@ -5163,10 +5204,7 @@ impl Render for Studio {
             .iter()
             .enumerate()
             .filter(|(_, v)| {
-                let name = v
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
+                let name = entry_name(v).to_lowercase();
                 if !query.is_empty() && !name.contains(&query) {
                     return false;
                 }
@@ -5210,14 +5248,8 @@ impl Render for Studio {
             .collect();
         match self.sort_mode {
             1 => visible.sort_by(|&a, &b| {
-                let na = self.videos[a]
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                let nb = self.videos[b]
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
+                let na = entry_name(&self.videos[a]).to_lowercase();
+                let nb = entry_name(&self.videos[b]).to_lowercase();
                 na.cmp(&nb)
             }),
             2 => visible.sort_by_key(|&i| {
@@ -5270,10 +5302,7 @@ impl Render for Studio {
             .enumerate()
             .map(|(pos, &i)| {
                 let video = &self.videos[i];
-                let name = video
-                    .file_name()
-                    .map(|x| x.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let name = entry_name(video);
                 let poster = poster_path(video);
                 let has_poster = poster.exists();
                 let size = video
@@ -6214,11 +6243,7 @@ impl Render for Studio {
                             let names: Vec<String> = this
                                 .videos
                                 .iter()
-                                .map(|v| {
-                                    v.file_name()
-                                        .map(|x| x.to_string_lossy().into_owned())
-                                        .unwrap_or_default()
-                                })
+                                .map(|v| entry_name(v))
                                 .collect();
                             let row = crate::ui::palette::palette_results(
                                 &this.palette_query,
@@ -7099,6 +7124,10 @@ fn main() {
     // The tray/hotkey stub outlives this process; spawn it now so
     // closing the studio never takes Win+T or the icon down with it.
     resident::ensure_running();
+    // A rustyfiles add-on update leaves the logon entry naming the old version
+    // folder; repair it off the UI thread so the next logon brings the
+    // wallpaper up without opening the studio (issue #5).
+    std::thread::spawn(resident::repair_startup);
     // frame-rust single-instance discipline: a second launch signals this
     // process's activation event and exits; the watcher thread in the
     // window view brings the window forward. `RW_STUDIO_ALLOW_MULTI`

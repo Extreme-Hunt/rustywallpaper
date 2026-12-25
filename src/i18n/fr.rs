@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 833] = [
+pub static TEXT: [&str; 838] = [
     " (principal)",
     " · Principal",
     " · actif",
@@ -114,6 +114,7 @@ pub static TEXT: [&str; 833] = [
     "Couleur",
     "Serveur communautaire",
     "Compact",
+    "Connectée : {count} fonds d'écran de votre bibliothèque Wallpaper Engine apparaissent dans la bibliothèque et restent où Steam les range.",
     "Contraste",
     "Chemin copié",
     "Copie les fichiers dans la bibliothèque et crée les affiches.",
@@ -388,6 +389,7 @@ pub static TEXT: [&str; 833] = [
     "Fond de nuit",
     "Chemin du fond de nuit",
     "Nuit {hour}",
+    "Aucune bibliothèque Wallpaper Engine trouvée sur ce PC. Steam range les fonds du Workshop sous steamapps\\workshop\\content\\431960.",
     "Aucune application, donc le fond n'est jamais mis en pause pour l'une d'elles.",
     "Aucune ville ne correspond",
     "Aucun élément. Ajoutez-en un ci-dessous.",
@@ -598,6 +600,7 @@ pub static TEXT: [&str; 833] = [
     "Afficher seulement :",
     "Afficher les détails techniques",
     "Affiché dans la liste des widgets. Saisissez, puis Entrée ou cliquez ailleurs pour enregistrer.",
+    "Affiche les fonds d'écran de votre bibliothèque Wallpaper Engine (Steam Workshop et vos projets WE) dans la bibliothèque, sans les déplacer.",
     "Aléatoire",
     "Argent",
     "Depuis le démarrage du moteur.",
@@ -713,6 +716,8 @@ pub static TEXT: [&str; 833] = [
     "RAYON",
     "Images d'attente (RAM)",
     "Fond",
+    "Ce fond appartient à Wallpaper Engine ; retirez-le là-bas.",
+    "Bibliothèque Wallpaper Engine",
     "Propriétés utilisateur Wallpaper Engine pour ce fond web. Les changements sont envoyés au fond en cours.",
     "Fond appliqué",
     "Audio du fond",

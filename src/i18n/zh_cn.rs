@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 833] = [
+pub static TEXT: [&str; 838] = [
     " （基本的）",
     " · 主显示器",
     " · 生效中",
@@ -114,6 +114,7 @@ pub static TEXT: [&str; 833] = [
     "颜色",
     "社区服务器",
     "袖珍的",
+    "已连接：Wallpaper Engine 库中的 {count} 张壁纸显示在媒体库中，文件仍留在 Steam 保存的位置。",
     "对比",
     "复制的路径",
     "将文件复制到库中并制作海报。",
@@ -388,6 +389,7 @@ pub static TEXT: [&str; 833] = [
     "夜晚壁纸",
     "夜晚壁纸路径",
     "晚上{hour}",
+    "此电脑上未找到 Wallpaper Engine 库。Steam 将创意工坊壁纸保存在 steamapps\\workshop\\content\\431960。",
     "还没有应用程序，所以壁纸永远不会暂停。",
     "没有城市匹配",
     "还没有商品。下面添加一个。",
@@ -598,6 +600,7 @@ pub static TEXT: [&str; 833] = [
     "仅显示：",
     "显示技术细节",
     "显示在小部件列表中。键入，然后按 Enter 或单击保存。",
+    "在媒体库中原位显示 Wallpaper Engine 库中的壁纸（Steam 创意工坊和你的 WE 项目）。",
     "随机播放",
     "银",
     "自从引擎启动以来。",
@@ -713,6 +716,8 @@ pub static TEXT: [&str; 833] = [
     "车轮半径",
     "等待帧（RAM）",
     "墙纸",
+    "这张壁纸属于 Wallpaper Engine，请到那里删除。",
+    "Wallpaper Engine 库",
     "此网页壁纸的 Wallpaper Engine 用户属性。更改将发送到正在运行的壁纸。",
     "应用壁纸",
     "壁纸音频",

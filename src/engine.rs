@@ -566,26 +566,50 @@ pub fn set_monitor_mode(mode: &str) -> Result<Value, String> {
     call(&["--monitor-mode", mode])
 }
 
+/// Runs one of the engine CLI's own startup verbs in a short-lived child.
+/// They are answered before the runtime takes the single-instance pipe, so the
+/// pipe path cannot carry them: while an engine was playing, toggling Start
+/// with Windows wrote the studio's Run value but never the logon task, and
+/// under rustyfiles as shell (no Explorer at logon) nothing booted the
+/// wallpaper after a reboot (issue #5).
+fn startup_verb(arg: &str) -> Result<Value, String> {
+    let exe = engine_path()
+        .ok_or_else(|| "rustywallpaper-engine.exe is not next to the studio".to_string())?;
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = Command::new(exe)
+        .arg(arg)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let text = text.trim();
+    serde_json::from_str(text).map_err(|_| format!("startup verb gave no json: {text}"))
+}
+
 /// Registers/removes autostart. The resident stub owns the tray and
 /// hotkey now, so the Logon entry boots `--resident` (which spawns
-/// the engine `--start` at boot); this still goes through the engine
-/// CLI verbs so the engine's own task state stays in sync, and the
-/// Run value is written here too.
+/// the engine `--start` at boot); the engine's zero-delay logon task
+/// (`--autostart`) is written too, since a non-Explorer shell never
+/// runs the Run value (issue #5).
 pub fn set_startup(enabled: bool) -> Result<Value, String> {
     crate::resident::set_startup(enabled);
-    if enabled {
-        call(&["--register-startup"])
+    startup_verb(if enabled {
+        "--register-startup"
     } else {
-        call(&["--unregister-startup"])
-    }
+        "--unregister-startup"
+    })
 }
 
 /// Whether autostart is registered: the resident's Run value, or the
-/// engine's legacy task (either boots us at logon).
+/// engine's logon task. The task is what boots the wallpaper under a
+/// non-Explorer shell, where the Run value is never run (issue #5).
 pub fn query_startup() -> Result<Value, String> {
     let resident = crate::resident::startup_enabled();
     if resident {
         return Ok(serde_json::json!({ "enabled": true }));
     }
-    call(&["--query-startup"])
+    startup_verb("--query-startup")
 }

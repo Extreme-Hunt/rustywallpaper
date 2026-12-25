@@ -147,11 +147,105 @@ fn scan_library_inner(sync: bool) -> Vec<PathBuf> {
                 .collect()
         })
         .unwrap_or_default();
-    videos.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
+    // The Wallpaper Engine connection (issue #5): only the full scan adds those
+    // entries, so the boot path (scan_library_fast) never walks the Steam
+    // Workshop tree before the first paint.
+    if sync && load_settings().we_library {
+        let hidden = we_hidden();
+        for path in crate::we_library::scan() {
+            if hidden.iter().any(|h| same_entry_path(h, &path))
+                || videos.iter().any(|v| same_entry_path(v, &path))
+            {
+                continue;
+            }
+            videos.push(path);
+        }
+    }
+    videos.sort_by_key(|p| entry_name(p).to_lowercase());
     if sync {
         sync_library_json(&videos);
     }
     videos
+}
+
+fn same_entry_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/// Wallpaper Engine entries the user took out of the studio's list. Only the
+/// list hides them: the files stay where Steam or Wallpaper Engine keeps them.
+fn we_hidden() -> Vec<PathBuf> {
+    std::fs::read_to_string(dir().join("we-hidden.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Hides a connected Wallpaper Engine entry from the studio's library list.
+pub fn hide_we_entry(path: &Path) {
+    let mut paths = we_hidden();
+    if !paths.iter().any(|h| same_entry_path(h, path)) {
+        paths.push(path.to_path_buf());
+    }
+    let list: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if let Ok(text) = serde_json::to_string_pretty(&list) {
+        let _ = std::fs::write(dir().join("we-hidden.json"), text);
+    }
+}
+
+/// True when `path` lives inside the studio's own library folder. Connected
+/// Wallpaper Engine entries live in Steam's folders instead: the studio only
+/// plays them from there, never re-encodes or deletes them (issue #5).
+pub fn in_library(path: &Path) -> bool {
+    path.starts_with(dir().join("library"))
+}
+
+/// The name a library entry shows: the Wallpaper Engine project's own title
+/// when it has one (`project.json` `title`), else the file or folder name.
+/// Titles are cached per folder for the process: render must not read disk.
+pub fn entry_name(path: &Path) -> String {
+    if let Some(title) = project_title(path) {
+        return title;
+    }
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn project_title(path: &Path) -> Option<String> {
+    use std::sync::{Mutex, OnceLock};
+    let dir = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()?.to_path_buf()
+    };
+    static TITLES: OnceLock<Mutex<std::collections::HashMap<PathBuf, Option<String>>>> =
+        OnceLock::new();
+    let titles = TITLES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(map) = titles.lock()
+        && let Some(hit) = map.get(&dir)
+    {
+        return hit.clone();
+    }
+    let title = std::fs::read_to_string(dir.join("project.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| {
+            v.get("title")
+                .and_then(|t| t.as_str())
+                .map(|s| s.trim().to_string())
+        })
+        .filter(|t| !t.is_empty());
+    if let Ok(mut map) = titles.lock() {
+        map.insert(dir, title.clone());
+    }
+    title
 }
 
 /// The lighter re-encode of `video` (Muivly's "Lighten" shape):
@@ -214,7 +308,9 @@ pub fn light_copy_ready(video: &Path) -> bool {
 /// The file the engine should actually play for `video`: the light
 /// copy when the user opted in and one exists, else the original.
 pub fn playable_path(video: &Path, use_light: bool) -> PathBuf {
-    if use_light {
+    // Only the studio's own library gets a light copy; connected Wallpaper
+    // Engine entries play where they live.
+    if use_light && in_library(video) {
         let light = light_path_for(video);
         if light.is_file() && light_copy_is_playable(&light) {
             return light;
@@ -787,10 +883,7 @@ pub fn poster_path_for(video: &Path) -> String {
     if media_kind(video) != "video" {
         return video.to_string_lossy().into_owned();
     }
-    let poster = dir().join("posters").join(format!(
-        "{}.png",
-        video.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default()
-    ));
+    let poster = poster_path(video);
     if poster.is_file() {
         poster.to_string_lossy().into_owned()
     } else {
@@ -985,7 +1078,7 @@ pub fn save_favorite_paths(paths: &[PathBuf]) {
 /// also count as library entries once animated thumbs land).
 pub fn library_kind(path: &Path) -> &'static str {
     if path.is_dir() {
-        return "Web";
+        return if is_scene_project_dir(path) { "Scene" } else { "Web" };
     }
     match path
         .extension()
@@ -1249,6 +1342,11 @@ pub struct Settings {
     /// Behavior: start with Windows (engine startup task, queried live)
     #[serde(default)]
     pub start_with_windows: bool,
+    /// Behavior: the user switched Start with Windows off here. Apply turns
+    /// autostart on once so a reboot lands with the wallpaper (issue #5), but
+    /// it never overrides an explicit off.
+    #[serde(default)]
+    pub autostart_declined: bool,
     /// Appearance: accent colour as `#RRGGBB`; empty = the house teal
     /// (dark `#2DD4BF`, light `#0F766E`). Studio-side only; never sent
     /// to the engine. Drives `Palette` accent + the recolored brand mark.
@@ -1310,6 +1408,12 @@ pub struct Settings {
     /// The frame-rust Filter Results drawer is open beside the grid.
     #[serde(default)]
     pub filter_drawer_open: bool,
+    /// Whether the studio lists the wallpapers already in the user's
+    /// Wallpaper Engine library (Steam Workshop 431960 and the WE projects)
+    /// beside the local ones. Off by default; the connection is read-only
+    /// (issue #5).
+    #[serde(default)]
+    pub we_library: bool,
     /// Quality preset (`low` | `medium` | `high` | `ultra`): maps to the
     /// fps cap + visual sliders below. Studio-side only (the preset name
     /// never enters the engine document).
@@ -1509,6 +1613,7 @@ impl Default for Settings {
             day_hour: 6,
             night_hour: 18,
             start_with_windows: false,
+            autostart_declined: false,
             accent_color: String::new(),
             font_family: String::new(),
             text_percent: 100,
@@ -1525,6 +1630,7 @@ impl Default for Settings {
             library_grid: true,
             library_density: 1,
             filter_drawer_open: false,
+            we_library: false,
             quality_preset: "high".into(),
             audio_volume: 50,
             use_light_copies: false,
@@ -1802,6 +1908,16 @@ pub fn poster_path(video: &Path) -> PathBuf {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "wallpaper".into());
+    // A Wallpaper Engine video project keeps its clip in a named folder; the
+    // project folder name keeps its poster apart from the same `video.mp4` in
+    // every other project.
+    let stem = match video.parent() {
+        Some(parent) if parent.join("project.json").is_file() => parent
+            .file_name()
+            .map(|name| format!("{}-{stem}", name.to_string_lossy()))
+            .unwrap_or(stem),
+        _ => stem,
+    };
     dir().join("posters").join(format!("{stem}.png"))
 }
 

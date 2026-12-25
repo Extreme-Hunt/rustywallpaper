@@ -38,6 +38,8 @@ path = "src/studio.rs"
 litewall-core = { workspace = true }
 litewall-win = { workspace = true }
 litewall-media = { workspace = true }
+# the Wallpaper Engine library scanner (also vendored from frame-rust 2.3.3)
+frame-scene = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = "0.25"
