@@ -5045,6 +5045,10 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Files that leave the window, or a drag that is cancelled, end here without a mouse-up.
+        if !cx.has_active_drag() {
+            self.drag_hover = false;
+        }
         if let Some(dir) = self.web_prop_send.take() {
             self.send_web_props(&dir, cx);
         }
