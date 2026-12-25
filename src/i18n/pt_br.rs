@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 838] = [
+pub static TEXT: [&str; 844] = [
     " (principal)",
     " · Principal",
     " · ativo",
@@ -26,6 +26,8 @@ pub static TEXT: [&str; 838] = [
     "Regulador adaptativo",
     "Adicionar",
     "Adicione um papel de parede em Instalado primeiro; ele aparece aqui para arrastar até uma tela.",
+    "Adicione qualquer pasta com papéis de parede do Wallpaper Engine que você obteve fora do Steam. Uma pasta por papel de parede, com um project.json dentro. Ela é verificada como sua biblioteca do WE e nada é copiado.",
+    "Adicionar pasta…",
     "Adicionar item",
     "Adicionar selecionado",
     "Adicionar pacote inicial",
@@ -114,6 +116,7 @@ pub static TEXT: [&str; 838] = [
     "Cor",
     "Servidor da comunidade",
     "Compacto",
+    "Conectados: {count} papéis de parede da sua biblioteca do Wallpaper Engine e das suas pastas aparecem na biblioteca e ficam onde estão.",
     "Conectada: {count} papéis de parede da sua biblioteca do Wallpaper Engine aparecem na biblioteca e ficam onde o Steam os guarda.",
     "Contraste",
     "Caminho copiado",
@@ -164,6 +167,7 @@ pub static TEXT: [&str; 838] = [
     "Tela {n}",
     "Telas",
     "Relógio digital de matriz de pontos Nothing OS",
+    "Papéis de parede baixados",
     "Arraste um papel de parede de cima para uma tela ou defina no cartão abaixo.",
     "Arraste-o na área de trabalho ou digite X e Y e pressione Enter.",
     "Arraste um para uma tela abaixo ou clique para escolher.",
@@ -227,6 +231,7 @@ pub static TEXT: [&str; 838] = [
     "Barra flutuante",
     "Botão flutuante",
     "Meta de foco (minutos)",
+    "Pasta adicionada à biblioteca",
     "Seguir reprodução",
     "Seguir papel de parede compartilhado",
     "Taxa de quadros",
@@ -399,6 +404,7 @@ pub static TEXT: [&str; 838] = [
     "Ainda sem playlists. Crie uma abaixo.",
     "Sem pôster",
     "Nenhum papel de parede selecionado",
+    "Nenhum papel de parede encontrado nas suas pastas ainda. Cada papel de parede precisa de uma pasta própria com um project.json dentro.",
     "Ainda sem widgets. Adicione um do catálogo abaixo.",
     "Normal",
     "Não é um arquivo de configuração: {e}",

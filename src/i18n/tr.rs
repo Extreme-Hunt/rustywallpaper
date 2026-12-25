@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 838] = [
+pub static TEXT: [&str; 844] = [
     " (birincil)",
     " · Birincil",
     " · etkin",
@@ -26,6 +26,8 @@ pub static TEXT: [&str; 838] = [
     "Uyarlanabilir yöneti",
     "Ekle",
     "Önce Yüklü sayfasından bir duvar kağıdı ekle; burada görünür ve ekrana sürüklenir.",
+    "Steam dışından aldığınız Wallpaper Engine duvar kâğıtlarının bulunduğu klasörü ekleyin. Her duvar kâğıdı için bir klasör, içinde project.json olmalı. WE kitaplığınız gibi taranır ve hiçbir dosya kopyalanmaz.",
+    "Klasör ekle…",
     "Öğe ekle",
     "Seçileni ekle",
     "Başlangıç paketini ekle",
@@ -114,6 +116,7 @@ pub static TEXT: [&str; 838] = [
     "Renk",
     "Topluluk sunucusu",
     "Sık",
+    "Bağlı: Wallpaper Engine kitaplığınızdan ve klasörlerinizden {count} duvar kâğıdı kitaplıkta görünür ve olduğu yerde kalır.",
     "Bağlandı: Wallpaper Engine kitaplığından {count} duvar kâğıdı kitaplıkta görünüyor ve Steam'in tuttuğu yerde kalıyor.",
     "Karşıtlık",
     "Yol kopyalandı",
@@ -164,6 +167,7 @@ pub static TEXT: [&str; 838] = [
     "Ekran {n}",
     "Ekranlar",
     "Nokta vuruşlu Nothing OS dijital saat",
+    "İndirilen duvar kâğıtları",
     "Yukarıdan bir duvar kağıdını ekrana sürükle; ya da aşağıdaki karttan ata.",
     "Masaüstünde sürükle, ya da X ve Y yaz ve Enter'a bas.",
     "Aşağıdaki bir ekrana sürükle, ya da seçmek için tıkla.",
@@ -227,6 +231,7 @@ pub static TEXT: [&str; 838] = [
     "Yüzen çubuk",
     "Yüzen düğme",
     "Odaklanma Hedefi (dakika)",
+    "Klasör kitaplığa eklendi",
     "Çalanı izle",
     "Ortak duvar kağıdını izle",
     "Kare hızı",
@@ -399,6 +404,7 @@ pub static TEXT: [&str; 838] = [
     "Henüz çalma listesi yok. Aşağıdan bir tane oluştur.",
     "Poster yok",
     "Duvar kağıdı seçilmedi",
+    "Klasörlerinizde henüz duvar kâğıdı bulunamadı. Her duvar kâğıdı için içinde project.json olan ayrı bir klasör gerekir.",
     "Henüz bileşen yok. Aşağıdaki katalogdan bir tane ekle.",
     "Normal",
     "Ayar dosyası değil: {e}",

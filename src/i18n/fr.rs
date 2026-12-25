@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 838] = [
+pub static TEXT: [&str; 844] = [
     " (principal)",
     " · Principal",
     " · actif",
@@ -26,6 +26,8 @@ pub static TEXT: [&str; 838] = [
     "Régulateur adaptatif",
     "Ajouter",
     "Ajoutez d'abord un fond dans Installé ; il apparaîtra ici pour être glissé sur un écran.",
+    "Ajoutez n'importe quel dossier de fonds Wallpaper Engine obtenus hors de Steam. Un dossier par fond, avec un project.json à l'intérieur. Il est analysé comme votre bibliothèque WE et rien n'est copié.",
+    "Ajouter un dossier…",
     "Ajouter un élément",
     "Ajouter la sélection",
     "Ajouter le pack de départ",
@@ -114,6 +116,7 @@ pub static TEXT: [&str; 838] = [
     "Couleur",
     "Serveur communautaire",
     "Compact",
+    "Connectés : {count} fonds de votre bibliothèque Wallpaper Engine et de vos dossiers apparaissent dans la bibliothèque et restent où ils sont.",
     "Connectée : {count} fonds d'écran de votre bibliothèque Wallpaper Engine apparaissent dans la bibliothèque et restent où Steam les range.",
     "Contraste",
     "Chemin copié",
@@ -164,6 +167,7 @@ pub static TEXT: [&str; 838] = [
     "Écran {n}",
     "Écrans",
     "Horloge numérique à matrice de points Nothing OS",
+    "Fonds téléchargés",
     "Glissez un fond depuis le haut vers un écran, ou définissez-le sur la carte ci-dessous.",
     "Glissez-le sur le bureau, ou saisissez X et Y puis Entrée.",
     "Glissez-en un vers un écran ci-dessous, ou cliquez pour le choisir.",
@@ -227,6 +231,7 @@ pub static TEXT: [&str; 838] = [
     "Barre flottante",
     "Bouton flottant",
     "Objectif de concentration (minutes)",
+    "Dossier ajouté à la bibliothèque",
     "Suivre la lecture",
     "Suivre le fond partagé",
     "Cadence d'images",
@@ -399,6 +404,7 @@ pub static TEXT: [&str; 838] = [
     "Aucune liste de lecture. Créez-en une ci-dessous.",
     "Pas d'affiche",
     "Aucun fond sélectionné",
+    "Aucun fond trouvé dans vos dossiers pour l'instant. Chaque fond a besoin de son propre dossier avec un project.json dedans.",
     "Aucun widget. Ajoutez-en un du catalogue ci-dessous.",
     "Normal",
     "Pas un fichier de configuration : {e}",

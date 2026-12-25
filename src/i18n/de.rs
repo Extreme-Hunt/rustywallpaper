@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 838] = [
+pub static TEXT: [&str; 844] = [
     " (primär)",
     " · Primär",
     " · aktiv",
@@ -26,6 +26,8 @@ pub static TEXT: [&str; 838] = [
     "Adaptiver Regler",
     "Hinzufügen",
     "Füge zuerst ein Hintergrundbild unter Installiert hinzu; es erscheint hier zum Ziehen auf einen Bildschirm.",
+    "Gib jeden Ordner mit Wallpaper-Engine-Hintergrundbildern an, die du außerhalb von Steam bekommen hast. Ein Ordner pro Hintergrundbild, mit project.json darin. Er wird wie deine WE-Bibliothek gescannt und nichts wird kopiert.",
+    "Ordner hinzufügen…",
     "Element hinzufügen",
     "Ausgewähltes hinzufügen",
     "Startpaket hinzufügen",
@@ -114,6 +116,7 @@ pub static TEXT: [&str; 838] = [
     "Farbe",
     "Community-Server",
     "Kompakt",
+    "Verbunden: {count} Hintergrundbilder aus deiner Wallpaper-Engine-Bibliothek und deinen Ordnern erscheinen in der Bibliothek und bleiben, wo sie sind.",
     "Verbunden: {count} Hintergrundbilder aus deiner Wallpaper-Engine-Bibliothek erscheinen in der Bibliothek und bleiben, wo Steam sie ablegt.",
     "Kontrast",
     "Pfad kopiert",
@@ -164,6 +167,7 @@ pub static TEXT: [&str; 838] = [
     "Bildschirm {n}",
     "Bildschirme",
     "Punktmatrix-Digitaluhr Nothing OS",
+    "Heruntergeladene Hintergrundbilder",
     "Ziehe ein Hintergrundbild von oben auf einen Bildschirm oder lege es auf der Karte unten fest.",
     "Auf dem Desktop ziehen oder X und Y eingeben und Enter drücken.",
     "Ziehe eines auf einen Bildschirm unten oder klicke es zum Auswählen an.",
@@ -227,6 +231,7 @@ pub static TEXT: [&str; 838] = [
     "Schwebende Leiste",
     "Schwebender Knopf",
     "Fokusziel (Minuten)",
+    "Ordner zur Bibliothek hinzugefügt",
     "Wiedergabe folgen",
     "Gemeinsamem Hintergrundbild folgen",
     "Bildrate",
@@ -399,6 +404,7 @@ pub static TEXT: [&str; 838] = [
     "Noch keine Wiedergabelisten. Erstelle unten eine.",
     "Kein Poster",
     "Kein Hintergrundbild ausgewählt",
+    "In deinen Ordnern wurden noch keine Hintergrundbilder gefunden. Jedes Hintergrundbild braucht einen eigenen Ordner mit einer project.json darin.",
     "Noch keine Widgets. Füge unten eines aus dem Katalog hinzu.",
     "Normal",
     "Keine Setup-Datei: {e}",

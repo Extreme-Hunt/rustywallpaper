@@ -21,7 +21,7 @@ mod ml;
 mod gu;
 
 /// The English strings, sorted so `t` can binary-search them.
-static KEYS: [&str; 838] = [
+static KEYS: [&str; 844] = [
     " (primary)",
     " · Primary",
     " · live",
@@ -47,6 +47,8 @@ static KEYS: [&str; 838] = [
     "Adaptive governor",
     "Add",
     "Add a wallpaper on Installed first; it shows up here to drag onto a display.",
+    "Add any folder of Wallpaper Engine wallpapers you got outside Steam. One folder per wallpaper, with a project.json inside. It is scanned like your WE library and nothing is copied.",
+    "Add folder…",
     "Add item",
     "Add selected",
     "Add starter pack",
@@ -135,6 +137,7 @@ static KEYS: [&str; 838] = [
     "Color",
     "Community server",
     "Compact",
+    "Connected: {count} wallpapers from your Wallpaper Engine library and your folders show in the library and stay where they are.",
     "Connected: {count} wallpapers from your Wallpaper Engine library show in the library and stay where Steam keeps them.",
     "Contrast",
     "Copied path",
@@ -185,6 +188,7 @@ static KEYS: [&str; 838] = [
     "Display {n}",
     "Displays",
     "Dot-matrix Nothing OS digital clock",
+    "Downloaded wallpapers",
     "Drag a wallpaper from above onto a display; or set it on the card below.",
     "Drag it on the desktop, or type X and Y and press Enter.",
     "Drag one onto a display below, or click one to pick it.",
@@ -248,6 +252,7 @@ static KEYS: [&str; 838] = [
     "Floating bar",
     "Floating button",
     "Focus Goal (minutes)",
+    "Folder added to the library",
     "Follow playing",
     "Follow shared wallpaper",
     "Frame rate",
@@ -420,6 +425,7 @@ static KEYS: [&str; 838] = [
     "No playlists yet. Create one below.",
     "No poster",
     "No wallpaper selected",
+    "No wallpapers were found in your folders yet. Each wallpaper needs its own folder with a project.json inside.",
     "No widgets yet. Add one from the catalog below.",
     "Normal",
     "Not a setup file: {e}",

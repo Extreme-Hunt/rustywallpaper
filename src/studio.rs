@@ -3634,6 +3634,29 @@ impl Studio {
         .detach();
     }
 
+    /// Rescans the library off the UI thread and swaps the result in. Used by
+    /// the Wallpaper Engine connection (its toggle and the folder list): the
+    /// scan walks the Steam Workshop tree and the added folders (issue #5).
+    pub(crate) fn rescan_library_off_thread(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let videos = cx
+                .background_executor()
+                .spawn(async { crate::state::scan_library() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.videos = videos;
+                if this.selected.map(|i| i >= this.videos.len()).unwrap_or(false) {
+                    this.selected = None;
+                }
+                if this.selected.is_none() && !this.videos.is_empty() {
+                    this.selected = Some(0);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Shell integration for a seamless logon (issue #5): the first Apply turns
     /// autostart on, so after a reboot the wallpaper comes up on its own instead
     /// of a plain desktop until the studio is opened. A switch-off in the

@@ -150,15 +150,21 @@ fn scan_library_inner(sync: bool) -> Vec<PathBuf> {
     // The Wallpaper Engine connection (issue #5): only the full scan adds those
     // entries, so the boot path (scan_library_fast) never walks the Steam
     // Workshop tree before the first paint.
-    if sync && load_settings().we_library {
-        let hidden = we_hidden();
-        for path in crate::we_library::scan() {
-            if hidden.iter().any(|h| same_entry_path(h, &path))
-                || videos.iter().any(|v| same_entry_path(v, &path))
-            {
-                continue;
+    if sync {
+        let settings = load_settings();
+        if settings.we_library {
+            let hidden = we_hidden();
+            // Folders the user added for Wallpaper Engine wallpapers downloaded
+            // outside Steam: scanned like the WE library itself (issue #5).
+            let folders: Vec<PathBuf> = settings.we_folders.iter().map(PathBuf::from).collect();
+            for path in crate::we_library::scan(&folders) {
+                if hidden.iter().any(|h| same_entry_path(h, &path))
+                    || videos.iter().any(|v| same_entry_path(v, &path))
+                {
+                    continue;
+                }
+                videos.push(path);
             }
-            videos.push(path);
         }
     }
     videos.sort_by_key(|p| entry_name(p).to_lowercase());
@@ -1414,6 +1420,11 @@ pub struct Settings {
     /// (issue #5).
     #[serde(default)]
     pub we_library: bool,
+    /// Folders of Wallpaper Engine wallpapers downloaded outside Steam (each
+    /// wallpaper its own project folder with `project.json`). Scanned beside
+    /// the WE library while `we_library` is on (issue #5).
+    #[serde(default)]
+    pub we_folders: Vec<String>,
     /// Quality preset (`low` | `medium` | `high` | `ultra`): maps to the
     /// fps cap + visual sliders below. Studio-side only (the preset name
     /// never enters the engine document).
@@ -1631,6 +1642,7 @@ impl Default for Settings {
             library_density: 1,
             filter_drawer_open: false,
             we_library: false,
+            we_folders: Vec::new(),
             quality_preset: "high".into(),
             audio_volume: 50,
             use_light_copies: false,

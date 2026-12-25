@@ -1,6 +1,6 @@
 // UI strings in the same sorted order as KEYS in ../i18n.rs.
 
-pub static TEXT: [&str; 838] = [
+pub static TEXT: [&str; 844] = [
     " (principal)",
     " · Principal",
     " · activo",
@@ -26,6 +26,8 @@ pub static TEXT: [&str; 838] = [
     "Regulador adaptativo",
     "Añadir",
     "Añade primero un fondo en Instalado; aparecerá aquí para arrastrarlo a una pantalla.",
+    "Añade cualquier carpeta con fondos de Wallpaper Engine que hayas conseguido fuera de Steam. Una carpeta por fondo, con un project.json dentro. Se escanea como tu biblioteca de WE y no se copia nada.",
+    "Añadir carpeta…",
     "Añadir elemento",
     "Añadir seleccionado",
     "Añadir paquete inicial",
@@ -114,6 +116,7 @@ pub static TEXT: [&str; 838] = [
     "Color",
     "Servidor comunitario",
     "Compacto",
+    "Conectados: {count} fondos de tu biblioteca de Wallpaper Engine y tus carpetas se muestran en la biblioteca y se quedan donde están.",
     "Conectada: {count} fondos de tu biblioteca de Wallpaper Engine aparecen en la biblioteca y se quedan donde Steam los guarda.",
     "Contraste",
     "Ruta copiada",
@@ -164,6 +167,7 @@ pub static TEXT: [&str; 838] = [
     "Pantalla {n}",
     "Pantallas",
     "Reloj digital de matriz de puntos Nothing OS",
+    "Fondos descargados",
     "Arrastra un fondo desde arriba a una pantalla o fíjalo en la tarjeta de abajo.",
     "Arrástralo en el escritorio o escribe X e Y y pulsa Intro.",
     "Arrastra uno abajo a una pantalla o haz clic para elegirlo.",
@@ -227,6 +231,7 @@ pub static TEXT: [&str; 838] = [
     "Barra flotante",
     "Botón flotante",
     "Objetivo de enfoque (minutos)",
+    "Carpeta añadida a la biblioteca",
     "Seguir reproducción",
     "Seguir fondo compartido",
     "Tasa de fotogramas",
@@ -399,6 +404,7 @@ pub static TEXT: [&str; 838] = [
     "Aún no hay listas. Crea una abajo.",
     "Sin póster",
     "Ningún fondo seleccionado",
+    "Todavía no se encontró ningún fondo en tus carpetas. Cada fondo necesita su propia carpeta con un project.json dentro.",
     "Aún no hay widgets. Añade uno del catálogo abajo.",
     "Normal",
     "No es un archivo de configuración: {e}",
