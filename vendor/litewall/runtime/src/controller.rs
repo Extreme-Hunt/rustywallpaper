@@ -3753,15 +3753,27 @@ impl Controller {
         Duration::from_millis(ms)
     }
 
+    /// Whether a wallpaper path still exists on disk. A scene or web wallpaper
+    /// is a project folder rather than a file, so those count too: without
+    /// them the boot recovery gave up and the desktop stayed blank until the
+    /// studio was opened (issue #5).
+    pub(crate) fn media_asset_exists(path: &str) -> bool {
+        if path.is_empty() {
+            return false;
+        }
+        if std::path::Path::new(path).is_file() {
+            return true;
+        }
+        litewall_core::config::is_scene_path(path) || litewall_core::config::is_web_path(path)
+    }
+
     pub(crate) fn has_existing_media_asset(&self) -> bool {
-        (!self.config.path.is_empty() && std::path::Path::new(&self.config.path).is_file())
+        Self::media_asset_exists(&self.config.path)
             || self
                 .config
                 .assignments
                 .iter()
-                .any(|assignment| {
-                    !assignment.path.is_empty() && std::path::Path::new(&assignment.path).is_file()
-                })
+                .any(|assignment| Self::media_asset_exists(&assignment.path))
     }
 
     pub(crate) fn schedule_fast_host_recovery(&mut self, prefix: &str, reason: &str) -> bool {
@@ -4692,6 +4704,14 @@ impl Controller {
                 Ok(value)
             }
             "start" | "autostart" => {
+                // The Run entry's resident (`--start`) and the engine's logon
+                // task (`--autostart`) can both reach a runtime that is already
+                // playing. A second start would tear the hosts down and rebuild
+                // them (a blank blink right after logon), so a live domain
+                // answers its own snapshot and keeps playing (issue #5).
+                if self.media.is_some() || self.web.is_some() || self.scene.is_some() {
+                    return Ok(self.snapshot(false));
+                }
                 self.hibernated = false;
                 self.hibernate_due_at = None;
                 self.boot_boost_until = Some(Instant::now() + Duration::from_secs(8));
@@ -5801,6 +5821,35 @@ impl BoundsRect for OutputMapping {
 #[cfg(test)]
 mod tests {
     use super::Controller;
+
+    #[test]
+    pub(crate) fn media_asset_exists_counts_files_and_scene_or_web_folders() {
+        let root = std::env::temp_dir().join(format!(
+            "rw-controller-asset-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("scene")).unwrap();
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        std::fs::write(
+            root.join("scene/project.json"),
+            r#"{"type":"scene","file":"scene.pkg"}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("web/index.html"), "<html></html>").unwrap();
+        std::fs::write(root.join("clip.mp4"), [0u8; 4]).unwrap();
+        let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+        // Scene and web wallpapers are folders: the boot recovery must not
+        // treat them as missing just because they are not files (issue #5).
+        assert!(Controller::media_asset_exists(&path("scene")));
+        assert!(Controller::media_asset_exists(&path("web")));
+        assert!(Controller::media_asset_exists(&path("clip.mp4")));
+        assert!(!Controller::media_asset_exists(&path("empty")));
+        assert!(!Controller::media_asset_exists(&path("gone.mp4")));
+        assert!(!Controller::media_asset_exists(""));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     pub(crate) fn gpu_recovery_backoff_caps_at_2s() {
