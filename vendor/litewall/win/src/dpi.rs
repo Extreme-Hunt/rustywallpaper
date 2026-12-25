@@ -13,8 +13,13 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT, MDT_EFFECTIVE_DPI, MONITOR_DPI_TYPE};
-use windows::Win32::UI::WindowsAndMessaging::{AdjustWindowRectEx, WINDOW_EX_STYLE, WINDOW_STYLE};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
+    MONITOR_DPI_TYPE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AdjustWindowRectEx, GetCursorPos, WINDOW_EX_STYLE, WINDOW_STYLE,
+};
 
 fn user32_proc(name: PCSTR) -> usize {
     unsafe {
@@ -110,6 +115,16 @@ pub fn set_thread_dpi_awareness_context(ctx: DPI_AWARENESS_CONTEXT) -> DPI_AWARE
     }
     let f: SetThreadDpiCtxFn = unsafe { std::mem::transmute(addr) };
     unsafe { f(ctx) }
+}
+
+/// The cursor in real pixels, like the monitor bounds. The engine is not DPI aware, so at 125%
+/// `GetCursorPos` alone gives it a cursor of 100 as 80. Web pages want exactly that number.
+pub fn cursor_in_pixels() -> Option<(i32, i32)> {
+    let mut point = POINT::default();
+    let before = set_thread_dpi_awareness_context(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    let found = unsafe { GetCursorPos(&mut point) };
+    set_thread_dpi_awareness_context(before);
+    found.ok().map(|()| (point.x, point.y))
 }
 
 pub fn window_dpi_awareness_context(hwnd: HWND) -> DPI_AWARENESS_CONTEXT {

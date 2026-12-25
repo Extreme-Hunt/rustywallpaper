@@ -462,6 +462,7 @@ impl SceneSession {
             return;
         };
         let desktop = over_desktop(x, y);
+        let (x, y) = litewall_win::dpi::cursor_in_pixels().unwrap_or((x, y));
         let hit = self.surfaces.iter().position(|slot| {
             let (left, top, right, bottom) = slot.bounds;
             x >= left && x < right && y >= top && y < bottom
