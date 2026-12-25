@@ -946,8 +946,21 @@ pub fn save_playlists(lists: &[PlaylistDoc]) {
     );
 }
 
+/// Shows a folder in File Explorer, or the folder a file is in with that file selected.
 pub fn open_folder(path: &Path) {
-    let _ = Command::new("explorer.exe").arg(path).spawn();
+    use std::os::windows::process::CommandExt;
+    let mut explorer = Command::new("explorer.exe");
+    if path.is_file() {
+        // Given only a file, Explorer opens it in its own program. The quotes belong after the
+        // comma, which `arg` would not do.
+        explorer.raw_arg(format!("/select,\"{}\"", path.display()));
+    } else if path.is_dir() {
+        explorer.arg(path);
+    } else {
+        // Gone since the last look. Explorer would open some other folder.
+        explorer.arg(library_dir());
+    }
+    let _ = explorer.spawn();
 }
 
 /// User-starred favorites (`%LOCALAPPDATA%\RustyWallpaper\favorites.json`):
